@@ -34,5 +34,10 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Keeps user-started terminal sessions running in the background" />
         </service>
+
+        <!-- 审批通知上的按钮；不导出，只有本 App 发出的 PendingIntent 能触发 -->
+        <receiver
+            android:name=".session.ApprovalNotifier$ActionReceiver"
+            android:exported="false" />
     </application>
 </manifest>

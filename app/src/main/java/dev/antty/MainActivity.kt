@@ -1,8 +1,10 @@
 package dev.antty
 
+import android.Manifest
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.pm.PackageManager
 import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
@@ -92,6 +94,12 @@ class MainActivity : Activity() {
                 0,
                 WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
             )
+        }
+        // 审批通知要通知权限（Android 13 起要运行时申请）；不给也能用，只是人不在 App 里时收不到提醒
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         }
         ui.launch { prepareAndAttach() }
         ui.launch { manager.approvals.pending.collect { showApprovals(it) } }
@@ -384,6 +392,17 @@ class MainActivity : Activity() {
     }
 
     private fun notYet(what: String) = Toast.makeText(this, "$what 还没做", Toast.LENGTH_SHORT).show()
+
+    // 主屏在前台时审批走卡片，不在前台时走通知（SessionManager 里的 ApprovalNotifier）
+    override fun onStart() {
+        super.onStart()
+        manager.visible.value = true
+    }
+
+    override fun onStop() {
+        manager.visible.value = false
+        super.onStop()
+    }
 
     override fun onDestroy() {
         ui.cancel()

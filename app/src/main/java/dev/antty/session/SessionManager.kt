@@ -12,6 +12,7 @@ import dev.antty.sandbox.SandboxDirs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import java.util.UUID
 
@@ -26,7 +27,11 @@ class SessionManager private constructor(context: Context) {
     val approvals = ApprovalCenter(scope)
     val bridge = BridgeServer(approvals, HostExecutor())
 
+    /** 主屏是否在前台（MainActivity 的 onStart / onStop 设置）。不在前台时审批请求改发通知。 */
+    val visible = MutableStateFlow(false)
+
     init {
+        ApprovalNotifier(appContext, approvals, visible, scope)
         // 记住的授权一变就重写 ~/AGENTS.md（画布 10 屏）。环境还没装好时跳过，开会话时会再写
         scope.launch {
             approvals.remembered.collect {
