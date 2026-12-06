@@ -3,6 +3,9 @@ package dev.antty.ui
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Typeface
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
@@ -39,7 +42,7 @@ class ApprovalCard(context: Context, private val onDecide: (Int, Decision) -> Un
 
     init {
         orientation = VERTICAL
-        background = context.rounded(Palette.BAR, 14f, Palette.CARD_BORDER, strokeDp = 2f)
+        background = context.rounded(Palette.BAR, 14f, Palette.ACCENT, strokeDp = 2f)
         elevation = dp(6).toFloat()
         setPadding(dp(14), dp(14), dp(14), dp(14))
         // 卡片吃掉触摸，不漏到下面的终端
@@ -66,7 +69,10 @@ class ApprovalCard(context: Context, private val onDecide: (Int, Decision) -> Un
     fun bind(p: ApprovalCenter.Pending, total: Int, nowMs: Long) {
         val changed = current?.id != p.id
         current = p
-        header.text = "● 请求批准 · 1 / $total · #${p.id} · 会话 ${p.sessionId}"
+        // 状态点用强调色（设计稿 01 屏）
+        header.text = SpannableString("● 请求批准 · 1 / $total · #${p.id} · 会话 ${p.sessionId}").apply {
+            setSpan(ForegroundColorSpan(Palette.ACCENT), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
         title.text = when (p.target) {
             "su" -> "通过 su 桥接以 root 身份执行"
             "adb" -> "通过 ADB 桥接执行命令"
@@ -82,7 +88,7 @@ class ApprovalCard(context: Context, private val onDecide: (Int, Decision) -> Un
     private fun bindScope(p: ApprovalCenter.Pending) {
         scope.removeAllViews()
         if (!p.assessment.rememberable) {
-            scope.addView(text(12f, Palette.TEXT).apply {
+            scope.addView(text(12f, Palette.DANGER).apply {
                 text = "高风险" + (p.assessment.reason?.let { "（$it）" } ?: "") + " · 不能记住，每次都要批准"
                 setTypeface(typeface, Typeface.BOLD)
             })
@@ -102,7 +108,7 @@ class ApprovalCard(context: Context, private val onDecide: (Int, Decision) -> Un
     private fun chip(label: String, active: Boolean) = text(12f, if (active) Palette.TEXT else Palette.TEXT_DIM).apply {
         text = label
         if (active) setTypeface(typeface, Typeface.BOLD)
-        background = context.rounded(if (active) Palette.CHIP_ACTIVE else Palette.BAR, 999f, if (active) Palette.CARD_BORDER else Palette.OUTLINE, dashed = !active)
+        background = context.rounded(if (active) Palette.ACCENT_SOFT else Palette.BAR, 999f, if (active) Palette.ACCENT else Palette.OUTLINE, dashed = !active)
         setPadding(dp(10), dp(4), dp(10), dp(4))
     }
 

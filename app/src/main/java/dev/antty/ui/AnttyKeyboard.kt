@@ -57,7 +57,7 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
 
     init {
         orientation = VERTICAL
-        // 功能键行：白底，和终端之间有一条分隔线（设计稿 01b）
+        // 功能键行：面板色底，和下面的主键区分开（设计稿 01b）
         addView(row(FUNCTION_ROW, height = 36, textSp = 11f).apply {
             setBackgroundColor(Palette.BAR)
             setPadding(dp(6), dp(6), dp(6), dp(4))
@@ -194,15 +194,19 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
 
         fun refresh() {
             val latch = (key as? Key.Modifier)?.let { latches.getValue(it.mod) } ?: Latch.OFF
+            // 选中态用强调色（设计稿 05 屏）：按一次 = 强调色描边的深底，锁定 = 强调色实底
+            val locked = latch == Latch.LOCKED && !down
+            val once = latch == Latch.ONCE && !down
             val fill = when {
                 down -> Palette.KEY_PRESSED
-                latch == Latch.LOCKED -> Palette.KEY_LATCHED
-                latch == Latch.ONCE -> Palette.KEY_PRESSED
+                locked -> Palette.ACCENT
+                once -> Palette.ACCENT_SOFT
                 key.special -> Palette.KEY_SPECIAL
                 else -> Palette.KEY
             }
-            setTextColor(if (latch == Latch.LOCKED && !down) Palette.ON_PRIMARY else Palette.TEXT)
-            background = context.rounded(fill, 6f, Palette.KEY_BORDER, strokeDp = 1f)
+            setTextColor(if (locked) Palette.ON_PRIMARY else Palette.TEXT)
+            background = if (once) context.rounded(fill, 6f, Palette.ACCENT, strokeDp = 1.5f)
+            else context.rounded(fill, 6f, Palette.KEY_BORDER, strokeDp = 1f)
             isSelected = latch != Latch.OFF
         }
     }

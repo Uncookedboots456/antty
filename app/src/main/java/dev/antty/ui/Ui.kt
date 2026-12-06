@@ -7,30 +7,45 @@ import android.util.TypedValue
 import android.view.View
 
 /**
- * 界面的配色和尺寸，取自设计稿（画布 01 主屏、01b 键盘展开）的低保真线框。
+ * 界面配色，取自设计稿 v0.4「Tokyo Night × Miku」（画布右侧「配色 v0.4」便签，01 / 01b / 04 屏）。
+ * 默认主题 Tokyo Night（night），全应用只有一个强调色 Miku #39C5BB：
+ * 主按钮、选中态、光标、焦点、运行中状态点。主按钮上的文字用 #1a1b26。
  * 以后做外观设置（画布 04 屏）时，这些值改成从主题和配置文件读。
  */
 object Palette {
-    const val SCREEN = 0xFFF4F4F4.toInt()
-    const val BAR = 0xFFFFFFFF.toInt()
-    const val BAR_BORDER = 0xFFCCCCCC.toInt()
-    const val TEXT = 0xFF222222.toInt()
-    const val TEXT_DIM = 0xFF555555.toInt()
-    const val CHIP_BORDER = 0xFFBBBBBB.toInt()
-    const val CHIP_ACTIVE = 0xFFE6E6E6.toInt()
-    const val TERMINAL_BG = 0xFF2B2B2B.toInt()
-    const val TERMINAL_FG = 0xFFE6E6E6.toInt()
-    const val KEY = 0xFFFFFFFF.toInt()
-    const val KEY_BORDER = 0xFF9A9A9A.toInt()
-    const val KEY_SPECIAL = 0xFFC9C9C9.toInt()
-    const val KEY_PRESSED = 0xFFB0B0B0.toInt()
-    const val KEY_LATCHED = 0xFF222222.toInt()
-    const val KEYBOARD_PANEL = 0xFFDCDCDC.toInt()
-    const val CARD_BORDER = 0xFF222222.toInt()
-    const val CODE_BG = 0xFFEFEFEF.toInt()
-    const val PRIMARY = 0xFF222222.toInt()
-    const val ON_PRIMARY = 0xFFFFFFFF.toInt()
-    const val OUTLINE = 0xFF999999.toInt()
+    const val SCREEN = 0xFF1A1B26.toInt()
+    const val BAR = 0xFF24283B.toInt()
+    const val BAR_BORDER = 0xFF3B4261.toInt()
+    const val TEXT = 0xFFC0CAF5.toInt()
+    const val TEXT_DIM = 0xFF9AA5CE.toInt()
+    const val CHIP_BORDER = 0xFF3B4261.toInt()
+    const val TERMINAL_BG = 0xFF16161E.toInt()
+    const val TERMINAL_FG = 0xFFC0CAF5.toInt()
+    const val KEY = 0xFF24283B.toInt()
+    const val KEY_BORDER = 0xFF414868.toInt()
+    const val KEY_SPECIAL = 0xFF2F3549.toInt()
+    const val KEY_PRESSED = 0xFF414868.toInt()
+    const val KEYBOARD_PANEL = 0xFF16161E.toInt()
+    const val CODE_BG = 0xFF16161E.toInt()
+    const val OUTLINE = 0xFF414868.toInt()
+
+    /** 强调色 Miku，以及它的深底（选中的标签、记住范围、锁定的修饰键）。 */
+    const val ACCENT = 0xFF39C5BB.toInt()
+    const val ACCENT_SOFT = 0xFF1F3B40.toInt()
+    const val PRIMARY = ACCENT
+    const val ON_PRIMARY = 0xFF1A1B26.toInt()
+
+    /** 语义色（来自 Tokyo Night）：危险 / 高风险，终端提示行。 */
+    const val DANGER = 0xFFF7768E.toInt()
+    const val PROMPT = 0xFF7AA2F7.toInt()
+
+    /** 终端 16 色：Tokyo Night 原版（画布 04 屏的色板）。 */
+    val ANSI = intArrayOf(
+        0xFF15161E.toInt(), 0xFFF7768E.toInt(), 0xFF9ECE6A.toInt(), 0xFFE0AF68.toInt(),
+        0xFF7AA2F7.toInt(), 0xFFBB9AF7.toInt(), 0xFF7DCFFF.toInt(), 0xFFA9B1D6.toInt(),
+        0xFF414868.toInt(), 0xFFF7768E.toInt(), 0xFF9ECE6A.toInt(), 0xFFE0AF68.toInt(),
+        0xFF7AA2F7.toInt(), 0xFFBB9AF7.toInt(), 0xFF7DCFFF.toInt(), 0xFFC0CAF5.toInt(),
+    )
 }
 
 /**

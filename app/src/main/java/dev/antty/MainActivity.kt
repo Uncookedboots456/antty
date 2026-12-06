@@ -86,10 +86,10 @@ class MainActivity : Activity() {
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
 
         setContentView(buildLayout())
-        // 浅色界面配深色状态栏图标（insetsController 要在 setContentView 之后才有）
+        // 深色界面配浅色状态栏图标（insetsController 要在 setContentView 之后才有）
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             window.insetsController?.setSystemBarsAppearance(
-                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
+                0,
                 WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
             )
         }
@@ -302,7 +302,7 @@ class MainActivity : Activity() {
                 if (active) setTypeface(typeface, Typeface.BOLD)
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(dp(12), 0, dp(12), 0)
-                background = rounded(if (active) Palette.CHIP_ACTIVE else Palette.BAR, 8f, if (active) Palette.TEXT else Palette.CHIP_BORDER)
+                background = rounded(if (active) Palette.ACCENT_SOFT else Palette.BAR, 8f, if (active) Palette.ACCENT else Palette.CHIP_BORDER)
                 contentDescription = "会话 ${i + 1}，Linux${if (active) "，当前" else ""}"
                 setOnClickListener { show(entry) }
             }, LinearLayout.LayoutParams(WRAP, dp(36)).apply { if (i > 0) marginStart = dp(6) })
@@ -314,13 +314,17 @@ class MainActivity : Activity() {
         sizeLabel.text = if (e != null) "${e.mColumns}×${e.mRows}" else ""
     }
 
-    /** 终端配色取设计稿：#2B2B2B 底、#E6E6E6 字。外观设置（画布 04）做好后从配置文件读。 */
+    /**
+     * 终端配色取设计稿 v0.4：Tokyo Night 16 色，#16161e 底、#c0caf5 字，光标用强调色 Miku。
+     * 外观设置（画布 04）做好后从配置文件读。
+     */
     private fun applyTerminalColors() {
         val hex = { c: Int -> String.format("#%06X", c and 0xFFFFFF) }
         TerminalColors.COLOR_SCHEME.updateWith(Properties().apply {
+            Palette.ANSI.forEachIndexed { i, c -> setProperty("color$i", hex(c)) }
             setProperty("background", hex(Palette.TERMINAL_BG))
             setProperty("foreground", hex(Palette.TERMINAL_FG))
-            setProperty("cursor", hex(Palette.TERMINAL_FG))
+            setProperty("cursor", hex(Palette.ACCENT))
         })
         manager.sessions.forEach { it.session.emulator?.mColors?.reset() }
     }
