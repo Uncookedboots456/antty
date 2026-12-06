@@ -1,0 +1,57 @@
+# antty
+
+给 Agent 用的 Android 原生终端：手机里跑一个真正的 Linux 环境，Agent 和人用同一个终端，
+需要碰 Android 本身（su、adb）时，一律经过桥接、由你批准。
+
+> 测试版本 0.1：地基验证用。只有 Alpine Linux（proot）、终端、su 桥接和审批对话框。
+
+## 0.1 有什么
+
+- **Linux 环境**：Alpine Linux 最小根文件系统随 APK 发布，首次启动时离线解压，proot 运行，不需要 Root。
+- **终端**：基于 Termux 的 terminal-view / terminal-emulator。
+- **桥接与审批**：环境里的 `su`、`adb` 都转给 `antty` 命令，再经 Unix 套接字交给 App；App 弹出批准对话框。
+  规则像 sudo：不分是谁敲的，一律要批准；「允许并记住」只在当前会话有效；超时自动拒绝。
+- **会话守护**：有会话时前台服务常驻，关掉界面不会停。
+
+还没有：adb 桥接（会提示未实现）、编程键盘、librime 输入、Agent 主屏、SSH、外观设置、小组件。
+
+## 构建
+
+需要 Android SDK（compileSdk 35）、NDK 28.2.13676358、JDK 17。
+
+```bash
+# 1. 编 proot、载入器和 antty 命令，产物进 app/src/main/jniLibs/arm64-v8a/
+export ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358
+tools/sandbox/build-native.sh
+
+# 2. 下载 Alpine 最小根文件系统，打成 app/src/main/assets/runtime/rootfs.tar.xz
+tools/sandbox/build-rootfs.sh 3.22.2
+
+# 3. 编 APK 并装到手机
+./gradlew :app:installDebug
+
+# 单元测试（审批逻辑）
+./gradlew :app:testDebugUnitTest
+```
+
+只支持 arm64-v8a 设备。
+
+## 在环境里试一下
+
+```sh
+antty info
+su -c id            # 弹出批准；宿主的 su 管理器还会再确认一次
+ANTTY_WAIT=0 su -c id; echo $?   # 模拟 Agent：立即返回「待批准」，退出码 75
+antty wait 1        # 等待 1 号请求的结果
+cat ~/AGENTS.md     # 给 Agent 看的环境说明
+```
+
+## 设计稿
+
+低保真线框（11 屏）在 Claude 的设计画布里：
+https://claude.ai/code/artifact/7dfad420-5f9d-4da9-8e9c-f2601b66d517
+
+## 授权
+
+GPL-3.0-or-later。部分代码改编自 [Mika](https://github.com/wangzan101/mika)（Apache-2.0），
+详见 [NOTICE](NOTICE)。

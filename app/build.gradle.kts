@@ -1,0 +1,49 @@
+plugins {
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.kotlin.serialization)
+}
+
+android {
+    // 包名是占位：上架或发布前按你的域名 / GitHub 用户名改掉（applicationId 一旦发布就不能再改）
+    namespace = "dev.antty"
+    compileSdk = 35
+
+    defaultConfig {
+        applicationId = "dev.antty"
+        minSdk = 29
+        // 可以高于 28：所有可执行文件都放在 jniLibs，安装时解到 nativeLibraryDir 执行，不碰数据目录的 W^X 限制
+        targetSdk = 35
+        versionCode = 1
+        versionName = "0.1.0"
+        ndk { abiFilters += "arm64-v8a" }
+    }
+
+    // proot、载入器和 antty 命令都要从 nativeLibraryDir 直接执行，安装时必须解压到磁盘
+    packaging {
+        jniLibs { useLegacyPackaging = true }
+    }
+
+    // assets/runtime/rootfs.tar.xz 已经是 xz，不要再压一遍
+    androidResources {
+        noCompress += "xz"
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+}
+
+dependencies {
+    implementation(libs.coroutines.android)
+    implementation(libs.serialization.json)
+    implementation(libs.commons.compress)
+    implementation(libs.xz)
+    implementation(libs.termux.terminal.view)
+    implementation(libs.termux.terminal.emulator)
+    testImplementation(libs.junit)
+}

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">antty</string>
+    <string name="installing">正在准备 Linux 环境…</string>
+    <string name="unsupported_abi">这台设备不是 arm64，暂不支持 Linux 环境</string>
+    <string name="install_failed">Linux 环境安装失败：%1$s</string>
+    <string name="session_notification">%1$d 个会话运行中</string>
+    <string name="approval_title">需要你批准</string>
+    <string name="approve_once">允许一次</string>
+    <string name="approve_session">允许并记住（本会话）</string>
+    <string name="deny">拒绝</string>
+</resources>

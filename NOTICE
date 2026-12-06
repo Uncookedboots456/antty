@@ -1,0 +1,27 @@
+antty
+Copyright 2026 the antty authors
+Licensed under the GNU General Public License v3.0 or later (see LICENSE).
+
+This project includes or adapts work from the following projects:
+
+Mika — https://github.com/wangzan101/mika
+  Copyright 2026 wangzan101, licensed under the Apache License 2.0
+  (licenses/Apache-2.0-mika.txt, licenses/NOTICE-mika.txt).
+  Adapted: the PRoot argument set, nativeLibraryDir execution approach and time-zone mapping
+  (app/src/main/java/dev/antty/sandbox), the bridge socket design (app/src/main/java/dev/antty/bridge),
+  tools/sandbox/build-native.sh and tools/sandbox/sources.lock.
+  The files in tools/sandbox/patches/ are Mika's patches to PRoot and follow PRoot's license.
+
+PRoot — https://github.com/proot-me/proot
+  GPL-2.0-or-later (licenses/GPL-2.0.txt). Built from source by tools/sandbox/build-native.sh.
+
+talloc — https://talloc.samba.org
+  LGPL-3.0-or-later (licenses/LGPL-3.0.txt). Statically linked into PRoot.
+
+Termux terminal-emulator and terminal-view — https://github.com/termux/termux-app
+  GPL-3.0 (licenses/GPL-3.0.txt). Used as libraries via JitPack.
+
+Alpine Linux minirootfs — https://alpinelinux.org
+  Bundled as app/src/main/assets/runtime/rootfs.tar.xz; each package keeps its own license.
+  When distributing APKs, also publish the corresponding sources for GPL components
+  (see Mika's tools/sandbox/README.md for a complete source-release procedure).
