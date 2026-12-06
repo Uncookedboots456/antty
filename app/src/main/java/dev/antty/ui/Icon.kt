@@ -13,7 +13,7 @@ import android.graphics.drawable.Drawable
  */
 class Icon(private val kind: Kind, private val color: Int, private val sizePx: Int) : Drawable() {
 
-    enum class Kind { MENU, PLUS, MIC, KEYBOARD, CHEVRON_DOWN }
+    enum class Kind { MENU, PLUS, MIC, KEYBOARD, CHEVRON_DOWN, ARROW_UP }
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -46,6 +46,10 @@ class Icon(private val kind: Kind, private val color: Int, private val sizePx: I
                 canvas.drawLine(7f, 14f, 17f, 14f, paint)
             }
             Kind.CHEVRON_DOWN -> canvas.drawPath(Path().apply { moveTo(6f, 9f); lineTo(12f, 15f); lineTo(18f, 9f) }, paint)
+            Kind.ARROW_UP -> {
+                canvas.drawLine(12f, 19f, 12f, 5f, paint)
+                canvas.drawPath(Path().apply { moveTo(6f, 11f); lineTo(12f, 5f); lineTo(18f, 11f) }, paint)
+            }
         }
         canvas.restore()
     }

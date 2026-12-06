@@ -9,6 +9,7 @@ import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.text.InputType
 import android.util.Log
 import android.view.Gravity
 import android.view.KeyCharacterMap
@@ -19,6 +20,9 @@ import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageButton
@@ -57,7 +61,9 @@ import java.util.Properties
  * - 围绕 Agent：键盘默认收起，输出区占满；有请求要批准时浮出卡片。
  * - 默认屏蔽系统输入法：窗口不和输入法交互，打字只走内置键盘（键盘层）和实体键盘。
  *   内置键盘只发按键事件，和蓝牙 / USB 键盘走同一条管线。
- * - 文字层（librime 中文、候选浮层、语音）、「插一句」输入行、会话菜单都还没做，按钮先占位。
+ * - 「插一句」暂时借用系统输入法（兼容方案）：只在这一行输入框里放开，结果插到终端光标处；
+ *   终端本身始终屏蔽系统输入法。librime 文字层做好后换掉。
+ * - 文字层（librime 中文、候选浮层、语音）、会话菜单都还没做，按钮先占位。
  */
 class MainActivity : Activity() {
 
@@ -70,6 +76,8 @@ class MainActivity : Activity() {
     private lateinit var sizeLabel: TextView
     private lateinit var collapse: ImageButton
     private lateinit var bottomBar: View
+    private lateinit var composeBar: View
+    private lateinit var compose: EditText
     private lateinit var keyboard: AnttyKeyboard
     private lateinit var card: ApprovalCard
     private val sessionClient = SessionClient()
@@ -123,7 +131,9 @@ class MainActivity : Activity() {
         root.setOnApplyWindowInsetsListener { v, insets ->
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 val b = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-                v.setPadding(b.left, b.top, b.right, b.bottom)
+                // 「插一句」用系统输入法时，底部让出输入法的高度
+                val ime = insets.getInsets(WindowInsets.Type.ime())
+                v.setPadding(b.left, b.top, b.right, maxOf(b.bottom, ime.bottom))
             } else {
                 @Suppress("DEPRECATION")
                 v.setPadding(insets.systemWindowInsetLeft, insets.systemWindowInsetTop, insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
@@ -138,6 +148,8 @@ class MainActivity : Activity() {
         bottomBar = bottomBar()
         root.addView(divider())
         root.addView(bottomBar, LinearLayout.LayoutParams(MATCH, WRAP))
+        composeBar = composeBar().apply { visibility = View.GONE }
+        root.addView(composeBar, LinearLayout.LayoutParams(MATCH, WRAP))
         keyboard = AnttyKeyboard(this, KeyboardListener()).apply { visibility = View.GONE }
         root.addView(keyboard, LinearLayout.LayoutParams(MATCH, WRAP))
         return root
@@ -217,14 +229,75 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(14), 0, dp(14), 0)
             background = context.rounded(Palette.BAR, 22f, Palette.OUTLINE)
-            contentDescription = "给 Agent 插一句，打开键盘"
-            // 「插一句」的输入行属于文字层，还没做；现在点它直接打开键盘，在终端里打字
-            setOnClickListener { setKeyboard(true) }
+            contentDescription = "给 Agent 插一句"
+            setOnClickListener { setCompose(true) }
         }, LinearLayout.LayoutParams(0, dp(44), 1f))
         addView(iconButton(Icon.Kind.MIC, "语音输入", outlined = true, round = true) { notYet("语音输入") },
             LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginStart = dp(8) })
         addView(iconButton(Icon.Kind.KEYBOARD, "展开键盘", filled = true, round = true) { setKeyboard(true) },
             LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginStart = dp(8) })
+    }
+
+    /**
+     * 「插一句」输入行：暂时借用系统输入法（中文、语音输入都能用），点发送后把文字插到终端光标处，不自动回车。
+     * 以后 librime 文字层做好，这一行改用内置的候选浮层。
+     */
+    private fun composeBar(): View = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setBackgroundColor(Palette.BAR)
+        setPadding(dp(8), dp(10), dp(8), dp(10))
+        compose = EditText(context).apply {
+            hint = "给 Agent 插一句…"
+            textSize = 14f
+            setTextColor(Palette.TEXT)
+            setHintTextColor(Palette.TEXT_DIM)
+            highlightColor = Palette.ACCENT_SOFT
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                textCursorDrawable = context.rounded(Palette.ACCENT, 0f).apply { setSize(dp(2), 0) }
+            }
+            background = context.rounded(Palette.BAR, 22f, Palette.ACCENT)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            minHeight = dp(44)
+            maxLines = 4
+            // 多行：输入法的回车是换行，发送用右边的按钮
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN
+            // 点到别处（比如终端）就收起，终端恢复屏蔽系统输入法
+            setOnFocusChangeListener { _, hasFocus -> if (!hasFocus) setCompose(false) }
+        }
+        addView(compose, LinearLayout.LayoutParams(0, WRAP, 1f))
+        addView(iconButton(Icon.Kind.ARROW_UP, "插入到光标处", filled = true, round = true) { sendCompose() },
+            LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginStart = dp(8) })
+    }
+
+    private fun setCompose(open: Boolean) {
+        if (open == (composeBar.visibility == View.VISIBLE)) return
+        val imm = getSystemService(InputMethodManager::class.java)
+        if (open) {
+            // 只在输入行打开期间放开系统输入法
+            window.clearFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
+            bottomBar.visibility = View.GONE
+            composeBar.visibility = View.VISIBLE
+            compose.requestFocus()
+            compose.post { imm.showSoftInput(compose, InputMethodManager.SHOW_IMPLICIT) }
+        } else {
+            imm.hideSoftInputFromWindow(compose.windowToken, 0)
+            composeBar.visibility = View.GONE
+            bottomBar.visibility = View.VISIBLE
+            window.addFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
+            terminal.requestFocus()
+        }
+    }
+
+    /** 把输入行的文字插到光标处。多行走粘贴（程序开了括号粘贴模式时不会被当成逐行回车执行）。 */
+    private fun sendCompose() {
+        val text = compose.text.toString()
+        if (text.isEmpty()) return
+        val session = current?.session ?: return
+        if ('\n' in text) terminal.mEmulator?.paste(text) else session.write(text)
+        compose.text.clear()
+        setCompose(false)
     }
 
     private fun iconButton(
@@ -348,7 +421,8 @@ class MainActivity : Activity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (keyboard.visibility == View.VISIBLE) setKeyboard(false)
+        if (composeBar.visibility == View.VISIBLE) setCompose(false)
+        else if (keyboard.visibility == View.VISIBLE) setKeyboard(false)
         else @Suppress("DEPRECATION") super.onBackPressed()
     }
 
