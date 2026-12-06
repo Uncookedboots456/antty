@@ -45,7 +45,7 @@ class SessionService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         return Notification.Builder(this, CHANNEL)
-            .setSmallIcon(android.R.drawable.ic_menu_manage)
+            .setSmallIcon(R.drawable.ic_stat_antty)
             .setContentTitle(getString(R.string.app_name))
             .setContentText(getString(R.string.session_notification, count))
             .setContentIntent(open)

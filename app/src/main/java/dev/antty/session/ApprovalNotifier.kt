@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import dev.antty.MainActivity
+import dev.antty.R
 import dev.antty.bridge.ApprovalCenter
 import dev.antty.bridge.ApprovalCenter.Decision
 import dev.antty.ui.Palette
@@ -69,14 +70,14 @@ class ApprovalNotifier(
         val left = (deadline - System.currentTimeMillis()).coerceAtLeast(1000L)
 
         val publicVersion = Notification.Builder(context, CHANNEL)
-            .setSmallIcon(android.R.drawable.ic_dialog_alert)
+            .setSmallIcon(R.drawable.ic_stat_antty)
             .setColor(Palette.ACCENT)
             .setContentTitle("有请求等待批准")
             .setContentText("解锁后查看")
             .build()
 
         val builder = Notification.Builder(context, CHANNEL)
-            .setSmallIcon(android.R.drawable.ic_dialog_alert)
+            .setSmallIcon(R.drawable.ic_stat_antty)
             .setColor(Palette.ACCENT)
             .setContentTitle("$title · #${p.id}")
             .setContentText(p.display)

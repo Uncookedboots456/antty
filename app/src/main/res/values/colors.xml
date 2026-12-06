@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 启动器图标（设计稿「antty 图标方案」定稿）。定稿里配色还没定，这两个是占位色，定了只改这里 -->
+    <color name="icon_background">#1E2022</color>
+    <color name="icon_mark">#ECEFEA</color>
+</resources>
