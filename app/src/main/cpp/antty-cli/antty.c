@@ -66,6 +66,20 @@ static void json_str(buf_t *b, const char *s) {
 	buf_puts(b, "\"");
 }
 
+/* 和 App 的 HostExecutor.shellQuote 同一规则：回显的命令和批准卡片上的一字不差 */
+static void shell_quote(buf_t *b, const char *s) {
+	int safe = *s != 0;
+	for (const char *c = s; *c && safe; c++)
+		safe = (*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || (*c >= '0' && *c <= '9') || strchr("-_./=:@%+,", *c);
+	if (safe) { buf_puts(b, s); return; }
+	buf_puts(b, "'");
+	for (const char *c = s; *c; c++) {
+		if (*c == '\'') buf_puts(b, "'\\''");
+		else buf_put(b, c, 1);
+	}
+	buf_puts(b, "'");
+}
+
 /* ---------- 只解析回复里用到的扁平 JSON 对象 ---------- */
 
 typedef struct {
@@ -282,7 +296,7 @@ int main(int argc, char **argv) {
 		line = build("info", NULL, 0, NULL, 0, -1);
 	} else if (!strcmp(cmd, "su") || !strcmp(cmd, "adb")) {
 		buf_puts(&display, cmd);
-		for (int i = 2; i < argc; i++) { buf_puts(&display, " "); buf_puts(&display, argv[i]); }
+		for (int i = 2; i < argc; i++) { buf_puts(&display, " "); shell_quote(&display, argv[i]); }
 		line = build("run", cmd, argc - 2, argv + 2, should_wait(), -1);
 	} else if (!strcmp(cmd, "wait")) {
 		if (argc != 3) { usage(stderr); return EXIT_USAGE; }

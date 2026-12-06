@@ -25,3 +25,8 @@ Alpine Linux minirootfs — https://alpinelinux.org
   Bundled as app/src/main/assets/runtime/rootfs.tar.xz; each package keeps its own license.
   When distributing APKs, also publish the corresponding sources for GPL components
   (see Mika's tools/sandbox/README.md for a complete source-release procedure).
+
+JetBrains Mono 2.304 — https://github.com/JetBrains/JetBrainsMono
+  Copyright 2020 The JetBrains Mono Project Authors, SIL Open Font License 1.1
+  (licenses/OFL-1.1-JetBrainsMono.txt). Bundled as app/src/main/assets/fonts/JetBrainsMono-{Regular,Bold}.ttf
+  for the terminal and the built-in keyboard.
