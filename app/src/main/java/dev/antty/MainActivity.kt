@@ -41,7 +41,8 @@ class MainActivity : Activity() {
     private lateinit var terminal: TerminalView
     private lateinit var status: TextView
     private var ctrlDown = false
-    private val shownApprovals = mutableSetOf<Int>()
+    /** 正在显示的批准对话框；请求超时或被别处处理掉后自动关掉。 */
+    private val shownApprovals = mutableMapOf<Int, AlertDialog>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -69,7 +70,13 @@ class MainActivity : Activity() {
         setContentView(root)
 
         ui.launch { prepareAndAttach() }
-        ui.launch { manager.approvals.pending.collect { list -> list.firstOrNull { it.id !in shownApprovals }?.let(::askApproval) } }
+        ui.launch {
+            manager.approvals.pending.collect { list ->
+                val live = list.mapTo(mutableSetOf()) { it.id }
+                shownApprovals.keys.filter { it !in live }.forEach { id -> shownApprovals.remove(id)?.dismiss() }
+                list.filter { it.id !in shownApprovals }.forEach(::askApproval)
+            }
+        }
     }
 
     private suspend fun prepareAndAttach() {
@@ -102,18 +109,26 @@ class MainActivity : Activity() {
         terminal.requestFocus()
     }
 
-    /** 批准卡片的最小版本：允许一次 / 允许并记住（仅本会话）/ 拒绝。超时由 ApprovalCenter 自动拒绝。 */
+    /**
+     * 批准卡片的最小版本：允许一次 / 允许并记住（仅本会话）/ 拒绝。超时由 ApprovalCenter 自动拒绝。
+     * 高风险操作不能记住，不给「允许并记住」按钮。
+     */
     private fun askApproval(p: ApprovalCenter.Pending) {
-        shownApprovals += p.id
-        val risk = if (p.risk == ApprovalCenter.Risk.HIGH) "高风险 · " else ""
-        AlertDialog.Builder(this)
+        val risk = when (p.risk) {
+            ApprovalCenter.Risk.HIGH -> "高风险" + (p.assessment.reason?.let { "（$it）" } ?: "") + " · 每次都要批准\n"
+            ApprovalCenter.Risk.NORMAL -> ""
+        }
+        val builder = AlertDialog.Builder(this)
             .setTitle(getString(R.string.approval_title) + " · #${p.id}")
             .setMessage("${risk}会话 ${p.sessionId}\n\n${p.display}\n\n${p.timeoutSec} 秒内不处理将自动拒绝")
             .setPositiveButton(R.string.approve_once) { _, _ -> manager.approvals.decide(p.id, ApprovalCenter.Decision.ALLOW_ONCE) }
-            .setNeutralButton(R.string.approve_session) { _, _ -> manager.approvals.decide(p.id, ApprovalCenter.Decision.ALLOW_SESSION) }
             .setNegativeButton(R.string.deny) { _, _ -> manager.approvals.decide(p.id, ApprovalCenter.Decision.DENY) }
+            .setOnDismissListener { shownApprovals.remove(p.id) }
             .setCancelable(false)
-            .show()
+        if (p.assessment.rememberable) {
+            builder.setNeutralButton(R.string.approve_session) { _, _ -> manager.approvals.decide(p.id, ApprovalCenter.Decision.ALLOW_SESSION) }
+        }
+        shownApprovals[p.id] = builder.show()
     }
 
     /** 临时的一行功能键；画布 01b 的编程键盘（键盘层）做好后替换掉。 */

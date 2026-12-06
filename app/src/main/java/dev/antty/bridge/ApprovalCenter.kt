@@ -12,13 +12,17 @@ import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * 审批中心。规则都是这轮设计里定下的：
+ * 审批中心。规则都是设计讨论里定下的：
  *
  * - 像 sudo 一样一视同仁：桥接分不清命令是用户敲的还是 Agent 调的，也不去分，一律要批准。
  * - 「允许并记住」默认只记在当前会话里，会话结束就作废。
  * - 记住为「全局」是危险项，[allowGlobal] 默认关闭，只能在设置里手动打开。
  * - 等待超时一律拒绝，并把原因告诉调用方（画布 06 屏）。
- * - 第一版按「调用了哪个桥接 + 命令的前两个词」粗分，以后细化成规则组和单条规则。
+ * - 第一版按**完整命令**记住，不做通配：批准一条只放行这一条，不会批准一个、放行一类。
+ *   高风险操作（su、卸载等）永远不能记住，每次都问。规则组和通配留到以后。
+ *
+ * 一个请求从发出到执行：[check] 发出 → 界面 [decide] → 调用方 [claim] 领取结果。
+ * 批准后的命令只能被领取一次（「允许一次」就是一次），也只能由发出它的会话领取。
  */
 class ApprovalCenter(
     private val scope: CoroutineScope,
@@ -33,41 +37,76 @@ class ApprovalCenter(
         data class Denied(val reason: String) : Outcome
     }
 
+    enum class Risk { NORMAL, HIGH }
+
+    /** 风险等级和原因。原因写给人和 Agent 看，例如「卸载应用」。 */
+    data class Assessment(val risk: Risk, val reason: String? = null) {
+        /** 高风险不能记住，批准卡片上不出现「允许并记住」。 */
+        val rememberable: Boolean get() = risk != Risk.HIGH
+    }
+
     data class Pending(
         val id: Int,
         val sessionId: String,
         val target: String,
         val argv: List<String>,
-        val risk: Risk,
+        val assessment: Assessment,
         val createdAt: Long,
         val timeoutSec: Int,
     ) {
-        val display: String get() = (listOf(target) + argv).joinToString(" ")
+        val risk: Risk get() = assessment.risk
+        val display: String get() = commandLine(target, argv)
     }
 
-    enum class Risk { NORMAL, HIGH }
+    /** [claim] 的结果：可以执行 [request]，或者被拒绝。 */
+    sealed interface Claim {
+        data class Run(val request: Pending) : Claim
+        data class Denied(val reason: String) : Claim
+    }
 
     private val nextId = AtomicInteger(1)
     private val waiters = mutableMapOf<Int, CompletableDeferred<Outcome>>()
     private val timeouts = mutableMapOf<Int, Job>()
-    private val sessionGrants = mutableMapOf<String, MutableSet<String>>()
-    private val globalGrants = mutableSetOf<String>()
-    /** 已处理完的结果，留着给晚来的 `antty wait`；只保留最近 [KEEP_RESULTS] 个。 */
+
+    /**
+     * 还没被领取的请求（等待中或已有结果）。领取后移除，所以同一个批准不会执行两次。
+     * 一直没人领取的旧请求按先后淘汰，只留最近 [KEEP_RESULTS] 个；被淘汰的再来领取按拒绝处理。
+     */
+    private val unclaimed = object : LinkedHashMap<Int, Pending>() {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, Pending>?) = size > KEEP_RESULTS
+    }
+    /** 已处理完的结果，留着给晚来的 `antty wait`；和 [unclaimed] 一样只留最近的。 */
     private val results = object : LinkedHashMap<Int, Outcome>() {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, Outcome>?) = size > KEEP_RESULTS
     }
+
+    private val sessionGrants = mutableMapOf<String, MutableSet<String>>()
+    private val globalGrants = mutableSetOf<String>()
 
     private val _pending = MutableStateFlow<List<Pending>>(emptyList())
     /** 界面订阅它来显示批准卡片（画布 01 屏）。 */
     val pending: StateFlow<List<Pending>> = _pending.asStateFlow()
 
-    /** 已经记住的授权直接放行；否则发出一个新请求，返回它（还没有结果）。 */
+    private val _remembered = MutableStateFlow(Remembered())
+    /** 已记住的授权。变化时重写 ~/AGENTS.md，设置页的撤销列表也用它。 */
+    val remembered: StateFlow<Remembered> = _remembered.asStateFlow()
+
+    /** 已记住的授权快照：会话编号 → 命令；[global] 是全局记住的命令。 */
+    data class Remembered(
+        val sessions: Map<String, Set<String>> = emptyMap(),
+        val global: Set<String> = emptySet(),
+    )
+
+    /** 已经记住的授权直接放行（返回 null）；否则发出一个新请求，返回它（还没有结果）。 */
     @Synchronized
     fun check(sessionId: String, target: String, argv: List<String>): Pending? {
+        val assessment = classify(target, argv)
         val key = grantKey(target, argv)
-        if (key in globalGrants || sessionGrants[sessionId]?.contains(key) == true) return null
-        val p = Pending(nextId.getAndIncrement(), sessionId, target, argv, classify(target, argv), now(), timeoutSec)
+        // 高风险永远不查记住的授权：就算以前记过（比如规则变严之前），也要重新问
+        if (assessment.rememberable && (key in globalGrants || sessionGrants[sessionId]?.contains(key) == true)) return null
+        val p = Pending(nextId.getAndIncrement(), sessionId, target, argv, assessment, now(), timeoutSec)
         waiters[p.id] = CompletableDeferred()
+        unclaimed[p.id] = p
         _pending.update { it + p }
         timeouts[p.id] = scope.launch {
             delay(p.timeoutSec * 1000L)
@@ -77,47 +116,75 @@ class ApprovalCenter(
     }
 
     /**
-     * 等待请求 [id] 的结果。已经有结果的直接返回：Agent 先拿到「待批准」，用户在它调用 `antty wait` 之前
-     * 就点了允许，结果不能丢。编号不存在（错误编号，或结果太旧已被清掉）时视为拒绝。
+     * 会话 [sessionId] 领取请求 [id] 的结果，还没有结果就等。
+     *
+     * - 已经有结果的直接返回：Agent 先拿到「待批准」，用户在它调用 `antty wait` 之前就点了允许，结果不能丢。
+     * - 不是这个会话发出的请求、已经领取过的、编号不存在或太旧被清掉的，一律当作不存在（不透露别的会话的请求）。
+     * - 等待可以取消（调用方断开、被 Ctrl-C、Agent 的工具超时），取消不会消耗请求，之后还能再 `antty wait`。
+     *   只有拿到结果的那一刻才领取，两个调用方同时等同一个请求时只有一个能领到。
      */
-    suspend fun await(id: Int): Outcome {
-        val w = synchronized(this) { waiters[id] ?: results[id]?.let { return it } } ?: return Outcome.Denied("unknown_request")
-        return w.await()
+    suspend fun claim(id: Int, sessionId: String): Claim {
+        val waiter = synchronized(this) {
+            val p = unclaimed[id]
+            if (p == null || p.sessionId != sessionId) return Claim.Denied("unknown_request")
+            waiters[id] // 已经有结果时为 null
+        }
+        waiter?.await()
+        synchronized(this) {
+            val p = unclaimed[id]
+            if (p == null || p.sessionId != sessionId) return Claim.Denied("unknown_request")
+            val outcome = results[id] ?: return Claim.Denied("unknown_request")
+            unclaimed.remove(id)
+            return when (outcome) {
+                Outcome.Allowed -> Claim.Run(p)
+                is Outcome.Denied -> Claim.Denied(outcome.reason)
+            }
+        }
     }
 
     /** 界面上点了按钮。 */
     @Synchronized
     fun decide(id: Int, decision: Decision) {
         val p = _pending.value.firstOrNull { it.id == id } ?: return
-        val key = grantKey(p.target, p.argv)
-        when (decision) {
-            Decision.ALLOW_ONCE -> Unit
-            Decision.ALLOW_SESSION -> sessionGrants.getOrPut(p.sessionId) { mutableSetOf() } += key
-            // 设置里没打开全局时，按「仅本会话」处理，不会悄悄变成全局
-            Decision.ALLOW_GLOBAL ->
-                if (allowGlobal) globalGrants += key else sessionGrants.getOrPut(p.sessionId) { mutableSetOf() } += key
-            Decision.DENY -> {
-                resolve(id, Outcome.Denied("user_denied"))
-                return
+        if (decision == Decision.DENY) {
+            resolve(id, Outcome.Denied("user_denied"))
+            return
+        }
+        // 高风险只能允许一次，界面不给「记住」按钮；这里再兜一次底
+        if (p.assessment.rememberable) {
+            val key = grantKey(p.target, p.argv)
+            when (decision) {
+                Decision.ALLOW_SESSION -> sessionGrants.getOrPut(p.sessionId) { mutableSetOf() } += key
+                // 设置里没打开全局时，按「仅本会话」处理，不会悄悄变成全局
+                Decision.ALLOW_GLOBAL ->
+                    if (allowGlobal) globalGrants += key else sessionGrants.getOrPut(p.sessionId) { mutableSetOf() } += key
+                else -> Unit
             }
+            publishRemembered()
         }
         resolve(id, Outcome.Allowed)
     }
 
-    /** 会话结束：它记住的授权一起作废，它还在等的请求按拒绝处理。 */
+    /** 会话结束：它记住的授权一起作废，它还在等的请求按拒绝处理，没领取的结果丢掉。 */
     @Synchronized
     fun endSession(sessionId: String) {
         sessionGrants.remove(sessionId)
+        publishRemembered()
         _pending.value.filter { it.sessionId == sessionId }.forEach { resolve(it.id, Outcome.Denied("session_ended")) }
+        unclaimed.values.removeAll { it.sessionId == sessionId }
     }
-
-    /** 已记住的授权，给设置页的撤销列表用。 */
-    @Synchronized
-    fun grants(): Map<String, Set<String>> = sessionGrants.mapValues { it.value.toSet() } + ("*global*" to globalGrants.toSet())
 
     @Synchronized
     fun revoke(sessionId: String?, key: String) {
         if (sessionId == null) globalGrants -= key else sessionGrants[sessionId]?.remove(key)
+        publishRemembered()
+    }
+
+    private fun publishRemembered() {
+        _remembered.value = Remembered(
+            sessions = sessionGrants.filterValues { it.isNotEmpty() }.mapValues { it.value.toSet() },
+            global = globalGrants.toSet(),
+        )
     }
 
     @Synchronized
@@ -133,15 +200,38 @@ class ApprovalCenter(
         const val DEFAULT_TIMEOUT_SEC = 300
         const val KEEP_RESULTS = 256
 
-        /** 第一版的粗规则：桥接名 + 前两个参数。`adb shell pm list packages` 记成 `adb shell pm`。 */
-        fun grantKey(target: String, argv: List<String>): String = (listOf(target) + argv.take(2)).joinToString(" ")
+        /** 把命令拼回一行，每个参数按 shell 规则加引号：`["a b"]` 和 `["a", "b"]` 不会拼成同一行。 */
+        fun commandLine(target: String, argv: List<String>): String =
+            (listOf(target) + argv).joinToString(" ") { HostExecutor.shellQuote(it) }
 
-        private val HIGH_RISK_WORDS = listOf("uninstall", "rm", "reboot", "settings", "wipe", "format", "dd", "setprop", "pm")
+        /** 第一版的记住规则：完整命令，不做通配。 */
+        fun grantKey(target: String, argv: List<String>): String = commandLine(target, argv)
 
-        fun classify(target: String, argv: List<String>): Risk = when {
-            target == "su" -> Risk.HIGH
-            argv.any { a -> HIGH_RISK_WORDS.any { a == it } } -> Risk.HIGH
-            else -> Risk.NORMAL
+        /** 出现这些词就算高风险，值是给人和 Agent 看的原因。 */
+        private val HIGH_RISK_WORDS = linkedMapOf(
+            "uninstall" to "卸载应用",
+            "rm" to "删除文件",
+            "reboot" to "重启设备",
+            "wipe" to "清除数据",
+            "format" to "格式化",
+            "dd" to "直接写设备",
+            "setprop" to "修改系统属性",
+            "settings" to "修改系统设置",
+            "pm" to "管理应用包",
+        )
+
+        /**
+         * 风险分级。这只是给批准卡片和 Agent 看的标签，以及「能不能记住」的依据，不是拦截：
+         * 不管分成哪级，都要经过批准。所以这里宁可多标高风险。
+         * 参数先按非单词字符切开：`adb shell "pm uninstall x"` 里的 pm 和 uninstall 也要认出来。
+         */
+        fun classify(target: String, argv: List<String>): Assessment {
+            if (target == "su") return Assessment(Risk.HIGH, "以 root 身份执行")
+            val words = argv.flatMap { it.split(WORD_SEPARATOR) }.toSet()
+            val hit = HIGH_RISK_WORDS.entries.firstOrNull { it.key in words }
+            return if (hit != null) Assessment(Risk.HIGH, hit.value) else Assessment(Risk.NORMAL)
         }
+
+        private val WORD_SEPARATOR = Regex("[^A-Za-z0-9_.-]+")
     }
 }

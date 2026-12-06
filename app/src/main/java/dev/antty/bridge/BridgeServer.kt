@@ -4,6 +4,9 @@ import android.net.LocalServerSocket
 import android.net.LocalSocket
 import android.os.Process
 import android.util.Log
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import java.io.Closeable
 import java.io.IOException
@@ -29,7 +32,6 @@ class BridgeServer(
     val name: String = "antty-" + randomString(16)
     private val server = LocalServerSocket(name)
     private val tokens = ConcurrentHashMap<String, String>() // token -> sessionId
-    private val requests = ConcurrentHashMap<Int, Pair<String, List<String>>>() // 审批编号 -> (target, argv)
     @Volatile private var closed = false
 
     init {
@@ -60,17 +62,27 @@ class BridgeServer(
             try {
                 if (s.peerCredentials.uid != Process.myUid()) return
                 val line = readLine(s.inputStream) ?: return
-                val reply = handle(line)
+                val reply = runBlocking {
+                    val work = async(Dispatchers.IO) { handle(line) }
+                    // 调用方只发一行就开始等回复。再读到 EOF 说明它走了（Ctrl-C、Agent 的工具超时）：
+                    // 取消等待，请求不会被消耗，之后还能 antty wait
+                    thread(name = "antty-bridge-watch", isDaemon = true) {
+                        val gone = runCatching { s.inputStream.read() < 0 }.getOrDefault(true)
+                        if (gone) work.cancel()
+                    }
+                    try { work.await() } catch (e: CancellationException) { null }
+                } ?: return
                 s.outputStream.write((BridgeProtocol.encode(reply) + "\n").toByteArray())
                 s.outputStream.flush()
-            } catch (e: IOException) {
+            } catch (e: Exception) {
+                // 工作线程里漏出来的异常会让整个 App 崩掉，一个请求出错只影响这个请求
                 Log.w(TAG, "bridge client failed", e)
             }
         }
     }
 
     /** 处理一行请求。拆出来便于单元测试。 */
-    internal fun handle(line: String): Reply {
+    internal suspend fun handle(line: String): Reply {
         val req = BridgeProtocol.decode(line) ?: return Reply.error("bad_request")
         val sessionId = tokens[req.token] ?: return Reply.error("bad_token")
         return when (req.method) {
@@ -81,34 +93,31 @@ class BridgeServer(
             "run" -> run(sessionId, req)
             "wait" -> {
                 val id = req.id ?: return Reply.error("missing_id")
-                val (target, argv) = requests[id] ?: return Reply(status = "denied", id = id, reason = "unknown_request")
-                finish(id, target, argv, runBlocking { approvals.await(id) })
+                finish(id, approvals.claim(id, sessionId))
             }
             else -> Reply.error("unknown_method")
         }
     }
 
-    private fun run(sessionId: String, req: Request): Reply {
+    private suspend fun run(sessionId: String, req: Request): Reply {
         val target = req.target ?: return Reply.error("missing_target")
         if (target !in setOf("su", "adb")) return Reply.error("unknown_target")
+        executor.validate(target, req.argv)?.let { return Reply.usage(it) }
         val pending = approvals.check(sessionId, target, req.argv)
             ?: return execute(target, req.argv)
-        requests[pending.id] = target to req.argv
         if (!req.wait) {
             return Reply(
                 status = "pending", id = pending.id,
-                risk = pending.risk.name.lowercase(), timeoutSec = pending.timeoutSec,
+                risk = pending.risk.name.lowercase(), riskReason = pending.assessment.reason,
+                timeoutSec = pending.timeoutSec,
             )
         }
-        return finish(pending.id, target, req.argv, runBlocking { approvals.await(pending.id) })
+        return finish(pending.id, approvals.claim(pending.id, sessionId))
     }
 
-    private fun finish(id: Int, target: String, argv: List<String>, outcome: ApprovalCenter.Outcome): Reply {
-        requests.remove(id)
-        return when (outcome) {
-            is ApprovalCenter.Outcome.Allowed -> execute(target, argv).copy(id = id)
-            is ApprovalCenter.Outcome.Denied -> Reply(status = "denied", id = id, reason = outcome.reason)
-        }
+    private fun finish(id: Int, claim: ApprovalCenter.Claim): Reply = when (claim) {
+        is ApprovalCenter.Claim.Run -> execute(claim.request.target, claim.request.argv).copy(id = id)
+        is ApprovalCenter.Claim.Denied -> Reply(status = "denied", id = id, reason = claim.reason)
     }
 
     private fun execute(target: String, argv: List<String>): Reply = when (val r = executor.run(target, argv)) {

@@ -14,6 +14,8 @@
  *
  * 退出码：命令自己的退出码 | 75 待批准 | 77 被拒绝或超时 | 69 桥接不可用 | 64 用法错误
  *
+ * 等待中被 Ctrl-C 或被杀掉不会作废请求：App 发现连接断了就停止等待，之后还能 antty wait 同一个编号。
+ *
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 #include <errno.h>
@@ -67,7 +69,7 @@ static void json_str(buf_t *b, const char *s) {
 /* ---------- 只解析回复里用到的扁平 JSON 对象 ---------- */
 
 typedef struct {
-	char *status, *stdout_, *stderr_, *risk, *reason, *message;
+	char *status, *stdout_, *stderr_, *risk, *risk_reason, *reason, *message;
 	long exit_code, id, timeout;
 	int has_exit, has_id;
 } reply_t;
@@ -135,6 +137,7 @@ static int parse_reply(const char *s, reply_t *r) {
 			else if (!strcmp(key, "stdout")) r->stdout_ = val;
 			else if (!strcmp(key, "stderr")) r->stderr_ = val;
 			else if (!strcmp(key, "risk")) r->risk = val;
+				else if (!strcmp(key, "riskReason")) r->risk_reason = val;
 			else if (!strcmp(key, "reason")) r->reason = val;
 			else if (!strcmp(key, "message")) r->message = val;
 			else free(val);
@@ -224,7 +227,9 @@ static int report(const reply_t *r, const char *display) {
 	if (!strcmp(r->status, "pending")) {
 		fprintf(stderr, "[bridge] 需要用户批准 · 请求 #%ld\n", r->id);
 		if (display) fprintf(stderr, "  操作:   %s\n", display);
-		fprintf(stderr, "  风险:   %s\n", r->risk && !strcmp(r->risk, "high") ? "高" : "普通");
+		fprintf(stderr, "  风险:   %s", r->risk && !strcmp(r->risk, "high") ? "高" : "普通");
+		if (r->risk_reason) fprintf(stderr, "（%s）", r->risk_reason);
+		fputc('\n', stderr);
 		fprintf(stderr, "  状态:   已通知用户，%ld 秒内未处理将自动拒绝\n", r->timeout);
 		fprintf(stderr, "  下一步: antty wait %ld   或先继续其他任务\n", r->id);
 		return EXIT_PENDING;
@@ -235,6 +240,10 @@ static int report(const reply_t *r, const char *display) {
 		else if (!strcmp(why, "user_denied")) fprintf(stderr, "[bridge] #%ld 已拒绝：用户拒绝。请不要换写法重试同一操作。\n", r->id);
 		else fprintf(stderr, "[bridge] #%ld 已拒绝：%s\n", r->id, why);
 		return EXIT_DENIED;
+	}
+	if (!strcmp(r->status, "usage")) {
+		fprintf(stderr, "antty: %s\n", r->message ? r->message : "用法错误");
+		return EXIT_USAGE;
 	}
 	if (!strcmp(r->status, "unavailable")) {
 		fprintf(stderr, "[bridge] 不可用：%s\n", r->message ? r->message : "");

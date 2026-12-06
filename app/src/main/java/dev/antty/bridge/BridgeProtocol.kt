@@ -12,7 +12,7 @@ import kotlinx.serialization.json.Json
  *   75     已发出审批请求，还没有结果（EX_TEMPFAIL）
  *   77     被拒绝：用户拒绝或等待超时（EX_NOPERM）
  *   69     这个桥接不可用（EX_UNAVAILABLE）
- *   64     用法错误（EX_USAGE）
+ *   64     用法错误（EX_USAGE），在发出审批请求之前就判断
  */
 object BridgeProtocol {
     const val MAX_REQUEST = 64 * 1024
@@ -45,7 +45,10 @@ data class Request(
     val id: Int? = null,
 )
 
-/** [status]：done / pending / denied / unavailable / error。 */
+/**
+ * [status]：done / pending / denied / unavailable / usage / error。
+ * [risk] 是 normal / high，[riskReason] 是给人和 Agent 看的风险原因（例如「卸载应用」）。
+ */
 @Serializable
 data class Reply(
     val status: String,
@@ -54,6 +57,7 @@ data class Reply(
     val stderr: String? = null,
     val id: Int? = null,
     val risk: String? = null,
+    val riskReason: String? = null,
     val timeoutSec: Int? = null,
     val reason: String? = null,
     val message: String? = null,
@@ -61,5 +65,6 @@ data class Reply(
     companion object {
         fun error(reason: String) = Reply(status = "error", reason = reason)
         fun unavailable(message: String) = Reply(status = "unavailable", message = message)
+        fun usage(message: String) = Reply(status = "usage", message = message)
     }
 }

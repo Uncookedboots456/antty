@@ -19,6 +19,22 @@ class HostExecutor(private val timeoutSec: Long = 600) {
         data class Unavailable(val message: String) : Result
     }
 
+    /**
+     * 执行前检查用法，不合法时返回给人看的说明。必须在发出审批请求之前调用：
+     * 不让用户批准一条执行不了、或者执行出来和卡片上写的不一样的命令。
+     */
+    fun validate(target: String, argv: List<String>): String? = when (target) {
+        "su" -> when {
+            // 交互式 root shell：桥接不提供，环境里也不应该出现真 root 的长驻 shell
+            argv.isEmpty() -> "不支持交互式 su。请用 su -c '命令' 或 antty su <命令>。"
+            // 真 su 的 -c 只吃一个参数。多出来的参数如果拼进命令，`su -c ls '; reboot'` 就会变成 `ls ; reboot`
+            argv[0] == "-c" && argv.size != 2 -> "su -c 后面要正好跟一个参数，把整条命令用引号括起来，例如 su -c 'id; whoami'。"
+            argv[0] != "-c" && argv[0].startsWith("-") -> "只支持两种写法：su -c '命令'，或 su 命令 参数…（不支持 ${argv[0]} 等选项）。"
+            else -> null
+        }
+        else -> null
+    }
+
     fun run(target: String, argv: List<String>): Result = when (target) {
         "su" -> runSu(argv)
         "adb" -> Result.Unavailable(
@@ -28,9 +44,9 @@ class HostExecutor(private val timeoutSec: Long = 600) {
     }
 
     private fun runSu(argv: List<String>): Result {
-        // `su` 不带参数是想开交互式 root shell：桥接不提供这个，环境里也不应该出现真 root 的长驻 shell
-        if (argv.isEmpty()) return Result.Unavailable("不支持交互式 su。请用 su -c '命令' 或 antty su <命令>。")
-        val command = if (argv.first() == "-c") argv.drop(1).joinToString(" ") else argv.joinToString(" ") { shellQuote(it) }
+        validate("su", argv)?.let { return Result.Unavailable(it) }
+        // -c 的参数原样交给宿主 shell；其他写法每个参数加引号，执行的就是批准卡片上显示的那条命令
+        val command = if (argv[0] == "-c") argv[1] else argv.joinToString(" ") { shellQuote(it) }
         val proc = try {
             ProcessBuilder("su", "-c", command).redirectErrorStream(false).start()
         } catch (e: IOException) {

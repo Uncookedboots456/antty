@@ -1,17 +1,23 @@
 package dev.antty.bridge
 
+import dev.antty.bridge.ApprovalCenter.Claim
 import dev.antty.bridge.ApprovalCenter.Decision
-import dev.antty.bridge.ApprovalCenter.Outcome
+import dev.antty.bridge.ApprovalCenter.Risk
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ApprovalCenterTest {
@@ -20,56 +26,138 @@ class ApprovalCenterTest {
 
     @After fun tearDown() = scope.cancel()
 
+    private val getModel = listOf("shell", "getprop", "ro.product.model")
+
+    private fun allowed(c: Claim) = assertTrue("expected Run, got $c", c is Claim.Run)
+
     @Test fun allowOnceIsNotRemembered() = runBlocking {
-        val p = center.check("s1", "su", listOf("-c", "id"))!!
+        val p = center.check("s1", "adb", getModel)!!
         center.decide(p.id, Decision.ALLOW_ONCE)
-        assertEquals(Outcome.Allowed, center.await(p.id))
-        assertNotNull(center.check("s1", "su", listOf("-c", "id")))
+        allowed(center.claim(p.id, "s1"))
+        assertNotNull(center.check("s1", "adb", getModel))
     }
 
     @Test fun decisionBeforeWaitIsNotLost() = runBlocking {
         // Agent 先拿到「待批准」，用户在它调用 antty wait 之前就批准了
         val p = center.check("s1", "adb", listOf("devices"))!!
         center.decide(p.id, Decision.ALLOW_ONCE)
-        assertEquals(Outcome.Allowed, center.await(p.id))
+        allowed(center.claim(p.id, "s1"))
+    }
+
+    @Test fun approvalIsClaimedOnlyOnce() = runBlocking {
+        // 「允许一次」就是一次：同一个编号 wait 两次不能执行两次
+        val p = center.check("s1", "adb", listOf("devices"))!!
+        center.decide(p.id, Decision.ALLOW_ONCE)
+        allowed(center.claim(p.id, "s1"))
+        assertEquals(Claim.Denied("unknown_request"), center.claim(p.id, "s1"))
+    }
+
+    @Test fun otherSessionCannotClaim() = runBlocking {
+        val p = center.check("s1", "adb", listOf("devices"))!!
+        center.decide(p.id, Decision.ALLOW_ONCE)
+        assertEquals(Claim.Denied("unknown_request"), center.claim(p.id, "s2"))
+        // 别的会话来试过之后，发出请求的会话照样能领取
+        allowed(center.claim(p.id, "s1"))
+    }
+
+    @Test fun cancelledWaitDoesNotConsumeRequest() = runBlocking {
+        // Agent 的 antty wait 被它自己的工具超时杀掉，之后重新 wait 还能拿到结果
+        val c = ApprovalCenter(scope, timeoutSec = 30)
+        val p = c.check("s1", "adb", listOf("devices"))!!
+        val first = async { c.claim(p.id, "s1") }
+        delay(100)
+        first.cancelAndJoin()
+        c.decide(p.id, Decision.ALLOW_ONCE)
+        allowed(c.claim(p.id, "s1"))
     }
 
     @Test fun sessionGrantStaysInSession() {
-        val p = center.check("s1", "su", listOf("-c", "id"))!!
+        val p = center.check("s1", "adb", getModel)!!
         center.decide(p.id, Decision.ALLOW_SESSION)
-        assertNull(center.check("s1", "su", listOf("-c", "id")))
-        assertNotNull(center.check("s2", "su", listOf("-c", "id")))
+        assertNull(center.check("s1", "adb", getModel))
+        assertNotNull(center.check("s2", "adb", getModel))
+    }
+
+    @Test fun grantCoversOnlyTheExactCommand() {
+        // 第一版按完整命令记住：批准一个不能放行一类
+        val p = center.check("s1", "adb", getModel)!!
+        center.decide(p.id, Decision.ALLOW_SESSION)
+        assertNotNull(center.check("s1", "adb", listOf("shell", "getprop", "persist.sys.usb.config")))
+        assertNotNull(center.check("s1", "adb", getModel + "x"))
+        assertNotNull(center.check("s1", "adb", listOf("shell", "getprop ro.product.model")))
+    }
+
+    @Test fun highRiskIsNeverRemembered() {
+        val su = center.check("s1", "su", listOf("-c", "id"))!!
+        assertEquals(Risk.HIGH, su.risk)
+        assertFalse(su.assessment.rememberable)
+        center.decide(su.id, Decision.ALLOW_SESSION)
+        assertNotNull(center.check("s1", "su", listOf("-c", "id")))
+
+        val pm = center.check("s1", "adb", listOf("shell", "pm", "list", "packages"))!!
+        center.decide(pm.id, Decision.ALLOW_SESSION)
+        assertNotNull(center.check("s1", "adb", listOf("shell", "pm", "list", "packages")))
+        assertTrue(center.remembered.value.sessions.isEmpty())
     }
 
     @Test fun globalIsDowngradedWhenNotEnabled() {
-        val p = center.check("s1", "su", listOf("-c", "id"))!!
+        val p = center.check("s1", "adb", getModel)!!
         center.decide(p.id, Decision.ALLOW_GLOBAL)
-        assertNotNull(center.check("s2", "su", listOf("-c", "id")))
+        assertNull(center.check("s1", "adb", getModel))
+        assertNotNull(center.check("s2", "adb", getModel))
+    }
+
+    @Test fun globalWhenEnabled() {
+        center.allowGlobal = true
+        val p = center.check("s1", "adb", getModel)!!
+        center.decide(p.id, Decision.ALLOW_GLOBAL)
+        assertNull(center.check("s2", "adb", getModel))
     }
 
     @Test fun timeoutDenies() = runBlocking {
         val p = center.check("s1", "su", listOf("-c", "id"))!!
-        assertEquals(Outcome.Denied("timeout"), center.await(p.id))
+        assertEquals(Claim.Denied("timeout"), center.claim(p.id, "s1"))
     }
 
     @Test fun userDenies() = runBlocking {
         val p = center.check("s1", "adb", listOf("shell", "pm", "uninstall", "x"))!!
-        assertEquals(ApprovalCenter.Risk.HIGH, p.risk)
-        val w = async { center.await(p.id) }
+        assertEquals(Risk.HIGH, p.risk)
+        assertEquals("卸载应用", p.assessment.reason)
+        val w = async { center.claim(p.id, "s1") }
+        delay(50)
         center.decide(p.id, Decision.DENY)
-        assertEquals(Outcome.Denied("user_denied"), w.await())
+        assertEquals(Claim.Denied("user_denied"), w.await())
     }
 
     @Test fun endingSessionDropsGrantsAndPending() = runBlocking {
-        val g = center.check("s1", "su", listOf("-c", "id"))!!
+        val g = center.check("s1", "adb", getModel)!!
         center.decide(g.id, Decision.ALLOW_SESSION)
+        assertEquals(1, center.remembered.value.sessions["s1"]?.size)
         val p = center.check("s1", "adb", listOf("devices"))!!
         center.endSession("s1")
-        assertEquals(Outcome.Denied("session_ended"), center.await(p.id))
-        assertNotNull(center.check("s1", "su", listOf("-c", "id")))
+        assertEquals(Claim.Denied("unknown_request"), center.claim(p.id, "s1"))
+        assertNotNull(center.check("s1", "adb", getModel))
+        assertTrue(center.remembered.value.sessions.isEmpty())
     }
 
-    @Test fun grantKeyUsesFirstTwoArgs() {
-        assertEquals("adb shell pm", ApprovalCenter.grantKey("adb", listOf("shell", "pm", "list", "packages")))
+    @Test fun revokeUpdatesRemembered() {
+        val p = center.check("s1", "adb", getModel)!!
+        center.decide(p.id, Decision.ALLOW_SESSION)
+        center.revoke("s1", ApprovalCenter.grantKey("adb", getModel))
+        assertTrue(center.remembered.value.sessions.isEmpty())
+        assertNotNull(center.check("s1", "adb", getModel))
+    }
+
+    @Test fun grantKeyIsTheFullQuotedCommand() {
+        assertEquals("adb shell pm list packages", ApprovalCenter.grantKey("adb", listOf("shell", "pm", "list", "packages")))
+        // 参数边界不同就是不同的命令
+        assertNotEquals(ApprovalCenter.grantKey("adb", listOf("shell", "a b")), ApprovalCenter.grantKey("adb", listOf("shell", "a", "b")))
+        assertEquals("su -c 'id; whoami'", ApprovalCenter.grantKey("su", listOf("-c", "id; whoami")))
+    }
+
+    @Test fun classifySeesWordsInsideQuotedArgs() {
+        assertEquals(Risk.HIGH, ApprovalCenter.classify("adb", listOf("shell", "pm uninstall com.x")).risk)
+        assertEquals(Risk.HIGH, ApprovalCenter.classify("adb", listOf("shell", "cd /sdcard;rm -rf x")).risk)
+        assertEquals(Risk.NORMAL, ApprovalCenter.classify("adb", getModel).risk)
     }
 }
