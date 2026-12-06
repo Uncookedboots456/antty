@@ -9,3 +9,7 @@ captures/
 # 原生产物和运行环境由 tools/sandbox 下的脚本生成；要不要提交进仓库由你决定（Mika 是提交的）
 # app/src/main/jniLibs/
 # app/src/main/assets/runtime/rootfs.tar.xz
+
+# Claude Code 的本机设置（权限等），不入库
+.claude/settings.local.json
+.claude/.cc-writes/
