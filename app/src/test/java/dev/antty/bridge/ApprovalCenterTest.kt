@@ -160,4 +160,97 @@ class ApprovalCenterTest {
         assertEquals(Risk.HIGH, ApprovalCenter.classify("adb", listOf("shell", "cd /sdcard;rm -rf x")).risk)
         assertEquals(Risk.NORMAL, ApprovalCenter.classify("adb", getModel).risk)
     }
+
+    // ---- 全局授权（设置页 06：允许记成「全局」，默认关闭） ----
+
+    private val modelKey = ApprovalCenter.grantKey("adb", getModel)
+
+    @Test fun globalOffRemembersOnlyInSession() {
+        // 设置里没打开全局时，ALLOW_GLOBAL 按「仅本会话」处理，不会悄悄变成全局
+        assertFalse(center.allowGlobal)
+        val p = center.check("s1", "adb", getModel)!!
+        center.decide(p.id, Decision.ALLOW_GLOBAL)
+        assertNull(center.check("s1", "adb", getModel))
+        assertNotNull(center.check("s2", "adb", getModel))
+        assertTrue(center.remembered.value.global.isEmpty())
+        assertEquals(setOf(modelKey), center.remembered.value.sessions["s1"])
+    }
+
+    @Test fun globalOnAllowsOtherSessions() {
+        center.allowGlobal = true
+        val p = center.check("s1", "adb", getModel)!!
+        center.decide(p.id, Decision.ALLOW_GLOBAL)
+        assertNull(center.check("s1", "adb", getModel))
+        assertNull(center.check("s2", "adb", getModel))
+        assertNull(center.check("s3", "adb", getModel))
+        assertEquals(setOf(modelKey), center.remembered.value.global)
+        assertTrue(center.remembered.value.sessions.isEmpty())
+        // 也只放行一模一样的命令
+        assertNotNull(center.check("s2", "adb", listOf("shell", "getprop", "ro.serialno")))
+    }
+
+    @Test fun turningGlobalOffClearsGlobalGrants() {
+        center.allowGlobal = true
+        val p = center.check("s1", "adb", getModel)!!
+        center.decide(p.id, Decision.ALLOW_GLOBAL)
+        assertEquals(setOf(modelKey), center.remembered.value.global)
+
+        center.allowGlobal = false
+        assertTrue(center.remembered.value.global.isEmpty())
+        assertNotNull(center.check("s1", "adb", getModel))
+        assertNotNull(center.check("s2", "adb", getModel))
+
+        // 再打开也不会让旧授权复活
+        center.allowGlobal = true
+        assertTrue(center.remembered.value.global.isEmpty())
+        assertNotNull(center.check("s2", "adb", getModel))
+    }
+
+    @Test fun turningGlobalOffKeepsSessionGrants() {
+        center.allowGlobal = true
+        val p = center.check("s1", "adb", getModel)!!
+        center.decide(p.id, Decision.ALLOW_SESSION)
+        center.allowGlobal = false
+        assertNull(center.check("s1", "adb", getModel))
+        assertEquals(setOf(modelKey), center.remembered.value.sessions["s1"])
+    }
+
+    @Test fun restoreGlobalIgnoredWhenOff() {
+        center.restoreGlobal(listOf(modelKey))
+        assertTrue(center.remembered.value.global.isEmpty())
+        assertNotNull(center.check("s1", "adb", getModel))
+        // 之后再打开，之前那次恢复也不算数
+        center.allowGlobal = true
+        assertNotNull(center.check("s1", "adb", getModel))
+    }
+
+    @Test fun restoreGlobalWorksWhenOn() {
+        val c = ApprovalCenter(scope, timeoutSec = 1, allowGlobal = true)
+        c.restoreGlobal(listOf(modelKey))
+        assertEquals(setOf(modelKey), c.remembered.value.global)
+        assertNull(c.check("s1", "adb", getModel))
+        assertNull(c.check("s2", "adb", getModel))
+        // 撤销全局授权（sessionId 为 null）
+        c.revoke(null, modelKey)
+        assertTrue(c.remembered.value.global.isEmpty())
+        assertNotNull(c.check("s1", "adb", getModel))
+    }
+
+    @Test fun restoredHighRiskStillNeedsApproval() {
+        // 落盘的文件被改过、或者规则变严之前记过：高风险命令照样每次都问
+        center.allowGlobal = true
+        val su = ApprovalCenter.grantKey("su", listOf("-c", "id"))
+        val uninstall = ApprovalCenter.grantKey("adb", listOf("shell", "pm", "uninstall", "com.x"))
+        center.restoreGlobal(listOf(su, uninstall))
+        assertNotNull(center.check("s1", "su", listOf("-c", "id")))
+        assertNotNull(center.check("s1", "adb", listOf("shell", "pm", "uninstall", "com.x")))
+    }
+
+    @Test fun highRiskAllowGlobalIsNotRemembered() {
+        center.allowGlobal = true
+        val p = center.check("s1", "su", listOf("-c", "id"))!!
+        center.decide(p.id, Decision.ALLOW_GLOBAL)
+        assertNotNull(center.check("s2", "su", listOf("-c", "id")))
+        assertTrue(center.remembered.value.global.isEmpty())
+    }
 }

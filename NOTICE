@@ -18,6 +18,12 @@ PRoot — https://github.com/proot-me/proot
 talloc — https://talloc.samba.org
   LGPL-3.0-or-later (licenses/LGPL-3.0.txt). Statically linked into PRoot.
 
+oh-my-pi — https://github.com/can1357/oh-my-pi
+  Copyright (c) 2025 Mario Zechner, (c) 2025-2026 Can Bölük, (c) 2026 Stencil Labs, Inc. MIT License
+  (licenses/MIT-oh-my-pi.txt).
+  Adapted: the terminal colors of the Titanium, Graphite, Obsidian, Onyx, Mahogany, Light, Alabaster and Birch
+  themes (packages/tui/src/theme/data), used in app/src/main/java/dev/antty/ui/Theme.kt.
+
 Termux terminal-emulator and terminal-view — https://github.com/termux/termux-app
   GPL-3.0 (licenses/GPL-3.0.txt). Used as libraries via JitPack.
 

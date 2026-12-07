@@ -14,11 +14,14 @@ class SandboxDirs(
     val root: File,
     val tmp: File,
     val nativeDir: File,
+    /** 普通设置的目录（settings.json），绑到环境里的 ~/.config/antty。审批相关的设置不在这里。 */
+    val config: File = File(root.parentFile, "config"),
 ) {
     constructor(context: Context) : this(
         root = File(context.filesDir, "sandbox"),
         tmp = File(context.cacheDir, "proot-tmp"),
         nativeDir = File(context.applicationInfo.nativeLibraryDir),
+        config = File(context.filesDir, "config"),
     )
 
     val rootfs: File get() = File(root, "rootfs")

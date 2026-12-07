@@ -26,10 +26,25 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 class ApprovalCenter(
     private val scope: CoroutineScope,
-    var timeoutSec: Int = DEFAULT_TIMEOUT_SEC,
-    var allowGlobal: Boolean = false,
+    /** 新请求的等待超时；改了只影响之后发出的请求。由设置页（[dev.antty.settings.BridgeConfig]）设置。 */
+    @Volatile var timeoutSec: Int = DEFAULT_TIMEOUT_SEC,
+    allowGlobal: Boolean = false,
     private val now: () -> Long = System::currentTimeMillis,
 ) {
+    /**
+     * 允许记成「全局」。危险项，默认关闭，只能在设置里打开。
+     * 关掉时已有的全局授权一起作废：不能关了开关、授权却还在生效。
+     */
+    var allowGlobal: Boolean = allowGlobal
+        @Synchronized get
+        @Synchronized set(value) {
+            field = value
+            if (!value && globalGrants.isNotEmpty()) {
+                globalGrants.clear()
+                publishRemembered()
+            }
+        }
+
     enum class Decision { ALLOW_ONCE, ALLOW_SESSION, ALLOW_GLOBAL, DENY }
 
     sealed interface Outcome {
@@ -103,7 +118,8 @@ class ApprovalCenter(
         val assessment = classify(target, argv)
         val key = grantKey(target, argv)
         // 高风险永远不查记住的授权：就算以前记过（比如规则变严之前），也要重新问
-        if (assessment.rememberable && (key in globalGrants || sessionGrants[sessionId]?.contains(key) == true)) return null
+        val global = allowGlobal && key in globalGrants
+        if (assessment.rememberable && (global || sessionGrants[sessionId]?.contains(key) == true)) return null
         val p = Pending(nextId.getAndIncrement(), sessionId, target, argv, assessment, now(), timeoutSec)
         waiters[p.id] = CompletableDeferred()
         unclaimed[p.id] = p
@@ -172,6 +188,14 @@ class ApprovalCenter(
         publishRemembered()
         _pending.value.filter { it.sessionId == sessionId }.forEach { resolve(it.id, Outcome.Denied("session_ended")) }
         unclaimed.values.removeAll { it.sessionId == sessionId }
+    }
+
+    /** App 启动时恢复落盘的全局授权（[dev.antty.settings.BridgeConfig.globalGrants]）。没开全局时什么也不做。 */
+    @Synchronized
+    fun restoreGlobal(keys: Collection<String>) {
+        if (!allowGlobal) return
+        globalGrants += keys
+        publishRemembered()
     }
 
     @Synchronized

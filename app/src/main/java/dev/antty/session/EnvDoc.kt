@@ -1,6 +1,7 @@
 package dev.antty.session
 
 import dev.antty.bridge.ApprovalCenter
+import dev.antty.settings.SettingsStore
 import java.io.File
 
 /**
@@ -36,6 +37,11 @@ object EnvDoc {
         |- 用法错误：退出码 64，不会发出审批请求
         |
         |被拒绝后不要换写法重试：所有调用都经过同一个桥接，换写法不会改变结果。
+        |
+        |# 设置
+        |
+        |外观、终端、键盘等普通设置在 `${SettingsStore.ENV_CONFIG_PATH}`（JSON），保存后 App 自动重新读。
+        |审批相关的设置（超时、是否允许全局记住）不在这个文件里，只能由用户在 App 的设置界面里改。
         |
         |# 已记住的授权
         |

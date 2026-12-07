@@ -52,6 +52,9 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
         data class Action(override val label: String, val act: Act, override val weight: Float = 1f, override val special: Boolean = true) : Key
     }
 
+    /** 按键振动（设置里的 keyboard.haptics）。 */
+    var haptics = true
+
     private val latches = mutableMapOf(Mod.CTRL to Latch.OFF, Mod.ALT to Latch.OFF, Mod.SHIFT to Latch.OFF)
     private val modViews = mutableMapOf<Mod, MutableList<KeyView>>()
 
@@ -144,7 +147,7 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
         }
         private val longPress = Runnable {
             longFired = true
-            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            if (haptics) performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
             press(key, long = true)
         }
 
@@ -170,7 +173,7 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
                         down = true
                         longFired = false
                         refresh()
-                        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        if (haptics) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                         when {
                             key is Key.Code && key.repeat -> handler.postDelayed(repeat, ViewConfiguration.getLongPressTimeout().toLong())
                             key is Key.Ch && key.long != null -> handler.postDelayed(longPress, ViewConfiguration.getLongPressTimeout().toLong())
@@ -205,7 +208,7 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
                 else -> Palette.KEY
             }
             setTextColor(if (locked) Palette.ON_PRIMARY else Palette.TEXT)
-            background = if (once) context.rounded(fill, 6f, Palette.ACCENT, strokeDp = 1.5f)
+            background = if (once) context.rounded(fill, 6f, Palette.ACCENT_FG, strokeDp = 1.5f)
             else context.rounded(fill, 6f, Palette.KEY_BORDER, strokeDp = 1f)
             isSelected = latch != Latch.OFF
         }

@@ -16,6 +16,8 @@ import kotlin.math.abs
 object ProotCommand {
     const val PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
     const val HOME = "/root"
+    /** 环境里看到的设置目录，和 SettingsStore.ENV_CONFIG_DIR 一致。 */
+    const val CONFIG_DIR = "$HOME/.config/antty"
 
     /** 环境里能看到的 /dev。不绑整个 /dev：binder 和 /dev/socket 能绕过限制把数据带出去。 */
     private val DEVICE_BINDS = listOf(
@@ -35,6 +37,8 @@ object ProotCommand {
             addAll(listOf("-b", "/proc", "-b", "/sys"))
             // antty 命令从 nativeLibraryDir 绑进来：数据目录里的副本不能执行
             addAll(listOf("-b", "${dirs.anttyCli.path}:/usr/local/bin/antty"))
+            // 普通设置（外观、终端、键盘）绑进来，人可以在终端里改；审批相关的设置在 App 私有目录，不绑
+            addAll(listOf("-b", "${dirs.config.path}:$CONFIG_DIR"))
             addAll(listOf("-w", HOME))
             add(shell)
             add("-l")

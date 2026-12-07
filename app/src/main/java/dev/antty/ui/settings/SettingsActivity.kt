@@ -1,0 +1,467 @@
+package dev.antty.ui.settings
+
+import android.app.Activity
+import android.app.Dialog
+import android.content.Intent
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.text.Editable
+import android.text.TextWatcher
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageButton
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import dev.antty.MainActivity
+import dev.antty.session.SessionManager
+import dev.antty.settings.Settings
+import dev.antty.settings.SettingsStore
+import dev.antty.ui.Icon
+import dev.antty.ui.Palette
+import dev.antty.ui.Themes
+import dev.antty.ui.dp
+import dev.antty.ui.rounded
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+
+/** 设置里的各个页面，栈里放的就是它们。 */
+internal enum class Screen(val title: String) {
+    HOME("设置"),
+    APPEARANCE("主题与配色"),
+    FONT("字体"),
+    KEYBOARD("键盘与输入"),
+    DAEMON("会话守护"),
+    ENV("环境与插件"),
+    BRIDGE("权限与桥接"),
+}
+
+/**
+ * 设置（画布 08 首页，以及 04 / 05 / 06 / 09 各子页）。
+ *
+ * - 一个 Activity，里面用屏幕栈切换子页面：返回键 / 顶栏返回出栈，栈空时关掉。
+ * - 页面内容全由当前状态画出来：设置、审批设置、配置文件错误、已记住的授权、会话数任何一个变了，
+ *   就重画当前页（保留滚动位置）。换主题后 [Palette.version] 变了，整页按新配色重建。
+ * - 普通设置（外观、终端、键盘、会话守护）写进 settings.json，环境里也能改；
+ *   审批相关（超时、允许全局）只在 [dev.antty.settings.BridgeConfig]，只能在这里改。
+ * - 这个界面允许系统输入法（搜索框、十六进制输入要用），和主屏不一样。
+ * - 设计稿里有、现在还做不了的项也列出来，灰色虚线，点了提示「还没做」。
+ */
+class SettingsActivity : Activity() {
+
+    internal lateinit var manager: SessionManager
+    internal val store: SettingsStore get() = manager.settings
+    internal val ui = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val handler = Handler(Looper.getMainLooper())
+
+    /** 屏幕栈和每一层离开时的滚动位置（出栈时恢复）。 */
+    private val stack = ArrayList<Screen>()
+    private val scrolls = ArrayList<Int>()
+    internal val screen: Screen get() = stack.last()
+
+    private lateinit var titleView: TextView
+    private lateinit var header: LinearLayout
+    private lateinit var banner: FrameLayout
+    private lateinit var search: EditText
+    private lateinit var scroll: ScrollView
+    private lateinit var body: LinearLayout
+    private var builtVersion = -1
+    private var renderQueued = false
+
+    /** 上一次画内容区时的页面；同一页重画时才找回焦点（换页不找）。 */
+    private var renderedScreen: Screen? = null
+
+    /**
+     * 页面可以暂时挡住重画（比如字号滑条正在拖、或者有焦点 / 读屏焦点时，重建会把它换掉）。
+     * 挡住期间的重画记在 [renderDeferred]，页面调 [releaseRender] 后补画。每次画内容区前清空，由页面重新设。
+     */
+    internal var holdRender: (() -> Boolean)? = null
+    private var renderDeferred = false
+
+    /** 防抖的动作（比如读屏调字号），按名字记，离开界面前补做。 */
+    private val debounced = HashMap<String, Runnable>()
+
+    /** 首页搜索框里的字；非空时首页只列搜索结果。 */
+    internal var query = ""
+        private set
+
+    private val dialogs = mutableSetOf<Dialog>()
+
+    /** 字体页导入字体：选文件的请求码。 */
+    internal val pickFontRequest = 41
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        manager = SessionManager.get(this)
+        val saved = savedInstanceState?.getStringArrayList(KEY_STACK)?.mapNotNull { n -> Screen.entries.firstOrNull { it.name == n } }
+        stack += saved?.takeIf { it.isNotEmpty() && it.first() == Screen.HOME } ?: listOf(Screen.HOME)
+        while (scrolls.size < stack.size) scrolls += 0
+        query = savedInstanceState?.getString(KEY_QUERY).orEmpty()
+        build()
+
+        // 任何一项状态变了就重画当前页；连着变几次只画一次
+        ui.launch {
+            store.settings.collect {
+                // 配色由 SessionManager 在后台线程套用；这里再套一次（一样时什么也不做），
+                // 保证重画时 Palette 已经是新的，不会差一拍
+                Palette.apply(it.appearance)
+                requestRender()
+            }
+        }
+        ui.launch { store.bridge.collect { requestRender() } }
+        ui.launch { store.error.collect { requestRender() } }
+        ui.launch { manager.approvals.remembered.collect { requestRender() } }
+        ui.launch { manager.count.collect { requestRender() } }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // 电池优化的状态、导入的字体可能在别处改了
+        requestRender()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putStringArrayList(KEY_STACK, ArrayList(stack.map { it.name }))
+        outState.putString(KEY_QUERY, query)
+    }
+
+    override fun onPause() {
+        // 还在防抖里的保存（字号）立即做掉，免得离开界面就丢
+        flushDebounced()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        ui.cancel()
+        handler.removeCallbacksAndMessages(null)
+        dialogs.toList().forEach { runCatching { it.dismiss() } }
+        super.onDestroy()
+    }
+
+    // ---------- 骨架 ----------
+
+    /** 按当前配色建整个界面：顶栏、首页的提示条和搜索框、可滚动的内容区。 */
+    private fun build() {
+        builtVersion = Palette.version
+        // 换主题后整页重建，滚动位置照旧
+        val oldY = if (::scroll.isInitialized) scroll.scrollY else scrolls.last()
+        // 换主题时整页换掉，焦点要在旧内容区还在时记下
+        val focus = captureFocus()
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Palette.SCREEN)
+        }
+        // targetSdk 35 强制全面屏：自己让出状态栏、导航栏、挖孔和输入法
+        root.setOnApplyWindowInsetsListener { v, insets ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val b = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                val ime = insets.getInsets(WindowInsets.Type.ime())
+                v.setPadding(b.left, b.top, b.right, maxOf(b.bottom, ime.bottom))
+            } else {
+                @Suppress("DEPRECATION")
+                v.setPadding(insets.systemWindowInsetLeft, insets.systemWindowInsetTop, insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
+            }
+            insets
+        }
+        root.addView(topBar(), lp(height = dp(56)))
+        root.addView(View(this).apply { setBackgroundColor(Palette.BAR_BORDER) }, lp(height = dp(1.5f)))
+
+        header = column().apply { setPadding(dp(16), 0, dp(16), 0) }
+        banner = FrameLayout(this)
+        header.addView(banner, lp())
+        search = searchField()
+        header.addView(search, lp(height = dp(44), top = dp(12)))
+        root.addView(header, lp())
+
+        body = column().apply { setPadding(dp(16), dp(4), dp(16), dp(24)) }
+        scroll = ScrollView(this).apply {
+            isFillViewport = true
+            addView(body)
+        }
+        root.addView(scroll, lp(height = 0, weight = 1f))
+
+        // 一进来先让根视图拿焦点，搜索框不自动聚焦、不弹输入法
+        root.isFocusableInTouchMode = true
+        setContentView(root)
+        root.requestFocus()
+        window.decorView.setBackgroundColor(Palette.SCREEN)
+        // 状态栏 / 导航栏图标深浅跟着主题（insetsController 要在 setContentView 之后才有）
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            window.insetsController?.setSystemBarsAppearance(if (Palette.DARK) 0 else light, light)
+        }
+        render(oldY, focus)
+    }
+
+    private fun topBar(): View = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setBackgroundColor(Palette.BAR)
+        setPadding(dp(8), 0, dp(8), 0)
+        addView(ImageButton(context).apply {
+            setImageDrawable(Icon(Icon.Kind.BACK, Palette.TEXT, dp(22)))
+            scaleType = ImageView.ScaleType.CENTER
+            contentDescription = "返回"
+            background = pressable(null, 22f)
+            setOnClickListener { back() }
+        }, lp(dp(44), dp(44)))
+        titleView = text(null, 18f, Palette.TEXT, bold = true).apply { isAccessibilityHeading = true; maxLines = 1 }
+        addView(titleView, lp(0, WRAP, 1f, start = dp(4)))
+    }
+
+    private fun searchField(): EditText = EditText(this).apply {
+        hint = "搜索设置"
+        textSize = 14f
+        setTextColor(Palette.TEXT)
+        setHintTextColor(Palette.TEXT_DIM)
+        highlightColor = Palette.ACCENT_SOFT
+        textCursorDrawable = rounded(Palette.ACCENT_FG, 0f).apply { setSize(dp(2), 0) }
+        background = rounded(Palette.BAR, 10f, Palette.OUTLINE)
+        setCompoundDrawablesRelativeWithIntrinsicBounds(Icon(Icon.Kind.SEARCH, Palette.TEXT_DIM, dp(18)), null, null, null)
+        compoundDrawablePadding = dp(8)
+        setPadding(dp(12), 0, dp(12), 0)
+        isSingleLine = true
+        imeOptions = EditorInfo.IME_ACTION_SEARCH or EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN
+        contentDescription = "搜索设置"
+        setText(query)
+        setOnFocusChangeListener { v, has ->
+            background = rounded(Palette.BAR, 10f, if (has) Palette.ACCENT_FG else Palette.OUTLINE)
+            if (!has) hideIme(v)
+        }
+        setOnEditorActionListener { v, _, _ -> hideIme(v); true }
+        addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                val q = s?.toString()?.trim().orEmpty()
+                if (q == query) return
+                query = q
+                renderBody(0)
+            }
+        })
+    }
+
+    // ---------- 重画 ----------
+
+    /** 状态变了：下一帧重画（同一帧里变了好几样只画一次）。 */
+    internal fun requestRender() {
+        if (renderQueued) return
+        renderQueued = true
+        handler.post {
+            renderQueued = false
+            if (isDestroyed) return@post
+            if (holdRender?.invoke() == true) { renderDeferred = true; return@post }
+            renderDeferred = false
+            if (Palette.version != builtVersion) build() else render()
+        }
+    }
+
+    /** 页面不再挡重画了：挡住期间有过重画请求就补画。 */
+    internal fun releaseRender() {
+        if (renderDeferred) {
+            renderDeferred = false
+            requestRender()
+        }
+    }
+
+    /** [delayMs] 内再调用同名的就重新计时，只做最后一次。 */
+    internal fun debounce(key: String, delayMs: Long, block: () -> Unit) {
+        debounced.remove(key)?.let { handler.removeCallbacks(it) }
+        val r = Runnable { debounced.remove(key); block() }
+        debounced[key] = r
+        handler.postDelayed(r, delayMs)
+    }
+
+    /** 立即做掉还在等的防抖动作；[key] 为空时全部。 */
+    internal fun flushDebounced(key: String? = null) {
+        val keys = if (key == null) debounced.keys.toList() else listOf(key)
+        for (k in keys) {
+            val r = debounced.remove(k) ?: continue
+            handler.removeCallbacks(r)
+            r.run()
+        }
+    }
+
+    /** 取消还在等的防抖动作（比如拖动结束要立即保存时）。 */
+    internal fun cancelDebounced(key: String) {
+        debounced.remove(key)?.let { handler.removeCallbacks(it) }
+    }
+
+    /** 重画当前页：顶栏标题、首页的提示条和搜索框、内容区。默认保留滚动位置。 */
+    private fun render(scrollY: Int = scroll.scrollY, focus: FocusTags? = captureFocus()) {
+        titleView.text = screen.title
+        val home = screen == Screen.HOME
+        header.visibility = if (home) View.VISIBLE else View.GONE
+        if (home) fillBanner()
+        renderBody(scrollY, focus)
+    }
+
+    /** 有输入焦点（方向键）和读屏焦点的控件的 tag。 */
+    private class FocusTags(val input: String?, val a11y: String?)
+
+    /** 同一页重画前记下焦点，重建后按 tag 找回；换页时不记。 */
+    private fun captureFocus(): FocusTags? {
+        if (!::body.isInitialized || renderedScreen != screen) return null
+        return FocusTags(body.findFocus()?.let { tagOf(it) }, findAccessibilityFocused(body)?.let { tagOf(it) })
+    }
+
+    private fun renderBody(scrollY: Int, focus: FocusTags? = captureFocus()) {
+        renderedScreen = screen
+        holdRender = null
+        renderDeferred = false
+        body.removeAllViews()
+        when (screen) {
+            Screen.HOME -> buildHome(body)
+            Screen.APPEARANCE -> buildAppearance(body)
+            Screen.FONT -> buildFont(body)
+            Screen.KEYBOARD -> buildKeyboard(body)
+            Screen.DAEMON -> buildDaemon(body)
+            Screen.ENV -> buildEnv(body)
+            Screen.BRIDGE -> buildBridge(body)
+        }
+        scroll.scrollTo(0, scrollY)
+        scroll.post { scroll.scrollTo(0, scrollY) }
+        if (focus != null) restoreFocus(focus.input, focus.a11y)
+    }
+
+    /** 从 [v] 往上找第一个带字符串 tag 的控件（不出内容区）。 */
+    private fun tagOf(v: View): String? {
+        var cur: View? = v
+        while (cur != null && cur !== body) {
+            (cur.tag as? String)?.let { return it }
+            cur = cur.parent as? View
+        }
+        return null
+    }
+
+    private fun findAccessibilityFocused(v: View): View? {
+        if (v.isAccessibilityFocused) return v
+        if (v is ViewGroup) for (i in 0 until v.childCount) findAccessibilityFocused(v.getChildAt(i))?.let { return it }
+        return null
+    }
+
+    /** 重建后找回焦点。读屏焦点要等布局完成再给，和恢复滚动位置在同一帧之后。 */
+    private fun restoreFocus(focusTag: String?, a11yTag: String?) {
+        if (focusTag != null) body.findViewWithTag<View>(focusTag)?.let { v ->
+            v.requestFocus()
+            // requestFocus 可能让 ScrollView 滚到它那里；它本来就在屏幕上，滚动位置仍按原来的
+        }
+        if (a11yTag != null) scroll.post {
+            body.findViewWithTag<View>(a11yTag)?.performAccessibilityAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null)
+        }
+    }
+
+    /** 滚到内容区里 tag 为 [anchor] 的控件（比如某一节的标题），读屏焦点也移过去。 */
+    private fun scrollToAnchor(anchor: String) {
+        scroll.post {
+            val v = body.findViewWithTag<View>(anchor) ?: return@post
+            // 分组标题是内容区的直接子控件，top 就是它在内容区里的位置
+            scroll.scrollTo(0, (v.top - dp(8)).coerceAtLeast(0))
+            v.performAccessibilityAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null)
+        }
+    }
+
+    /** 配置文件格式错误时的危险色提示条（画布 08 顶部）。 */
+    private fun fillBanner() {
+        banner.removeAllViews()
+        val error = store.error.value ?: return
+        val box = column().apply {
+            background = rounded(Themes.blend(Palette.SCREEN, Palette.DANGER, 0.14f), 10f, Palette.DANGER)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            addView(text("配置文件有错误", 14f, Palette.DANGER, bold = true))
+            addView(text(error, 12f, Palette.TEXT, mono = true), lp(top = dp(4)))
+            addView(text("现在用的是上一份能用的设置。改好 ${SettingsStore.ENV_CONFIG_PATH} 保存后自动重新读；在这里改任何一项，会用当前设置覆盖那个文件。",
+                12f, Palette.TEXT_DIM).apply { setLineSpacing(0f, 1.3f) }, lp(top = dp(4)))
+            addView(button("打开配置文件", BtnStyle.OUTLINE) { openConfig() }, lp(WRAP, WRAP, top = dp(8)))
+        }
+        banner.addView(box, FrameLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(12) })
+    }
+
+    // ---------- 导航 ----------
+
+    /** 进入子页；[anchor] 不为空时进去后滚到那一节（见 [section] 的 tag）。 */
+    internal fun push(next: Screen, anchor: String? = null) {
+        clearSearchFocus()
+        scrolls[scrolls.size - 1] = scroll.scrollY
+        stack += next
+        scrolls += 0
+        render(0)
+        if (anchor != null) scrollToAnchor(anchor)
+    }
+
+    private fun back() {
+        clearSearchFocus()
+        if (screen == Screen.HOME && query.isNotEmpty()) {
+            // 首页先清空搜索
+            search.setText("")
+            return
+        }
+        if (stack.size <= 1) { finish(); return }
+        stack.removeAt(stack.size - 1)
+        scrolls.removeAt(scrolls.size - 1)
+        render(scrolls.last())
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() = back()
+
+    private fun clearSearchFocus() {
+        if (search.hasFocus()) search.clearFocus()
+        hideIme(search)
+    }
+
+    private fun hideIme(v: View) {
+        getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(v.windowToken, 0)
+    }
+
+    // ---------- 公用动作 ----------
+
+    internal fun notYet(what: String) = Toast.makeText(this, "$what 还没做", Toast.LENGTH_SHORT).show()
+
+    internal fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+
+    /** 回到主屏，新开一个会话用编辑器打开 ~/.config/antty/settings.json。 */
+    internal fun openConfig() {
+        // 连点两下只开一次：第一下已经在关了
+        if (isFinishing) return
+        // 主屏只认进程内先登记过的请求（外部 App 发同样的 action 不会开会话）
+        SessionManager.get(this).requestOpenConfig()
+        startActivity(
+            Intent(this, MainActivity::class.java)
+                .setAction(MainActivity.ACTION_OPEN_CONFIG)
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+        )
+        finish()
+    }
+
+    internal fun updateSettings(transform: (Settings) -> Settings) = store.update(transform)
+
+    internal fun dialogOpened(d: Dialog) { dialogs += d }
+    internal fun dialogClosed(d: Dialog) { dialogs -= d }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == pickFontRequest && resultCode == RESULT_OK) data?.data?.let { importFont(it) }
+    }
+
+    companion object {
+        private const val KEY_STACK = "stack"
+        private const val KEY_QUERY = "query"
+    }
+}

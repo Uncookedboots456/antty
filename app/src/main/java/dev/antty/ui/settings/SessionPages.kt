@@ -1,0 +1,188 @@
+package dev.antty.ui.settings
+
+import android.view.Gravity
+import android.view.View
+import android.widget.LinearLayout
+import dev.antty.sandbox.RootfsInstaller
+import dev.antty.ui.Icon
+import dev.antty.ui.Palette
+import dev.antty.ui.dp
+import dev.antty.ui.rounded
+
+/*
+ * 键盘与输入（画布 05）、会话守护与自动化（画布 09）、环境与插件。
+ */
+
+// ---------- 键盘与输入 ----------
+
+/** 内置键盘的功能键行，和 AnttyKeyboard.FUNCTION_ROW 一致（自定义还没做，这里只读展示）。 */
+private val FUNCTION_KEYS = listOf(listOf("ESC", "CTRL", "ALT", "HOME", "END"), listOf("←", "↑", "↓", "→"))
+
+internal fun SettingsActivity.buildKeyboard(body: LinearLayout) {
+    val k = store.settings.value.keyboard
+
+    section(body, "键盘层 · 功能键行（自定义还没做）")
+    val keys = column().apply {
+        background = rounded(Palette.BAR, 10f, Palette.OUTLINE, dashed = true)
+        setPadding(dp(8), dp(8), dp(8), dp(8))
+        contentDescription = "功能键行：" + FUNCTION_KEYS.flatten().joinToString("、") + "。自定义还没做"
+        setOnClickListener { notYet("自定义功能键行") }
+    }
+    FUNCTION_KEYS.forEachIndexed { r, line ->
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        line.forEachIndexed { i, label ->
+            row.addView(text(label, 12f, Palette.TEXT, bold = true, mono = true).apply {
+                gravity = Gravity.CENTER
+                maxLines = 1
+                background = rounded(Palette.KEY, 6f, Palette.KEY_BORDER)
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, lp(0, dp(40), 1f, start = if (i > 0) dp(6) else 0))
+        }
+        // 第二行键少，用空位补齐，键宽和第一行一样
+        repeat(FUNCTION_KEYS[0].size - line.size) { row.addView(View(this), lp(0, dp(40), 1f, start = dp(6))) }
+        keys.addView(row, lp(top = if (r > 0) dp(6) else 0))
+    }
+    body.addView(keys, lp())
+    note(body, "拖动排序、长按设置副功能以后再做。")
+
+    section(body, "键盘层 · 布局")
+    segmented(body, "键盘布局", listOf(
+        Seg("编程 QWERTY", true),
+        Seg("紧凑", false, todo = true),
+        Seg("物理键盘映射", false, todo = true),
+    ))
+
+    section(body, "键盘层 · 行为")
+    group(body).let { g ->
+        addRow(g, toggleRow("屏蔽系统输入法", "聚焦终端时不弹系统键盘；关掉后点终端会弹出系统输入法", k.blockSystemIme) { on ->
+            updateSettings { it.copy(keyboard = it.keyboard.copy(blockSystemIme = on)) }
+        })
+        addRow(g, toggleRow("按键振动", "内置键盘按下时轻微振动", k.haptics) { on ->
+            updateSettings { it.copy(keyboard = it.keyboard.copy(haptics = on)) }
+        })
+        addRow(g, toggleRow("打开 App 时展开键盘", "默认收起，输出区占满", k.showOnStart) { on ->
+            updateSettings { it.copy(keyboard = it.keyboard.copy(showOnStart = on)) }
+        })
+    }
+
+    section(body, "文字层（librime）")
+    group(body).let { g ->
+        addRow(g, row("输入方案", "词库 · 模糊音 · 导入方案文件", todo = true))
+        addRow(g, row("候选词位置", "浮在光标旁，不写入终端", value = "光标旁", todo = true))
+        addRow(g, row("剪贴板与语音", "粘贴前预览多行内容 · 语音转文字", todo = true))
+    }
+    note(body, "中文输入现在可以先用主屏的「插一句」（借用系统输入法）。")
+}
+
+// ---------- 会话守护 ----------
+
+/** 环境里现在真有的命令（照 antty.c 的用法说明），和设计稿里还没做的。 */
+private class Cli(val command: String, val desc: String, val todo: Boolean = false)
+
+/** 会话守护页里 CLI 那一节标题的 tag：首页「自动化与 CLI」进来时滚到这里。 */
+internal const val CLI_ANCHOR = "section:cli"
+
+private val CLI = listOf(
+    Cli("antty info", "查看环境和桥接状态"),
+    Cli("su -c 'id'", "以 root 执行（转给 antty su），要你批准"),
+    Cli("antty wait 12", "等审批结果（12 是被拦下时给的编号）"),
+    Cli("antty adb devices", "通过 adb 桥接执行（adb 桥接还没实现）"),
+    Cli("antty run \"npm test\"", "开新会话跑命令", todo = true),
+    Cli("antty split --env ssh <主机>", "分屏开一个 SSH 会话", todo = true),
+    Cli("antty capture 2 > out.txt", "读会话 2 的输出", todo = true),
+    Cli("antty events --filter exit", "监听会话事件", todo = true),
+)
+
+internal fun SettingsActivity.buildDaemon(body: LinearLayout) {
+    val keep = store.settings.value.session.keepRunning
+    val n = manager.count.value
+
+    // 状态卡（强调色描边）
+    val card = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        background = if (keep) rounded(Palette.ACCENT_SOFT, 12f, Palette.ACCENT_FG) else rounded(Palette.BAR, 12f, Palette.OUTLINE)
+        setPadding(dp(12), dp(12), dp(12), dp(12))
+        minimumHeight = dp(56)
+        addView(View(context).apply {
+            background = rounded(if (n > 0) Palette.ACCENT_FG else Palette.TEXT_DIM, 5f)
+        }, lp(dp(10), dp(10), end = dp(12)))
+        val texts = column()
+        texts.addView(text(if (n > 0) "守护进程运行中" else "没有会话在运行", 14f, Palette.TEXT, bold = true))
+        texts.addView(text("$n 个会话 · " + if (keep) "关掉界面也不会停" else "关闭界面时会结束所有会话", 13f, Palette.TEXT_DIM), lp(top = dp(2)))
+        addView(texts, lp(0, WRAP, 1f))
+        addView(text("管理", 13f, Palette.TEXT_DIM), lp(WRAP, WRAP, end = dp(6)))
+        addView(todoTag())
+        background = pressable(background, 12f)
+        tag = "card:会话管理"
+        setOnClickListener { notYet("会话管理") }
+    }
+    body.addView(card, lp(top = dp(12)))
+
+    section(body, "保持与恢复")
+    group(body).let { g ->
+        addRow(g, toggleRow("关闭界面后继续运行", "shell 和 Agent 都留在后台", keep) { on ->
+            updateSettings { it.copy(session = it.session.copy(keepRunning = on)) }
+        })
+        addRow(g, row("重启后恢复会话", "回到原目录，保留回滚内容", todo = true))
+        addRow(g, row("恢复 Agent 对话", "Agent 从中断处继续", todo = true))
+    }
+
+    section(body, "共享会话")
+    group(body).let { g ->
+        addRow(g, row("从电脑浏览器接入", "局域网 / Tailscale · 令牌验证", todo = true))
+    }
+
+    section(body, "自动化与 CLI（Linux 环境内可用）", anchor = CLI_ANCHOR)
+    val code = column().apply {
+        background = rounded(Palette.CODE_BG, 12f)
+        setPadding(dp(12), dp(10), dp(12), dp(10))
+    }
+    CLI.forEachIndexed { i, c ->
+        val line = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(text("$ ${c.command}", 12f, if (c.todo) Palette.TEXT_DIM else Palette.PROMPT, mono = true), lp(0, WRAP, 1f))
+            if (c.todo) {
+                addView(todoTag(), lp(WRAP, WRAP, start = dp(6)))
+                // 可点的行要够 44dp 高
+                minimumHeight = dp(44)
+                tag = "cli:${c.command}"
+                contentDescription = "${c.command}，还没做"
+                background = pressable(null, 6f)
+                setOnClickListener { notYet(c.command.split(' ').take(2).joinToString(" ")) }
+            }
+        }
+        code.addView(line, lp(top = if (i > 0) dp(8) else 0))
+        code.addView(text(c.desc, 11f, Palette.TEXT_DIM), lp(top = dp(1)))
+    }
+    body.addView(code, lp())
+    note(body, "退出码固定：75 待批准，77 被拒绝或超时，69 不可用，64 用法错误。人在终端里敲时会等你批准；" +
+        "Agent 和脚本调用时立即返回「待批准」，之后用 antty wait 取结果。环境说明见 ~/AGENTS.md。")
+    note(body, "以后加上 run / split / capture / events，Agent 就能开新会话、读输出、监听事件，界面会同步更新。", top = 4)
+}
+
+// ---------- 环境与插件 ----------
+
+internal fun SettingsActivity.buildEnv(body: LinearLayout) {
+    note(body, "内置只有两种环境：Linux 和 SSH。Android Shell、虚拟机等以后做成插件。", top = 12)
+
+    section(body, "内置环境")
+    group(body).let { g ->
+        val dirs = manager.dirs
+        val status = when {
+            !dirs.nativeReady() -> tag("不支持此设备", Palette.DANGER, Palette.DANGER)
+            RootfsInstaller(dirs).isInstalled() -> tag("已安装", Palette.ACCENT_FG, Palette.ACCENT_FG)
+            else -> tag("未安装", Palette.TEXT_DIM)
+        }
+        addRow(g, row("Linux · Alpine", "${RootfsInstaller.BUNDLED_VERSION} · proot · 随 App 离线安装", icon = Icon.Kind.LAYERS, trailing = status))
+        addRow(g, row("SSH", "连接远程主机", icon = Icon.Kind.KEY, todo = true))
+    }
+    note(body, "环境里的 root 是 proot 的假 root，进程仍是 App 的身份。第一版用 Alpine，地基跑通后换 Debian（glibc，Agent 的预编译工具能直接用）。")
+
+    section(body, "插件")
+    group(body).let { g ->
+        addRow(g, row("Android Shell", "以 shell 身份执行（要先有 adb 桥接）", icon = Icon.Kind.PROMPT, todo = true))
+        addRow(g, row("虚拟机（AVF）", "只做插件，不做地基", icon = Icon.Kind.DAEMON, todo = true))
+    }
+}
