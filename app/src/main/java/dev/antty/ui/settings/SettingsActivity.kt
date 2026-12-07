@@ -10,6 +10,7 @@ import android.os.Looper
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
@@ -69,9 +70,10 @@ class SettingsActivity : Activity() {
     internal val ui = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val handler = Handler(Looper.getMainLooper())
 
-    /** 屏幕栈和每一层离开时的滚动位置（出栈时恢复）。 */
+    /** 屏幕栈和每一层离开时的滚动位置、焦点（出栈时恢复，方向键 / 读屏返回后回到进去的那一行）。 */
     private val stack = ArrayList<Screen>()
     private val scrolls = ArrayList<Int>()
+    private val focuses = ArrayList<FocusTags?>()
     internal val screen: Screen get() = stack.last()
 
     private lateinit var titleView: TextView
@@ -80,6 +82,8 @@ class SettingsActivity : Activity() {
     private lateinit var search: EditText
     private lateinit var scroll: ScrollView
     private lateinit var body: LinearLayout
+    /** 整页的根视图：刚进来时由它拿焦点，搜索框不会自动聚焦、不弹输入法。 */
+    private lateinit var pageRoot: View
     private var builtVersion = -1
     private var renderQueued = false
 
@@ -111,6 +115,7 @@ class SettingsActivity : Activity() {
         val saved = savedInstanceState?.getStringArrayList(KEY_STACK)?.mapNotNull { n -> Screen.entries.firstOrNull { it.name == n } }
         stack += saved?.takeIf { it.isNotEmpty() && it.first() == Screen.HOME } ?: listOf(Screen.HOME)
         while (scrolls.size < stack.size) scrolls += 0
+        while (focuses.size < stack.size) focuses += null
         query = savedInstanceState?.getString(KEY_QUERY).orEmpty()
         build()
 
@@ -198,6 +203,7 @@ class SettingsActivity : Activity() {
 
         // 一进来先让根视图拿焦点，搜索框不自动聚焦、不弹输入法
         root.isFocusableInTouchMode = true
+        pageRoot = root
         setContentView(root)
         root.requestFocus()
         window.decorView.setBackgroundColor(Palette.SCREEN)
@@ -399,8 +405,10 @@ class SettingsActivity : Activity() {
     internal fun push(next: Screen, anchor: String? = null) {
         clearSearchFocus()
         scrolls[scrolls.size - 1] = scroll.scrollY
+        focuses[focuses.size - 1] = captureFocus()
         stack += next
         scrolls += 0
+        focuses += null
         render(0)
         if (anchor != null) scrollToAnchor(anchor)
     }
@@ -415,11 +423,30 @@ class SettingsActivity : Activity() {
         if (stack.size <= 1) { finish(); return }
         stack.removeAt(stack.size - 1)
         scrolls.removeAt(scrolls.size - 1)
-        render(scrolls.last())
+        focuses.removeAt(focuses.size - 1)
+        render(scrolls.last(), focuses.last())
     }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() = back()
+
+    /**
+     * 焦点在根视图上（刚进来、换页后）时按方向键：从内容区第一项开始走。
+     * 否则系统按几何位置从整页的矩形出发找，会直接跳到屏幕最下面那一项。
+     */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN && event.keyCode in NAV_KEYS &&
+            ::pageRoot.isInitialized && (currentFocus == null || currentFocus === pageRoot) && focusFirstVisible()
+        ) return true
+        return super.dispatchKeyEvent(event)
+    }
+
+    /** 让内容区里第一个露在屏幕上的控件拿焦点（页面可能滚过，最上面那项不一定看得见）。 */
+    private fun focusFirstVisible(): Boolean {
+        val r = android.graphics.Rect()
+        val first = body.getFocusables(View.FOCUS_DOWN).firstOrNull { it.getGlobalVisibleRect(r) && r.height() >= it.height / 2 }
+        return first?.requestFocus() ?: body.requestFocus(View.FOCUS_DOWN)
+    }
 
     private fun clearSearchFocus() {
         if (search.hasFocus()) search.clearFocus()
@@ -463,5 +490,9 @@ class SettingsActivity : Activity() {
     companion object {
         private const val KEY_STACK = "stack"
         private const val KEY_QUERY = "query"
+        private val NAV_KEYS = setOf(
+            KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_LEFT,
+            KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_TAB,
+        )
     }
 }

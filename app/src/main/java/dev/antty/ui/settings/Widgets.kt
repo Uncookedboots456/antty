@@ -269,7 +269,7 @@ internal fun SettingsActivity.segmented(body: LinearLayout, description: String,
             }, bold = s.selected).apply { gravity = Gravity.CENTER; maxLines = 1 })
             if (s.todo) addView(text("还没做", 10f, Palette.TEXT_DIM).apply { gravity = Gravity.CENTER })
             isSelected = s.selected
-            contentDescription = "$description：${s.label}" + if (s.todo) "，还没做" else ""
+            contentDescription = "$description：${s.label}" + (if (s.selected) "，已选" else "") + (if (s.todo) "，还没做" else "")
             background = when {
                 s.selected -> ColorDrawable(Palette.ACCENT)
                 // 和其他「还没做」一样的虚线框；往里缩 3dp，不被分段控件的圆角裁掉

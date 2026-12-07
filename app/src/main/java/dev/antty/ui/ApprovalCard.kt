@@ -116,7 +116,7 @@ class ApprovalCard(
         }
         scope.addView(text(12f, Palette.TEXT_DIM).apply { text = "记住范围" })
         val session = chip("仅本会话", Chip.ACTIVE)
-        val all = if (global) chip("全局", Chip.OFF) else chip("全局（需在设置开启）", Chip.DISABLED)
+        val all = if (global) chip("全局", Chip.OFF) else chip("全局 · 未开启", Chip.DISABLED)
         scope.addView(session, LayoutParams(LayoutParams.WRAP_CONTENT, dp(44)).apply { marginStart = dp(8) })
         scope.addView(all, LayoutParams(LayoutParams.WRAP_CONTENT, dp(44)).apply { marginStart = dp(8) })
         if (global) {
@@ -149,8 +149,11 @@ class ApprovalCard(
     private enum class Chip { ACTIVE, OFF, DANGER, DISABLED }
 
     private fun chip(label: String, state: Chip) = text(12f, Palette.TEXT).apply {
-        gravity = Gravity.CENTER_VERTICAL
-        setPadding(dp(10), 0, dp(10), 0)
+        gravity = Gravity.CENTER
+        minWidth = dp(48)
+        // 系统字号调大时也不换行
+        maxLines = 1
+        ellipsize = android.text.TextUtils.TruncateAt.END
         style(this, label, state)
     }
 
@@ -170,12 +173,14 @@ class ApprovalCard(
             Chip.DISABLED -> context.rounded(Palette.BAR, 999f, Palette.OUTLINE, dashed = true)
         }
         v.background = InsetDrawable(pill, 0, dp(8), 0, dp(8))
+        // setBackground 会换成背景自带的内边距（左右是 0），字会贴着边：设完背景再设一次
+        v.setPadding(dp(12), 0, dp(12), 0)
         v.isClickable = state != Chip.DISABLED
         v.isEnabled = state != Chip.DISABLED
         v.isSelected = state == Chip.ACTIVE || state == Chip.DANGER
         v.contentDescription = "记住范围：$label" + when (state) {
             Chip.ACTIVE, Chip.DANGER -> "，已选"
-            Chip.DISABLED -> "，不可用"
+            Chip.DISABLED -> "，不可用，要在设置的「权限与桥接」里开启"
             Chip.OFF -> ""
         }
     }
