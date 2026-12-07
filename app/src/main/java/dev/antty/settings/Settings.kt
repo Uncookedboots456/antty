@@ -52,7 +52,7 @@ data class Settings(
 
     @Serializable
     data class Appearance(
-        /** 主题编号，见 [dev.antty.ui.Themes]：night（默认）、storm、moon、day。 */
+        /** 主题编号，见 [dev.antty.ui.Themes.ALL]：night（默认）、storm、moon、Tern 的材质系列和浅色主题。 */
         val theme: String = "night",
         /** 强调色：`miku`（默认，#39C5BB）或 `theme`（跟随主题）。 */
         val accent: Accent = Accent.MIKU,

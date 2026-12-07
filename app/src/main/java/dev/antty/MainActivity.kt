@@ -46,6 +46,7 @@ import dev.antty.ui.Fonts
 import dev.antty.ui.ApprovalCard
 import dev.antty.ui.Icon
 import dev.antty.ui.Palette
+import dev.antty.ui.TerminalCursor
 import dev.antty.ui.dp
 import dev.antty.ui.rounded
 import dev.antty.ui.settings.SettingsActivity
@@ -77,6 +78,7 @@ class MainActivity : Activity() {
     private val ui = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private lateinit var manager: SessionManager
     private lateinit var terminal: TerminalView
+    private lateinit var cursorView: TerminalCursor
     private lateinit var installStatus: TextView
     private lateinit var tabs: LinearLayout
     private lateinit var envLabel: TextView
@@ -216,10 +218,12 @@ class MainActivity : Activity() {
             setBackgroundColor(Palette.TERMINAL_BG)
             isFocusable = true
             isFocusableInTouchMode = true
-            // 光标闪烁的设置要用到 client，先设
             setTerminalViewClient(ViewClient())
         }
         frame.addView(terminal, FrameLayout.LayoutParams(MATCH, MATCH))
+        // 光标由这一层自己画（Termux 的不画），和终端一样大
+        cursorView = TerminalCursor(context, terminal)
+        frame.addView(cursorView, FrameLayout.LayoutParams(MATCH, MATCH))
         installStatus = TextView(context).apply {
             setTextColor(Palette.TERMINAL_FG)
             textSize = 13f
@@ -532,6 +536,8 @@ class MainActivity : Activity() {
 
     /** 结束会话的进程；之后 Termux 回调 onSessionFinished，由那里清理并切到下一个会话（没有了就退出主屏）。 */
     private fun closeSession(entry: SessionManager.Entry) {
+        // 确认框开着时会话可能已经自己结束了（exit），那时已经切走，不要再结束一次
+        if (manager.sessions.none { it === entry }) return
         if (entry.session.isRunning) entry.session.finishIfRunning()
         else sessionClient.onSessionFinished(entry.session)
     }
@@ -542,7 +548,7 @@ class MainActivity : Activity() {
     }
 
     /**
-     * 终端配色跟着主题走（设计稿 v0.4 默认 Tokyo Night 16 色，光标用强调色 Miku），已经包含配置文件里的逐项覆盖。
+     * 终端配色跟着主题走（设计稿 v0.4 默认 Tokyo Night 16 色，光标用主题自己的光标色），已经包含配置文件里的逐项覆盖。
      * 配色一变整个界面就重建，重建时在这里把所有会话的颜色重置成新方案（程序用 OSC 改过的颜色也一起回到方案）。
      */
     private fun applyTerminalColors() {
@@ -624,17 +630,9 @@ class MainActivity : Activity() {
             refreshSize()
         }
         if (old == null || old.font != t.font) terminal.setTypeface(Fonts.terminal(this, manager.settings, t.font))
-        if (old != null && old.cursorStyle != t.cursorStyle) {
-            // 模拟器在 reset 时会来问 getTerminalCursorStyle，新会话不用单独处理；这里只管已经开着的会话
-            manager.sessions.forEach { it.session.emulator?.setCursorStyle() }
-            terminal.onScreenUpdated()
-        }
-        if (old == null || old.cursorBlink != t.cursorBlink) {
-            // 照 termux-app：先设频率（0 = 不闪），再按前后台开关闪烁；不闪时光标常亮
-            terminal.setTerminalCursorBlinkerRate(if (t.cursorBlink) CURSOR_BLINK_MS else 0)
-            terminal.setTerminalCursorBlinkerState(resumed, true)
-            terminal.invalidate()
-        }
+        // 光标形状和闪烁都在自绘光标里（ui/TerminalCursor），不用 Termux 的闪烁计时器
+        cursorView.style = t.cursorStyle
+        cursorView.blink = t.cursorBlink
     }
 
     private fun applyKeyboardSettings(k: Settings.Keyboard) {
@@ -732,13 +730,13 @@ class MainActivity : Activity() {
         // 从设置页回来：主题在那边换过就重建
         Palette.apply(manager.settings.settings.value.appearance)
         if (checkPalette()) return
-        // 照 termux-app：回到前台开始闪烁（设置里没开时频率是 0，这里只会让光标常亮）
-        terminal.setTerminalCursorBlinkerState(true, true)
+        // 回到前台才闪烁（设置里关了闪烁时光标常亮）
+        cursorView.active = true
     }
 
     override fun onPause() {
         resumed = false
-        terminal.setTerminalCursorBlinkerState(false, true)
+        cursorView.active = false
         super.onPause()
     }
 
@@ -784,14 +782,11 @@ class MainActivity : Activity() {
         override fun onBell(session: TerminalSession) = Unit
         override fun onColorsChanged(session: TerminalSession) = Unit
         override fun onTerminalCursorStateChange(state: Boolean) = Unit
-        /** 光标样式按设置（模拟器 reset 和 setCursorStyle() 时来问）。 */
-        override fun getTerminalCursorStyle(): Int? = when (manager.settings.settings.value.terminal.cursorStyle) {
-            // TODO(自绘光标，进行中)：AUTO / SOFT 暂时按块处理，等 TerminalCursor 做好后由它自己画
-            Settings.CursorStyle.AUTO, Settings.CursorStyle.SOFT,
-            Settings.CursorStyle.BLOCK -> TerminalEmulator.TERMINAL_CURSOR_STYLE_BLOCK
-            Settings.CursorStyle.BAR -> TerminalEmulator.TERMINAL_CURSOR_STYLE_BAR
-            Settings.CursorStyle.UNDERLINE -> TerminalEmulator.TERMINAL_CURSOR_STYLE_UNDERLINE
-        }
+        /**
+         * 模拟器 reset 时来问的初始光标形状。光标由 TerminalCursor 按设置画，这里的值只对「自动」有用：
+         * 程序没用 DECSCUSR 设过时是块。固定形状时模拟器记的是什么都无所谓。
+         */
+        override fun getTerminalCursorStyle(): Int = TerminalEmulator.TERMINAL_CURSOR_STYLE_BLOCK
         override fun logError(tag: String, message: String) { Log.e(tag, message) }
         override fun logWarn(tag: String, message: String) { Log.w(tag, message) }
         override fun logInfo(tag: String, message: String) { Log.i(tag, message) }
@@ -829,7 +824,8 @@ class MainActivity : Activity() {
         override fun shouldUseCtrlSpaceWorkaround(): Boolean = false
         override fun isTerminalViewSelected(): Boolean = true
         override fun copyModeChanged(copyMode: Boolean) = Unit
-        override fun onKeyDown(keyCode: Int, e: KeyEvent, session: TerminalSession): Boolean = false
+        // 有按键：光标常亮、闪烁重新计时（打字时不闪）
+        override fun onKeyDown(keyCode: Int, e: KeyEvent, session: TerminalSession): Boolean { cursorView.touch(); return false }
         override fun onKeyUp(keyCode: Int, e: KeyEvent): Boolean = false
         override fun onLongPress(event: MotionEvent): Boolean { lastTap = event.x to event.y; return false }
         // 屏幕键盘上亮着的 CTRL / ALT 作用于下一个键，实体键盘也一样
@@ -837,11 +833,10 @@ class MainActivity : Activity() {
         override fun readAltKey(): Boolean = keyboard.consumeAlt()
         override fun readShiftKey(): Boolean = false
         override fun readFnKey(): Boolean = false
-        override fun onCodePoint(codePoint: Int, ctrlDown: Boolean, session: TerminalSession): Boolean = false
+        override fun onCodePoint(codePoint: Int, ctrlDown: Boolean, session: TerminalSession): Boolean { cursorView.touch(); return false }
         override fun onEmulatorSet() {
             refreshSize()
-            // 闪烁计时器绑在模拟器上，换了会话要重新开（照 termux-app）
-            terminal.setTerminalCursorBlinkerState(resumed, true)
+            cursorView.touch()
         }
         override fun logError(tag: String, message: String) { Log.e(tag, message) }
         override fun logWarn(tag: String, message: String) { Log.w(tag, message) }
@@ -861,8 +856,6 @@ class MainActivity : Activity() {
         private const val STATE_SESSION = "session"
         private const val STATE_KEYBOARD = "keyboard"
         private const val STATE_OPEN_CONFIG = "open_config"
-        /** 光标闪烁间隔（毫秒），termux 允许 100..2000。 */
-        private const val CURSOR_BLINK_MS = 600
         private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
         private const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
     }

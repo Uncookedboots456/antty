@@ -60,9 +60,10 @@ internal fun SettingsActivity.terminalPreview(body: LinearLayout): TextView {
     put("error:", ansi[1], bold = true); put(" 1 个测试失败  "); put("warning:", ansi[3]); put(" 2\n")
     put("~/proj", ansi[4]); put(" $ ")
     when (s.terminal.cursorStyle) {
-        // TODO(自绘光标，进行中)：AUTO / SOFT 的预览暂时按块画
-        Settings.CursorStyle.AUTO, Settings.CursorStyle.SOFT,
+        // 自动：shell 提示符没设过形状时是块
+        Settings.CursorStyle.AUTO,
         Settings.CursorStyle.BLOCK -> put(" ", bg = Palette.CURSOR)
+        Settings.CursorStyle.SOFT -> put(" ", bg = Themes.blend(Palette.TERMINAL_BG, Palette.CURSOR, 0.3f))
         Settings.CursorStyle.BAR -> put("▏", Palette.CURSOR)
         Settings.CursorStyle.UNDERLINE -> put("_", Palette.CURSOR)
     }
@@ -110,7 +111,7 @@ internal fun SettingsActivity.buildAppearance(body: LinearLayout) {
         Seg("Miku", s.appearance.accent == Settings.Accent.MIKU) { setAccent(Settings.Accent.MIKU) },
         Seg("跟随主题", s.appearance.accent == Settings.Accent.THEME) { setAccent(Settings.Accent.THEME) },
     ))
-    note(body, "全应用只有一个强调色：主按钮、选中态、光标、焦点、运行中。")
+    note(body, "全应用只有一个强调色：主按钮、选中态、焦点、运行中。光标用主题自己的光标色。")
 
     section(body, "终端 16 色")
     colorCard(body, s)
@@ -129,13 +130,20 @@ internal fun SettingsActivity.buildAppearance(body: LinearLayout) {
     section(body, "光标")
     val cursor = s.terminal.cursorStyle
     segmented(body, "光标样式", listOf(
-        Seg("块 █", cursor == Settings.CursorStyle.BLOCK) { setCursor(Settings.CursorStyle.BLOCK) },
-        Seg("竖线 ▏", cursor == Settings.CursorStyle.BAR) { setCursor(Settings.CursorStyle.BAR) },
-        Seg("下划线 _", cursor == Settings.CursorStyle.UNDERLINE) { setCursor(Settings.CursorStyle.UNDERLINE) },
+        Seg("自动", cursor == Settings.CursorStyle.AUTO) { setCursor(Settings.CursorStyle.AUTO) },
+        Seg("块", cursor == Settings.CursorStyle.BLOCK) { setCursor(Settings.CursorStyle.BLOCK) },
+        Seg("柔和", cursor == Settings.CursorStyle.SOFT) { setCursor(Settings.CursorStyle.SOFT) },
+        Seg("竖线", cursor == Settings.CursorStyle.BAR) { setCursor(Settings.CursorStyle.BAR) },
+        Seg("下划线", cursor == Settings.CursorStyle.UNDERLINE) { setCursor(Settings.CursorStyle.UNDERLINE) },
     ))
+    note(body, when (cursor) {
+        Settings.CursorStyle.AUTO -> "由终端程序决定形状：没设过时是块，Vim 插入模式等会换成竖线。"
+        Settings.CursorStyle.SOFT -> "半透明的块，加一圈细边，块里的字照常看得见。"
+        else -> "固定形状，不管程序怎么要求。"
+    })
     group(body).let { g ->
         (g.layoutParams as LinearLayout.LayoutParams).topMargin = dp(8)
-        addRow(g, toggleRow("光标闪烁", null, s.terminal.cursorBlink) { on ->
+        addRow(g, toggleRow("光标闪烁", "平滑渐隐，打字时常亮", s.terminal.cursorBlink) { on ->
             updateSettings { it.copy(terminal = it.terminal.copy(cursorBlink = on)) }
         })
     }
