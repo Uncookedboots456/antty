@@ -1,9 +1,9 @@
 //! 新终端引擎的 JNI 入口，编成 libantty_engine.so，对应 Kotlin 的 `dev.antty.engine.NativeEngine`。
 //!
-//! - 会话（`session*`）：libghostty 终端 + PTY（proot）+ 读线程，句柄是 `Box<Session>` 的指针。任何线程都能调。
+//! - 会话（`session*`）：libghostty 终端 + PTY（proot）+ 读写线程。句柄是引用计数的（见 session::into_handle）：
+//!   `sessionStart` 给调用方一份引用，`sessionRetain` 多拿一份，`sessionRelease` 放掉一份。任何线程都能调。
 //! - 渲染器（`renderer*`）：EGL + GL 渲染，句柄是 `Box<RenderCtx>` 的指针。只能在 Kotlin 的渲染线程上调。
-//!
-//! 句柄由 Kotlin 管生命周期：`*New` / `sessionStart` 建，`*Free` 释放，释放后不能再用。
+//!   `rendererAttach` 拿走传进来的那份会话引用（调用方先 retain）。
 
 // 桌面上编只为跑测试：渲染相关的代码只在 Android 上用得到
 #![cfg_attr(not(target_os = "android"), allow(dead_code))]
@@ -24,7 +24,6 @@ use jni_sys::{
 };
 
 use jni_util::{from_byte_array, from_jstring, from_string_array, to_jstring};
-use session::Session;
 
 /// 库加载时：记下 JavaVM，日志接到 Logcat，panic 打到 Logcat（release 是 panic=abort）
 #[unsafe(no_mangle)]
@@ -82,7 +81,27 @@ fn argb(c: jint) -> Rgb {
     Rgb::hex(c as u32 & 0xFF_FFFF)
 }
 
-/// `sessionStart(program, argv, env, cwd, cols, rows, fg, bg, cursor, ansi16, listener): Long`，失败返回 0（原因在 Logcat）
+/// 前景、背景、光标色（ARGB）+ 16 色 → 主题
+///
+/// # Safety
+/// env 是当前线程的，ansi 是 int[] 或 null
+unsafe fn theme(env: *mut JNIEnv, fg: jint, bg: jint, cursor: jint, ansi: jintArray) -> Theme {
+    let mut base = [0i32; 16];
+    unsafe {
+        if !ansi.is_null() && ((**env).v1_1.GetArrayLength)(env, ansi) >= 16 {
+            ((**env).v1_1.GetIntArrayRegion)(env, ansi, 0, 16, base.as_mut_ptr());
+        }
+    }
+    Theme {
+        foreground: argb(fg),
+        background: argb(bg),
+        cursor: Some(argb(cursor)),
+        palette: xterm_palette(&base.map(argb)),
+    }
+}
+
+/// `sessionStart(program, argv, env, cwd, cols, rows, fg, bg, cursor, ansi16, listener): Long`，失败返回 0（原因在 Logcat）。
+/// 返回的句柄里有一份引用，用完 `sessionRelease`。
 ///
 /// # Safety
 /// 只由 JVM 调用；参数类型照 NativeEngine.kt 的声明，listener 有 `onOutput()` 和 `onExit(int)`。
@@ -110,19 +129,10 @@ pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_sessionStart(
             env: from_string_array(env, envp),
             cwd: Some(from_jstring(env, cwd)).filter(|s| !s.is_empty()),
         };
-        let mut base = [0i32; 16];
-        if !ansi.is_null() && ((**env).v1_1.GetArrayLength)(env, ansi) >= 16 {
-            ((**env).v1_1.GetIntArrayRegion)(env, ansi, 0, 16, base.as_mut_ptr());
-        }
-        let theme = Theme {
-            foreground: argb(fg),
-            background: argb(bg),
-            cursor: Some(argb(cursor)),
-            palette: xterm_palette(&base.map(argb)),
-        };
+        let theme = theme(env, fg, bg, cursor, ansi);
         let (cols, rows) = (cols.clamp(1, 1000) as u16, rows.clamp(1, 1000) as u16);
-        match Session::start(&spec, cols, rows, &theme, listener) {
-            Ok(s) => Box::into_raw(Box::new(s)) as jlong,
+        match session::start(&spec, cols, rows, &theme, listener) {
+            Ok(s) => session::into_handle(s),
             Err(e) => {
                 log::error!("新引擎会话启动失败：{e}");
                 0
@@ -135,7 +145,7 @@ pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_sessionStart(
 /// text / unshifted 是 KeyEvent.getUnicodeChar 的结果（0 表示没有）。
 ///
 /// # Safety
-/// 只由 JVM 调用；h 是 sessionStart 返回、还没 sessionFree 的句柄。
+/// 只由 JVM 调用；调用方持有 h 的一份引用。
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_sessionKey(
@@ -149,18 +159,17 @@ pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_sessionKey(
     down: jboolean,
     repeat: jboolean,
 ) -> jboolean {
-    let Some(s) = (unsafe { session::from_handle(h) }) else {
+    let Some(s) = (unsafe { session::borrow(h) }) else {
         return false;
     };
     let ch = |c: jint| (c > 0).then(|| char::from_u32(c as u32)).flatten();
-    s.shared
-        .key(key_code, meta, ch(text), ch(unshifted), down, repeat)
+    s.key(key_code, meta, ch(text), ch(unshifted), down, repeat)
 }
 
-/// `sessionWrite(h, bytes)`：直接写给程序（粘贴、「插一句」）
+/// `sessionWrite(h, bytes)`：原样写给程序
 ///
 /// # Safety
-/// 只由 JVM 调用；h 有效，bytes 是 byte[]。
+/// 只由 JVM 调用；调用方持有 h 的一份引用，bytes 是 byte[]。
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_sessionWrite(
     env: *mut JNIEnv,
@@ -168,23 +177,60 @@ pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_sessionWrite(
     h: jlong,
     bytes: jbyteArray,
 ) {
-    if let Some(s) = unsafe { session::from_handle(h) } {
+    if let Some(s) = unsafe { session::borrow(h) } {
         let b = unsafe { from_byte_array(env, bytes) };
-        s.shared.write(&b);
+        s.write(&b);
     }
 }
 
-/// `sessionClose(h)`：结束程序（之后会回调 onExit）。句柄仍有效，要再 sessionFree。
+/// `sessionPaste(h, text)`：粘贴（程序开了括号粘贴就包起来，没开就把换行换成回车；控制字符换成空格）
 ///
 /// # Safety
-/// 只由 JVM 调用；h 有效。
+/// 只由 JVM 调用；调用方持有 h 的一份引用。
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_sessionPaste(
+    env: *mut JNIEnv,
+    _this: jobject,
+    h: jlong,
+    text: jstring,
+) {
+    if let Some(s) = unsafe { session::borrow(h) } {
+        let t = unsafe { from_jstring(env, text) };
+        s.paste(&t);
+    }
+}
+
+/// `sessionSetTheme(h, fg, bg, cursor, ansi16)`：换主题
+///
+/// # Safety
+/// 只由 JVM 调用；调用方持有 h 的一份引用。
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_sessionSetTheme(
+    env: *mut JNIEnv,
+    _this: jobject,
+    h: jlong,
+    fg: jint,
+    bg: jint,
+    cursor: jint,
+    ansi: jintArray,
+) {
+    if let Some(s) = unsafe { session::borrow(h) } {
+        s.set_theme(&unsafe { theme(env, fg, bg, cursor, ansi) });
+    }
+}
+
+/// `sessionClose(h)`：结束程序（先 SIGHUP，1 秒后 SIGKILL），之后会回调 onExit。不放掉引用。
+///
+/// # Safety
+/// 只由 JVM 调用；调用方持有 h 的一份引用。
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_sessionClose(
     _env: *mut JNIEnv,
     _this: jobject,
     h: jlong,
 ) {
-    if let Some(s) = unsafe { session::from_handle(h) } {
+    // 临时多拿一份引用当 Arc 用，用完放掉
+    if let Some(s) = unsafe { session::take(session::retain(h)) } {
         s.close();
     }
 }
@@ -192,31 +238,41 @@ pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_sessionClose(
 /// `sessionText(h): String`：当前屏幕的纯文本（测试、无障碍用）
 ///
 /// # Safety
-/// 只由 JVM 调用；h 有效。
+/// 只由 JVM 调用；调用方持有 h 的一份引用。
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_sessionText(
     env: *mut JNIEnv,
     _this: jobject,
     h: jlong,
 ) -> jstring {
-    let text = unsafe { session::from_handle(h) }
-        .and_then(|s| s.shared.term.lock().unwrap().plain_text().ok())
+    let text = unsafe { session::borrow(h) }
+        .and_then(|s| s.term.lock().unwrap().plain_text().ok())
         .unwrap_or_default();
     unsafe { to_jstring(env, &text) }
 }
 
-/// `sessionFree(h)`：释放句柄（程序还在跑的话先结束它）。之后不能再用 h。
+/// `sessionRetain(h): Long`：多拿一份引用（返回同一个句柄值；h 为 0 时返回 0）
 ///
 /// # Safety
-/// 只由 JVM 调用；h 有效且只释放一次；渲染器要先 rendererAttach(r, 0) 断开。
+/// 只由 JVM 调用；调用方持有 h 的一份引用。
 #[unsafe(no_mangle)]
-pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_sessionFree(
+pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_sessionRetain(
+    _env: *mut JNIEnv,
+    _this: jobject,
+    h: jlong,
+) -> jlong {
+    unsafe { session::retain(h) }
+}
+
+/// `sessionRelease(h)`：放掉一份引用。最后一份放掉时释放会话（不负责结束程序，先 sessionClose）。
+///
+/// # Safety
+/// 只由 JVM 调用；放掉的是调用方持有的一份引用，之后调用方不能再用它。
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_sessionRelease(
     _env: *mut JNIEnv,
     _this: jobject,
     h: jlong,
 ) {
-    if h != 0 {
-        let s = unsafe { Box::from_raw(h as *mut Session) };
-        s.close();
-    }
+    drop(unsafe { session::take(h) });
 }

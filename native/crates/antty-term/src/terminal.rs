@@ -141,6 +141,63 @@ impl Terminal {
         check(unsafe { sys::ghostty_terminal_scroll_viewport(self.raw, sv) })
     }
 
+    /// 查询一个模式现在是否打开。`ansi` 为 false 时是 DEC 私有模式（CSI ? n h），比如 2004 括号粘贴
+    pub fn mode(&self, mode: u16, ansi: bool) -> Result<bool, Error> {
+        // ghostty_mode_new 是头文件里的 static inline，bindgen 不生成：低 15 位是模式号，最高位表示 ANSI 模式
+        let packed = (mode & 0x7FFF) | ((ansi as u16) << 15);
+        let mut q = sys::GhosttyTerminalModeConfig {
+            mode: packed,
+            value: false,
+        };
+        // SAFETY: DATA_MODE 的输出类型是 GhosttyTerminalModeConfig，mode 已初始化
+        check(unsafe {
+            sys::ghostty_terminal_get(
+                self.raw,
+                sys::GhosttyTerminalData::GHOSTTY_TERMINAL_DATA_MODE,
+                &mut q as *mut _ as *mut c_void,
+            )
+        })?;
+        Ok(q.value)
+    }
+
+    /// 粘贴的文字编码成要写给程序的字节：程序开了括号粘贴（2004）就用 ESC[200~ … ESC[201~ 包起来，
+    /// 没开就把换行换成回车；控制字符（ESC、NUL、DEL…）换成空格，免得粘贴内容伪造结束标记注入命令。
+    pub fn encode_paste(&self, text: &str) -> Result<Vec<u8>, Error> {
+        let bracketed = self.mode(2004, false)?;
+        let mut data = text.as_bytes().to_vec();
+        let mut needed = 0usize;
+        // SAFETY: data 可写、长度对；第一次只问需要多大
+        let r = unsafe {
+            sys::ghostty_paste_encode(
+                data.as_mut_ptr().cast(),
+                data.len(),
+                bracketed,
+                ptr::null_mut(),
+                0,
+                &mut needed,
+            )
+        };
+        if r != sys::GhosttyResult::GHOSTTY_OUT_OF_SPACE {
+            check(r)?;
+            return Ok(Vec::new());
+        }
+        let mut out = vec![0u8; needed];
+        let mut written = 0usize;
+        // SAFETY: 同上；重新编码改过的 data 结果相同（见头文件）
+        check(unsafe {
+            sys::ghostty_paste_encode(
+                data.as_mut_ptr().cast(),
+                data.len(),
+                bracketed,
+                out.as_mut_ptr(),
+                out.len(),
+                &mut written,
+            )
+        })?;
+        out.truncate(written);
+        Ok(out)
+    }
+
     /// 当前屏幕导出成纯文本（不带样式），测试和无障碍用
     pub fn plain_text(&self) -> Result<String, Error> {
         let mut fmt = ptr::null_mut();

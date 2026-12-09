@@ -65,8 +65,10 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
 
     /** 把会话接上来（0 = 断开） */
     fun attach(session: Long) {
+        // 渲染器自己持有一份会话引用：会话那边先释放也不会用到已释放的内存
+        val ref = NativeEngine.sessionRetain(session)
         handler.post {
-            if (renderer != 0L) NativeEngine.rendererAttach(renderer, session)
+            if (renderer != 0L) NativeEngine.rendererAttach(renderer, ref) else NativeEngine.sessionRelease(ref)
             schedule()
         }
     }
@@ -113,7 +115,7 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
         }
     }
 
-    /** 不再用这个视图时调用：断开会话、释放渲染器、结束渲染线程。[after] 在渲染线程上、渲染器放掉之后执行（这时才能 sessionFree）。 */
+    /** 不再用这个视图时调用：断开会话、释放渲染器、结束渲染线程。[after] 在渲染线程上、渲染器放掉之后执行（这时放掉调用方自己的会话引用）。 */
     fun release(after: () -> Unit) {
         released = true
         handler.post {

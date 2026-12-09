@@ -107,7 +107,7 @@ pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_rendererAttach(
     h: jlong,
 ) {
     if let Some(ctx) = unsafe { renderer(r) } {
-        ctx.attach(unsafe { session::from_handle(h) }.map(|s| s.shared.clone()));
+        ctx.attach(unsafe { session::take(h) });
     }
 }
 

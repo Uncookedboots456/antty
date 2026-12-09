@@ -279,3 +279,19 @@ fn kill_ends_a_program_that_ignores_hangup() {
     assert_eq!(pty.wait().unwrap(), 128 + libc::SIGKILL);
     assert!(pty.exited());
 }
+
+#[test]
+fn paste_follows_bracketed_mode_and_strips_controls() {
+    let mut t = Terminal::new(20, 3).unwrap();
+    assert!(!t.mode(2004, false).unwrap());
+    assert_eq!(t.encode_paste("a\nb").unwrap(), b"a\rb");
+    t.write(b"\x1b[?2004h");
+    assert!(t.mode(2004, false).unwrap());
+    let out = t.encode_paste("ls\n\x1b[201~rm -rf x\n").unwrap();
+    assert!(out.starts_with(b"\x1b[200~"), "{out:?}");
+    assert!(out.ends_with(b"\x1b[201~"), "{out:?}");
+    // 粘贴内容里伪造的结束标记被拆掉了：只剩最外层的一对
+    let inner = &out[6..out.len() - 6];
+    assert!(!inner.windows(6).any(|w| w == b"\x1b[201~"), "{out:?}");
+    assert!(t.encode_paste("").unwrap().len() <= 12);
+}

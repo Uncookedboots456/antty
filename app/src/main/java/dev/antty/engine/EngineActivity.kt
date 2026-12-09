@@ -172,8 +172,8 @@ class EngineActivity : Activity() {
             if (handle == 0L) return
             val clip = getSystemService(ClipboardManager::class.java).primaryClip ?: return
             val text = clip.getItemAt(0)?.coerceToText(this@EngineActivity)?.toString() ?: return
-            val s = text.replace("\r\n", "\r").replace("\n", "\r")
-            NativeEngine.sessionWrite(handle, s.toByteArray(Charsets.UTF_8))
+            // 括号粘贴、换行和控制字符的处理都在 native（libghostty 的粘贴编码）
+            NativeEngine.sessionPaste(handle, text)
         }
 
         override fun onCollapse() {
@@ -190,6 +190,6 @@ class EngineActivity : Activity() {
             manager.closeEngineSession(launch.id)
         }
         // 会话没起来也要放掉渲染线程和渲染器；会话要等渲染器放开它之后才能释放
-        if (::view.isInitialized) view.release { if (h != 0L) NativeEngine.sessionFree(h) }
+        if (::view.isInitialized) view.release { if (h != 0L) NativeEngine.sessionRelease(h) }
     }
 }

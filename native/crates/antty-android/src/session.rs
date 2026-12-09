@@ -118,71 +118,91 @@ impl Shared {
     }
 }
 
-pub struct Session {
-    pub shared: Arc<Shared>,
+/// 会话句柄：`Arc<Shared>` 的裸指针（引用计数）。会话管理器持有一份；渲染器接上会话时另拿一份（[`retain`]），
+/// 断开时放掉。谁放掉最后一份谁释放，所以「会话结束被释放」和「渲染器正要接上它」同时发生也不会用到已释放的内存。
+pub fn into_handle(s: Arc<Shared>) -> i64 {
+    Arc::into_raw(s) as i64
 }
 
-/// JNI 句柄 → 会话（句柄是 `Box<Session>` 的指针，0 为 None）
+/// 借用句柄（调用方必须持有一份引用）
 ///
 /// # Safety
-/// h 是 sessionStart 返回、还没 sessionFree 的句柄，或 0
-pub unsafe fn from_handle<'a>(h: i64) -> Option<&'a Session> {
-    unsafe { (h as *const Session).as_ref() }
+/// h 是仍被调用方持有的句柄，或 0
+pub unsafe fn borrow<'a>(h: i64) -> Option<&'a Shared> {
+    unsafe { (h as *const Shared).as_ref() }
 }
 
-impl Session {
-    /// # Safety
-    /// 在挂在 JVM 上的线程调用；listener 有 `onOutput()V` 和 `onExit(I)V`
-    pub unsafe fn start(
-        spec: &SpawnSpec,
-        cols: u16,
-        rows: u16,
-        theme: &Theme,
-        listener: jobject,
-    ) -> Result<Self, String> {
-        let env = jni_util::current_env().ok_or("当前线程没有挂在 JVM 上")?;
-        let (on_output, on_exit) = unsafe {
-            (
-                jni_util::method(env, listener, "onOutput", "()V")
-                    .ok_or("监听者没有 onOutput()")?,
-                jni_util::method(env, listener, "onExit", "(I)V")
-                    .ok_or("监听者没有 onExit(int)")?,
-            )
-        };
-        let mut term = Terminal::new(cols, rows).map_err(|e| e.to_string())?;
-        term.set_theme(theme).map_err(|e| e.to_string())?;
-        let pty =
-            Pty::spawn(spec, cols, rows).map_err(|e| format!("起 {} 失败：{e}", spec.program))?;
-        let pty_writer = pty.writer().map_err(|e| e.to_string())?;
-        let (tx, rx) = mpsc::channel::<Vec<u8>>();
-        std::thread::Builder::new()
-            .name("antty-pty-write".into())
-            .spawn(move || write_loop(pty_writer, rx))
-            .map_err(|e| e.to_string())?;
-        let shared = Arc::new(Shared {
-            term: Mutex::new(term),
-            pty,
-            encoder: Mutex::new(KeyEncoder::new().map_err(|e| e.to_string())?),
-            writer: Mutex::new(tx),
-            pending: AtomicBool::new(false),
-            // SAFETY: env 是当前线程的
-            listener: unsafe { GlobalRef::new(env, listener) },
-            on_output,
-            on_exit,
-        });
-        let reader = shared.clone();
-        std::thread::Builder::new()
-            .name("antty-pty".into())
-            .spawn(move || read_loop(reader))
-            .map_err(|e| e.to_string())?;
-        Ok(Self { shared })
+/// 多拿一份引用，返回同一个句柄值
+///
+/// # Safety
+/// h 是仍被调用方持有的句柄，或 0
+pub unsafe fn retain(h: i64) -> i64 {
+    if h != 0 {
+        unsafe { Arc::increment_strong_count(h as *const Shared) };
     }
+    h
+}
 
+/// 收回一份引用的所有权（析构它就是放掉这份引用）
+///
+/// # Safety
+/// h 是调用方持有、且不再使用的一份引用，或 0
+pub unsafe fn take(h: i64) -> Option<Arc<Shared>> {
+    (h != 0).then(|| unsafe { Arc::from_raw(h as *const Shared) })
+}
+
+/// 起一个会话
+///
+/// # Safety
+/// 在挂在 JVM 上的线程调用；listener 有 `onOutput()V` 和 `onExit(I)V`
+pub unsafe fn start(
+    spec: &SpawnSpec,
+    cols: u16,
+    rows: u16,
+    theme: &Theme,
+    listener: jobject,
+) -> Result<Arc<Shared>, String> {
+    let env = jni_util::current_env().ok_or("当前线程没有挂在 JVM 上")?;
+    let (on_output, on_exit) = unsafe {
+        (
+            jni_util::method(env, listener, "onOutput", "()V").ok_or("监听者没有 onOutput()")?,
+            jni_util::method(env, listener, "onExit", "(I)V").ok_or("监听者没有 onExit(int)")?,
+        )
+    };
+    let mut term = Terminal::new(cols, rows).map_err(|e| e.to_string())?;
+    term.set_theme(theme).map_err(|e| e.to_string())?;
+    let pty = Pty::spawn(spec, cols, rows).map_err(|e| format!("起 {} 失败：{e}", spec.program))?;
+    let pty_writer = pty.writer().map_err(|e| e.to_string())?;
+    let (tx, rx) = mpsc::channel::<Vec<u8>>();
+    std::thread::Builder::new()
+        .name("antty-pty-write".into())
+        .spawn(move || write_loop(pty_writer, rx))
+        .map_err(|e| e.to_string())?;
+    let shared = Arc::new(Shared {
+        term: Mutex::new(term),
+        pty,
+        encoder: Mutex::new(KeyEncoder::new().map_err(|e| e.to_string())?),
+        writer: Mutex::new(tx),
+        pending: AtomicBool::new(false),
+        // SAFETY: env 是当前线程的
+        listener: unsafe { GlobalRef::new(env, listener) },
+        on_output,
+        on_exit,
+    });
+    let reader = shared.clone();
+    std::thread::Builder::new()
+        .name("antty-pty".into())
+        .spawn(move || read_loop(reader))
+        .map_err(|e| e.to_string())?;
+    Ok(shared)
+}
+
+impl Shared {
     /// 结束程序：先 SIGHUP（shell 能正常退出、存历史），1 秒后还没退就 SIGKILL。
     /// proot 带 --kill-on-exit，它一死环境里的程序都会被结束。读线程读到结束后回调 onExit。
-    pub fn close(&self) {
-        self.shared.pty.hangup();
-        let s = self.shared.clone();
+    pub fn close(self: &Arc<Self>) {
+        self.pty.hangup();
+        let s = self.clone();
         let _ = std::thread::Builder::new()
             .name("antty-pty-kill".into())
             .spawn(move || {
@@ -192,6 +212,27 @@ impl Session {
                     s.pty.kill();
                 }
             });
+    }
+
+    /// 粘贴：按程序是否开了括号粘贴编码（见 Terminal::encode_paste），交给写线程
+    pub fn paste(&self, text: &str) {
+        let bytes = {
+            let mut t = self.term.lock().unwrap();
+            let _ = t.scroll_viewport_delta(isize::MAX / 2);
+            t.encode_paste(text)
+        };
+        match bytes {
+            Ok(b) => self.send(b),
+            Err(e) => log::warn!("粘贴编码失败：{e}"),
+        }
+    }
+
+    /// 换主题（默认前景、背景、光标色、调色板）；程序用 OSC 改过的颜色不受影响
+    pub fn set_theme(&self, theme: &Theme) {
+        if let Err(e) = self.term.lock().unwrap().set_theme(theme) {
+            log::warn!("设置主题失败：{e}");
+        }
+        self.notify_output();
     }
 }
 
