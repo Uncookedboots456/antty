@@ -1,0 +1,11 @@
+[package]
+name = "ghostty-vt-sys"
+version = "0.1.0"
+description = "libghostty-vt 的 FFI 绑定（静态链接）"
+# 绑定由 libghostty-vt 的头文件（MIT）生成
+license = "MIT"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+links = "ghostty-vt"
+build = "build.rs"

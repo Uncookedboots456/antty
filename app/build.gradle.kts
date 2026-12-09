@@ -38,6 +38,28 @@ android {
     }
 }
 
+// 新终端引擎（Rust + libghostty-vt，见 CLAUDE.md「终端引擎」）：tools/terminal/build-engine.sh 编成 libantty_engine.so，
+// 输出到 build 目录再并进 jniLibs，不进仓库。第一次要下载 Zig 和 libghostty-vt 并编译，要几分钟。
+val engineJniLibs = layout.buildDirectory.dir("engine/jniLibs")
+val buildEngine = tasks.register<Exec>("buildEngine") {
+    group = "build"
+    description = "编译新终端引擎 libantty_engine.so"
+    val root = rootProject.projectDir
+    inputs.dir(root.resolve("native/crates"))
+    inputs.files(
+        root.resolve("native/Cargo.toml"),
+        root.resolve("native/Cargo.lock"),
+        root.resolve("native/rust-toolchain.toml"),
+        root.resolve("tools/terminal/libghostty.lock"),
+        root.resolve("tools/terminal/build-libghostty.sh"),
+        root.resolve("tools/terminal/build-engine.sh"),
+    )
+    outputs.dir(engineJniLibs)
+    commandLine(root.resolve("tools/terminal/build-engine.sh").absolutePath, engineJniLibs.get().asFile.absolutePath)
+}
+android.sourceSets["main"].jniLibs.srcDir(engineJniLibs)
+tasks.named("preBuild") { dependsOn(buildEngine) }
+
 dependencies {
     implementation(libs.coroutines.android)
     implementation(libs.serialization.json)

@@ -1,0 +1,13 @@
+# 新终端引擎的内核 libghostty-vt，以及编译它要用的 Zig。请连同提交。
+# 换版本时：下载新文件，用 tools/minisign-verify.py 和下面的公钥核对签名，再改这里的版本、URL、SHA-256。
+# libghostty-vt 每个版本要求固定的 Zig 次版本（看源码包 build.zig.zon 的 minimum_zig_version）。
+#
+# 字段：名称 版本 URL sha256
+zig 0.17.1 https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
+libghostty-vt 1.0.2 https://release.files.ghostty.org/libghostty-vt/1.0.2/libghostty-vt-1.0.2.tar.gz 1dcafa8a3357f3a6bbf4f2696e61de611400c5469518716793dfffd35f008b3e
+libghostty-vt-deps 1.0.2 https://release.files.ghostty.org/libghostty-vt/1.0.2/libghostty-vt-1.0.2-deps.tar.gz c56156dbea82fdf71f13bf0d704cdf4393b6a04208d7f9691e0d7f60c7f9ca4d
+
+# minisign 公钥：Zig 的来自 https://ziglang.org/download/ ，Ghostty 的来自 PACKAGING-LIBGHOSTTY.md 和 https://lib.ghostty.org/vt/installing.html
+key zig - RWSGOq2NVecA2UPNdBUZykf1CCb147pkmdtYxgb3Ti+JO/wCYvhbAb/U
+key libghostty-vt - RWQlAjJC23149WL2sEpT/l0QKy7hMIFhYdQOFy0Z7z7PbneUgvlsnYcV
+key libghostty-vt-deps - RWQlAjJC23149WL2sEpT/l0QKy7hMIFhYdQOFy0Z7z7PbneUgvlsnYcV

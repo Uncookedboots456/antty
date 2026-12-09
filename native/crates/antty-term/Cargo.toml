@@ -1,0 +1,11 @@
+[package]
+name = "antty-term"
+version = "0.1.0"
+description = "antty 新终端引擎的内核封装（libghostty-vt），不依赖 Android"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ghostty-vt-sys = { path = "../ghostty-vt-sys" }

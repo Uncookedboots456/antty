@@ -18,7 +18,8 @@
 
 ## 构建
 
-需要 Android SDK（compileSdk 35）、NDK 28.2.13676358、JDK 17。
+需要 Android SDK（compileSdk 35）、NDK 28.2.13676358、JDK 17；新终端引擎还要 Rust（[rustup](https://rustup.rs)，
+版本由 `native/rust-toolchain.toml` 钉住）和 `cargo install cargo-ndk`。主机目前只支持 Linux x86_64（含 WSL）。
 
 ```bash
 # 1. 编 proot、载入器和 antty 命令，产物进 app/src/main/jniLibs/arm64-v8a/
@@ -29,11 +30,16 @@ tools/sandbox/build-native.sh
 #    打成 app/src/main/assets/runtime/rootfs.tar.xz。需要 curl、jq、GNU tar、xz
 tools/sandbox/build-rootfs.sh
 
-# 3. 编 APK 并装到手机
+# 3. 编 APK 并装到手机。Gradle 会先调 tools/terminal/build-engine.sh 编新终端引擎 libantty_engine.so：
+#    第一次按 tools/terminal/libghostty.lock 下载 Zig 和 libghostty-vt（核对 SHA-256 和 minisign 签名），要几分钟
 ./gradlew :app:installDebug
 
 # 单元测试（审批逻辑）
 ./gradlew :app:testDebugUnitTest
+
+# 新终端引擎的测试（桌面上跑；先编一次桌面版 libghostty-vt）
+tools/terminal/build-libghostty.sh host
+(cd native && cargo test)
 ```
 
 只支持 arm64-v8a 设备。

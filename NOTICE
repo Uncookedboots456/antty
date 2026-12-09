@@ -24,6 +24,23 @@ oh-my-pi — https://github.com/can1357/oh-my-pi
   Adapted: the terminal colors of the Titanium, Graphite, Obsidian, Onyx, Mahogany, Light, Alabaster and Birch
   themes (packages/tui/src/theme/data), used in app/src/main/java/dev/antty/ui/Theme.kt.
 
+libghostty-vt 1.0.2 — https://ghostty.org （https://lib.ghostty.org/vt/）
+  Copyright (c) 2024 Mitchell Hashimoto, Ghostty contributors. MIT License (licenses/MIT-libghostty-vt.txt).
+  Built from the signed release tarball by tools/terminal/build-libghostty.sh (pinned in tools/terminal/libghostty.lock)
+  and statically linked into libantty_engine.so, the new terminal engine. It statically links:
+  - Highway 1.2.0 (https://github.com/google/highway), Apache-2.0 OR BSD-3-Clause; used under BSD-3-Clause
+    (licenses/BSD-3-Clause-highway.txt).
+  - simdutf 9.0.0 (https://github.com/simdutf/simdutf), Apache-2.0 OR MIT; used under MIT (licenses/MIT-simdutf.txt).
+  - translate_c 2.0.0 (Zig contributors), MIT (licenses/MIT-translate_c.txt).
+  - uucode 0.2.0 (https://github.com/jacobsandlund/uucode), MIT, including Unicode data under the Unicode License v3
+    and Bjoern Hoehrmann's UTF-8 decoder under MIT (all three in licenses/MIT-Unicode-uucode.txt).
+  - Wuffs 0.4.0-alpha.10 (https://github.com/google/wuffs), Apache-2.0 OR MIT; used under MIT (licenses/MIT-wuffs.txt).
+  The FFI bindings in native/crates/ghostty-vt-sys/src/bindings.rs are generated from libghostty-vt's headers.
+
+jni-sys 0.4 — https://github.com/jni-rs/jni-sys
+  Copyright (c) 2015 The rust-jni-sys Developers, MIT OR Apache-2.0; used under MIT (licenses/MIT-jni-sys.txt).
+  Linked into libantty_engine.so.
+
 Termux terminal-emulator and terminal-view — https://github.com/termux/termux-app
   GPL-3.0 (licenses/GPL-3.0.txt). Used as libraries via JitPack.
 
