@@ -1,0 +1,281 @@
+use core::ffi::CStr;
+
+use crate::*;
+
+#[test]
+fn version_matches_headers() {
+    let headers = CStr::from_bytes_with_nul(sys::GHOSTTY_VT_VERSION)
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert_eq!(libghostty_version(), headers);
+}
+
+#[test]
+fn plain_text_roundtrip() {
+    let mut t = Terminal::new(40, 5).unwrap();
+    t.write("Hello, \x1b[1;32mworld\x1b[0m!\r\n中文宽字符".as_bytes());
+    let text = t.plain_text().unwrap();
+    assert!(text.contains("Hello, world!"), "{text:?}");
+    assert!(text.contains("中文宽字符"), "{text:?}");
+}
+
+#[test]
+fn split_utf8_and_escape_across_writes() {
+    let mut t = Terminal::new(20, 3).unwrap();
+    for b in "\x1b[31m中".as_bytes() {
+        t.write(core::slice::from_ref(b));
+    }
+    assert!(t.plain_text().unwrap().contains('中'));
+}
+
+#[test]
+fn render_state_cells_cursor_and_styles() {
+    let mut t = Terminal::new(40, 5).unwrap();
+    t.write(b"Hello, \x1b[1;32mworld\x1b[0m!\r\n\x1b[38;2;255;128;0morange\x1b[0m \xe4\xb8\xad\r\n\x1b[4 q");
+    let mut rs = RenderState::new().unwrap();
+    rs.update(&t).unwrap();
+    assert!(rs.dirty().unwrap());
+    assert_eq!(rs.size().unwrap(), (40, 5));
+
+    let cursor = rs.cursor().unwrap();
+    assert_eq!(cursor.pos, Some((0, 2)));
+    assert_eq!(cursor.shape, CursorShape::Underline); // DECSCUSR 4：稳定下划线
+    assert!(!cursor.password_input);
+
+    let (_, _, _, palette) = rs.colors().unwrap();
+    let mut row0 = String::new();
+    let mut w = None;
+    let mut orange = None;
+    let mut zhong = None;
+    let mut tail = None;
+    rs.for_each_cell(|y, c| match y {
+        0 => {
+            row0.push_str(&c.text());
+            if c.col == 7 {
+                w = Some((c.bold(), c.fg_ref(), c.fg));
+            }
+        }
+        1 => {
+            if c.col == 0 {
+                orange = c.fg;
+            }
+            if c.text() == "中" {
+                zhong = Some((c.col, c.wide));
+            }
+            if c.col == 8 {
+                tail = Some(c.wide);
+            }
+        }
+        _ => {}
+    })
+    .unwrap();
+    assert_eq!(row0.trim_end(), "Hello, world!");
+    assert_eq!(
+        w,
+        Some((true, Some(ColorRef::Palette(2)), Some(palette[2])))
+    );
+    assert_eq!(
+        orange,
+        Some(Rgb {
+            r: 255,
+            g: 128,
+            b: 0
+        })
+    );
+    assert_eq!(zhong, Some((7, Wide::Wide))); // "orange " 占 7 格
+    assert_eq!(tail, Some(Wide::SpacerTail));
+    rs.clean().unwrap();
+    assert!(!rs.dirty().unwrap());
+}
+
+#[test]
+fn resize_keeps_content() {
+    let mut t = Terminal::new(10, 3).unwrap();
+    t.write(b"0123456789abc");
+    t.resize(20, 3, 10, 20).unwrap();
+    assert!(t.plain_text().unwrap().contains("0123456789abc"));
+}
+
+#[test]
+fn cursor_position_report_goes_to_responses() {
+    let mut t = Terminal::new(20, 5).unwrap();
+    t.write(b"\x1b[3;5H\x1b[6n");
+    assert_eq!(t.take_responses(), b"\x1b[3;5R");
+    assert!(t.take_responses().is_empty());
+}
+
+#[test]
+fn theme_sets_default_colors() {
+    let mut t = Terminal::new(10, 2).unwrap();
+    let mut base = [Rgb::default(); 16];
+    base[1] = Rgb::hex(0xf7768e);
+    let theme = Theme {
+        foreground: Rgb::hex(0xc0caf5),
+        background: Rgb::hex(0x1a1b26),
+        cursor: Some(Rgb::hex(0x39c5bb)),
+        palette: xterm_palette(&base),
+    };
+    t.set_theme(&theme).unwrap();
+    t.write(b"\x1b[31mX");
+    let mut rs = RenderState::new().unwrap();
+    rs.update(&t).unwrap();
+    let (bg, fg, cursor, palette) = rs.colors().unwrap();
+    assert_eq!(
+        (bg, fg, cursor),
+        (theme.background, theme.foreground, theme.cursor)
+    );
+    assert_eq!(palette[196], Rgb { r: 255, g: 0, b: 0 }); // 色立方
+    let mut x = None;
+    rs.for_each_cell(|y, c| {
+        if y == 0 && c.col == 0 {
+            x = c.fg;
+        }
+    })
+    .unwrap();
+    assert_eq!(x, Some(Rgb::hex(0xf7768e)));
+}
+
+#[test]
+fn key_encoding_follows_terminal_modes() {
+    let mut t = Terminal::new(20, 5).unwrap();
+    let mut enc = KeyEncoder::new().unwrap();
+    let none = Mods::default();
+    let ctrl = Mods { ctrl: true, ..none };
+    let mut press = |t: &Terminal, key, mods, text: &str| {
+        enc.encode(
+            t,
+            KeyAction::Press,
+            key,
+            mods,
+            none,
+            text,
+            text.chars().next(),
+        )
+        .unwrap()
+    };
+    assert_eq!(press(&t, Key::GHOSTTY_KEY_A, none, "a"), b"a");
+    assert_eq!(press(&t, Key::GHOSTTY_KEY_C, ctrl, "c"), b"\x03");
+    assert_eq!(press(&t, Key::GHOSTTY_KEY_ENTER, none, ""), b"\r");
+    assert_eq!(press(&t, Key::GHOSTTY_KEY_ARROW_UP, none, ""), b"\x1b[A");
+    t.write(b"\x1b[?1h"); // DECCKM：光标键改发 SS3
+    assert_eq!(press(&t, Key::GHOSTTY_KEY_ARROW_UP, none, ""), b"\x1bOA");
+    assert_eq!(
+        press(&t, Key::GHOSTTY_KEY_UNIDENTIFIED, none, "中"),
+        "中".as_bytes()
+    );
+}
+
+#[cfg(target_os = "android")]
+const SH: &str = "/system/bin/sh";
+#[cfg(not(target_os = "android"))]
+const SH: &str = "/bin/sh";
+
+fn sh(script: &str) -> SpawnSpec {
+    SpawnSpec {
+        program: SH.into(),
+        args: vec!["sh".into(), "-c".into(), script.into()],
+        env: vec![
+            "PATH=/usr/bin:/bin:/system/bin".into(),
+            "TERM=xterm-256color".into(),
+        ],
+        cwd: Some("/".into()),
+    }
+}
+
+fn read_all(pty: &Pty) -> String {
+    let mut out = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        match pty.read(&mut buf).unwrap() {
+            0 => break,
+            n => out.extend_from_slice(&buf[..n]),
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[test]
+fn pty_runs_program_with_size_env_and_cwd() {
+    let pty = Pty::spawn(
+        &sh("stty size; echo \"$TERM\"; pwd; tty >/dev/null && echo tty"),
+        33,
+        7,
+    )
+    .unwrap();
+    let out = read_all(&pty);
+    assert!(out.contains("7 33"), "{out:?}");
+    assert!(out.contains("xterm-256color"), "{out:?}");
+    assert!(out.contains("\r\n/\r\n"), "{out:?}");
+    assert!(out.contains("tty"), "{out:?}");
+    assert_eq!(pty.wait().unwrap(), 0);
+}
+
+#[test]
+fn pty_input_resize_and_exit_code() {
+    let pty = Pty::spawn(
+        &sh("read line; stty size; echo \"got:$line\"; exit 3"),
+        80,
+        24,
+    )
+    .unwrap();
+    pty.resize(100, 30, 0, 0).unwrap();
+    pty.write_all(b"hello\r").unwrap();
+    let out = read_all(&pty);
+    assert!(out.contains("30 100"), "{out:?}");
+    assert!(out.contains("got:hello"), "{out:?}");
+    assert_eq!(pty.wait().unwrap(), 3);
+    assert_eq!(pty.wait().unwrap(), 3);
+}
+
+#[test]
+fn pty_does_not_leak_fds_into_child() {
+    // 故意开一个不带 CLOEXEC 的 fd：exec 之后它会留着，只有子进程主动关才不会泄漏
+    // SAFETY: dup 一个标准 fd，测试结束时关掉
+    let leaked = unsafe { libc::dup(2) };
+    assert!(leaked > 2);
+    let script =
+        format!("[ -e /proc/self/fd/{leaked} ] && echo leaked || echo clean; ls -l /proc/self/fd");
+    let pty = Pty::spawn(&sh(&script), 80, 24).unwrap();
+    let out = read_all(&pty);
+    // SAFETY: 上面 dup 出来的
+    unsafe { libc::close(leaked) };
+    assert!(out.starts_with("clean"), "{out:?}");
+    pty.wait().unwrap();
+}
+
+#[test]
+fn very_long_grapheme_does_not_break_the_frame() {
+    // 一个字母带 20 个组合附加符：一格里 21 个码点，超过读字素的缓冲
+    let mut t = Terminal::new(10, 2).unwrap();
+    let mut s = String::from("a");
+    s.extend(std::iter::repeat_n('\u{0301}', 20));
+    s.push('b');
+    t.write(s.as_bytes());
+    let mut rs = RenderState::new().unwrap();
+    rs.update(&t).unwrap();
+    let mut cells = Vec::new();
+    rs.for_each_cell(|y, c| {
+        if y == 0 && c.col < 2 {
+            cells.push((c.codepoints.len(), c.text().chars().next()));
+        }
+    })
+    .unwrap();
+    assert_eq!(cells[0].1, Some('a'));
+    assert!(cells[0].0 >= 16, "{cells:?}");
+    assert_eq!(cells[1].1, Some('b'));
+}
+
+#[test]
+fn kill_ends_a_program_that_ignores_hangup() {
+    let pty = Pty::spawn(&sh("trap '' HUP; echo ready; sleep 30"), 80, 24).unwrap();
+    let mut buf = [0u8; 64];
+    let n = pty.read(&mut buf).unwrap();
+    assert!(String::from_utf8_lossy(&buf[..n]).contains("ready"));
+    pty.hangup();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(!pty.exited());
+    pty.kill();
+    assert_eq!(pty.wait().unwrap(), 128 + libc::SIGKILL);
+    assert!(pty.exited());
+}

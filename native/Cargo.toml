@@ -4,7 +4,7 @@
 #   antty-android   JNI 入口，编成 libantty_engine.so
 [workspace]
 resolver = "3"
-members = ["crates/ghostty-vt-sys", "crates/antty-term", "crates/antty-android"]
+members = ["crates/ghostty-vt-sys", "crates/antty-term", "crates/antty-render", "crates/antty-android", "crates/antty-desktop"]
 
 [workspace.package]
 edition = "2024"

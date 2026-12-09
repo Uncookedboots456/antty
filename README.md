@@ -40,6 +40,9 @@ tools/sandbox/build-rootfs.sh
 # 新终端引擎的测试（桌面上跑；先编一次桌面版 libghostty-vt）
 tools/terminal/build-libghostty.sh host
 (cd native && cargo test)
+
+# 新终端引擎的桌面沙盒：在 WSLg / Linux 桌面开窗口跑你的 shell（调渲染和光标动画用）
+tools/terminal/run-desktop.sh
 ```
 
 只支持 arm64-v8a 设备。

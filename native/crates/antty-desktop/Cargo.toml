@@ -1,0 +1,18 @@
+[package]
+name = "antty-desktop"
+version = "0.1.0"
+description = "新终端引擎的桌面沙盒（winit + GL），调渲染和光标动画用，不发布"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+antty-term = { path = "../antty-term" }
+antty-render = { path = "../antty-render" }
+winit = "0.30.13"
+glutin = "0.32.3"
+glutin-winit = "0.5.0"
+raw-window-handle = "0.6.2"
+swash = "0.2.10"
+glow = "0.18.0"

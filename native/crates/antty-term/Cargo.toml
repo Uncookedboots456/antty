@@ -9,3 +9,4 @@ publish.workspace = true
 
 [dependencies]
 ghostty-vt-sys = { path = "../ghostty-vt-sys" }
+libc = "0.2.191"

@@ -1,0 +1,60 @@
+//! winit 的物理键 → libghostty 的键。两边都用 W3C 的 code 命名，一一对应。
+
+use antty_term::Key;
+use winit::keyboard::KeyCode;
+
+macro_rules! map {
+    ($code:expr, { $($w:ident => $g:ident),* $(,)? }) => {
+        match $code {
+            $(KeyCode::$w => Key::$g,)*
+            _ => Key::GHOSTTY_KEY_UNIDENTIFIED,
+        }
+    };
+}
+
+pub fn ghostty_key(code: KeyCode) -> Key {
+    map!(code, {
+        Backquote => GHOSTTY_KEY_BACKQUOTE, Backslash => GHOSTTY_KEY_BACKSLASH,
+        BracketLeft => GHOSTTY_KEY_BRACKET_LEFT, BracketRight => GHOSTTY_KEY_BRACKET_RIGHT, Comma => GHOSTTY_KEY_COMMA,
+        Digit0 => GHOSTTY_KEY_DIGIT_0, Digit1 => GHOSTTY_KEY_DIGIT_1, Digit2 => GHOSTTY_KEY_DIGIT_2,
+        Digit3 => GHOSTTY_KEY_DIGIT_3, Digit4 => GHOSTTY_KEY_DIGIT_4, Digit5 => GHOSTTY_KEY_DIGIT_5,
+        Digit6 => GHOSTTY_KEY_DIGIT_6, Digit7 => GHOSTTY_KEY_DIGIT_7, Digit8 => GHOSTTY_KEY_DIGIT_8,
+        Digit9 => GHOSTTY_KEY_DIGIT_9, Equal => GHOSTTY_KEY_EQUAL, IntlBackslash => GHOSTTY_KEY_INTL_BACKSLASH,
+        IntlRo => GHOSTTY_KEY_INTL_RO, IntlYen => GHOSTTY_KEY_INTL_YEN,
+        KeyA => GHOSTTY_KEY_A, KeyB => GHOSTTY_KEY_B, KeyC => GHOSTTY_KEY_C, KeyD => GHOSTTY_KEY_D,
+        KeyE => GHOSTTY_KEY_E, KeyF => GHOSTTY_KEY_F, KeyG => GHOSTTY_KEY_G, KeyH => GHOSTTY_KEY_H,
+        KeyI => GHOSTTY_KEY_I, KeyJ => GHOSTTY_KEY_J, KeyK => GHOSTTY_KEY_K, KeyL => GHOSTTY_KEY_L,
+        KeyM => GHOSTTY_KEY_M, KeyN => GHOSTTY_KEY_N, KeyO => GHOSTTY_KEY_O, KeyP => GHOSTTY_KEY_P,
+        KeyQ => GHOSTTY_KEY_Q, KeyR => GHOSTTY_KEY_R, KeyS => GHOSTTY_KEY_S, KeyT => GHOSTTY_KEY_T,
+        KeyU => GHOSTTY_KEY_U, KeyV => GHOSTTY_KEY_V, KeyW => GHOSTTY_KEY_W, KeyX => GHOSTTY_KEY_X,
+        KeyY => GHOSTTY_KEY_Y, KeyZ => GHOSTTY_KEY_Z,
+        Minus => GHOSTTY_KEY_MINUS, Period => GHOSTTY_KEY_PERIOD, Quote => GHOSTTY_KEY_QUOTE,
+        Semicolon => GHOSTTY_KEY_SEMICOLON, Slash => GHOSTTY_KEY_SLASH,
+        AltLeft => GHOSTTY_KEY_ALT_LEFT, AltRight => GHOSTTY_KEY_ALT_RIGHT, Backspace => GHOSTTY_KEY_BACKSPACE,
+        CapsLock => GHOSTTY_KEY_CAPS_LOCK, ContextMenu => GHOSTTY_KEY_CONTEXT_MENU,
+        ControlLeft => GHOSTTY_KEY_CONTROL_LEFT, ControlRight => GHOSTTY_KEY_CONTROL_RIGHT, Enter => GHOSTTY_KEY_ENTER,
+        SuperLeft => GHOSTTY_KEY_META_LEFT, SuperRight => GHOSTTY_KEY_META_RIGHT,
+        ShiftLeft => GHOSTTY_KEY_SHIFT_LEFT, ShiftRight => GHOSTTY_KEY_SHIFT_RIGHT,
+        Space => GHOSTTY_KEY_SPACE, Tab => GHOSTTY_KEY_TAB,
+        Convert => GHOSTTY_KEY_CONVERT, KanaMode => GHOSTTY_KEY_KANA_MODE, NonConvert => GHOSTTY_KEY_NON_CONVERT,
+        Delete => GHOSTTY_KEY_DELETE, End => GHOSTTY_KEY_END, Help => GHOSTTY_KEY_HELP, Home => GHOSTTY_KEY_HOME,
+        Insert => GHOSTTY_KEY_INSERT, PageDown => GHOSTTY_KEY_PAGE_DOWN, PageUp => GHOSTTY_KEY_PAGE_UP,
+        ArrowDown => GHOSTTY_KEY_ARROW_DOWN, ArrowLeft => GHOSTTY_KEY_ARROW_LEFT,
+        ArrowRight => GHOSTTY_KEY_ARROW_RIGHT, ArrowUp => GHOSTTY_KEY_ARROW_UP,
+        NumLock => GHOSTTY_KEY_NUM_LOCK,
+        Numpad0 => GHOSTTY_KEY_NUMPAD_0, Numpad1 => GHOSTTY_KEY_NUMPAD_1, Numpad2 => GHOSTTY_KEY_NUMPAD_2,
+        Numpad3 => GHOSTTY_KEY_NUMPAD_3, Numpad4 => GHOSTTY_KEY_NUMPAD_4, Numpad5 => GHOSTTY_KEY_NUMPAD_5,
+        Numpad6 => GHOSTTY_KEY_NUMPAD_6, Numpad7 => GHOSTTY_KEY_NUMPAD_7, Numpad8 => GHOSTTY_KEY_NUMPAD_8,
+        Numpad9 => GHOSTTY_KEY_NUMPAD_9, NumpadAdd => GHOSTTY_KEY_NUMPAD_ADD,
+        NumpadBackspace => GHOSTTY_KEY_NUMPAD_BACKSPACE, NumpadClear => GHOSTTY_KEY_NUMPAD_CLEAR,
+        NumpadComma => GHOSTTY_KEY_NUMPAD_COMMA, NumpadDecimal => GHOSTTY_KEY_NUMPAD_DECIMAL,
+        NumpadDivide => GHOSTTY_KEY_NUMPAD_DIVIDE, NumpadEnter => GHOSTTY_KEY_NUMPAD_ENTER,
+        NumpadEqual => GHOSTTY_KEY_NUMPAD_EQUAL, NumpadMultiply => GHOSTTY_KEY_NUMPAD_MULTIPLY,
+        NumpadSubtract => GHOSTTY_KEY_NUMPAD_SUBTRACT,
+        Escape => GHOSTTY_KEY_ESCAPE,
+        F1 => GHOSTTY_KEY_F1, F2 => GHOSTTY_KEY_F2, F3 => GHOSTTY_KEY_F3, F4 => GHOSTTY_KEY_F4,
+        F5 => GHOSTTY_KEY_F5, F6 => GHOSTTY_KEY_F6, F7 => GHOSTTY_KEY_F7, F8 => GHOSTTY_KEY_F8,
+        F9 => GHOSTTY_KEY_F9, F10 => GHOSTTY_KEY_F10, F11 => GHOSTTY_KEY_F11, F12 => GHOSTTY_KEY_F12,
+        PrintScreen => GHOSTTY_KEY_PRINT_SCREEN, ScrollLock => GHOSTTY_KEY_SCROLL_LOCK, Pause => GHOSTTY_KEY_PAUSE,
+    })
+}
