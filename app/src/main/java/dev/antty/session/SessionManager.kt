@@ -7,6 +7,7 @@ import dev.antty.bridge.ApprovalCenter
 import dev.antty.bridge.BridgeServer
 import dev.antty.bridge.HostExecutor
 import dev.antty.sandbox.ProotCommand
+import dev.antty.sandbox.RootPath
 import dev.antty.sandbox.RootfsInstaller
 import dev.antty.sandbox.SandboxDirs
 import dev.antty.settings.SettingsStore
@@ -20,7 +21,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import java.io.File
 import java.util.UUID
 
 /**
@@ -87,7 +87,11 @@ class SessionManager private constructor(context: Context) {
         if (RootfsInstaller(dirs).isInstalled()) runCatching { EnvDoc.write(dirs.rootfs, approvals) }
     }
 
-    class Entry(val id: String, val session: TerminalSession)
+    /**
+     * 一个会话。[name] 是标签上显示的名字（打磨稿 01）：发行版名，第一个是「Debian」，
+     * 之后是「Debian 2」「Debian 3」…，见 [SessionNames.next]。
+     */
+    class Entry(val id: String, val session: TerminalSession, val name: String)
 
     private val _sessions = mutableListOf<Entry>()
     val sessions: List<Entry> get() = synchronized(_sessions) { _sessions.toList() }
@@ -97,8 +101,10 @@ class SessionManager private constructor(context: Context) {
         val id = UUID.randomUUID().toString().take(8)
         // proot 的临时目录在 cacheDir 里，系统可能清掉它
         dirs.ensure()
-        // 设置目录绑到 ~/.config/antty，挂载点先建好
-        File(dirs.rootfs, ProotCommand.CONFIG_DIR.removePrefix("/")).mkdirs()
+        // 设置目录绑到 ~/.config/antty，挂载点先建好（在根文件系统里解析，不跟着环境里的链接建到宿主别处）
+        runCatching { RootPath.mkdirs(dirs.rootfs.toPath(), ProotCommand.CONFIG_DIR) }
+        // 绑到 /dev/shm 的目录（在根文件系统旁边，见 ProotCommand.shmDir）
+        ProotCommand.shmDir(dirs).mkdirs()
         val token = bridge.openSession(id)
         EnvDoc.write(dirs.rootfs, approvals)
         val session = TerminalSession(
@@ -106,12 +112,14 @@ class SessionManager private constructor(context: Context) {
             // cwd 是宿主路径（termux 在子进程里 chdir），环境里的工作目录由 proot 的 -w 决定
             appContext.filesDir.path,
             ProotCommand.args(dirs),
-            ProotCommand.env(dirs, bridge.name, token, id),
+            ProotCommand.env(dirs, bridge.name, token, id, trueColor = settings.settings.value.terminal.trueColor),
             settings.settings.value.terminal.scrollbackRows,
             client,
         )
-        val entry = Entry(id, session)
-        synchronized(_sessions) { _sessions += entry }
+        val entry = synchronized(_sessions) {
+            val name = SessionNames.next(RootfsInstaller.DISTRO_NAME, _sessions.map { it.name })
+            Entry(id, session, name).also { _sessions += it }
+        }
         changed()
         return entry
     }
@@ -146,4 +154,20 @@ class SessionManager private constructor(context: Context) {
         fun get(context: Context): SessionManager =
             instance ?: synchronized(this) { instance ?: SessionManager(context).also { instance = it } }
     }
+}
+
+/** 会话标签的名字。纯 Kotlin，有单元测试。 */
+object SessionNames {
+    /**
+     * 新会话的名字：[base]、「[base] 2」、「[base] 3」…，取开着的会话里没用到的最小编号。
+     * 关掉「Debian 2」后再新建，得到的还是「Debian 2」。
+     */
+    fun next(base: String, taken: Collection<String>): String {
+        val used = taken.toSet()
+        var n = 1
+        while (nameOf(base, n) in used) n++
+        return nameOf(base, n)
+    }
+
+    private fun nameOf(base: String, n: Int) = if (n == 1) base else "$base $n"
 }

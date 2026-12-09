@@ -1,1 +1,8 @@
-alpine-minirootfs-3.22.2-aarch64.tar.gz 6bf491907b705caa5fc65773fbbc1d0954530b6c455d4446f670a4c1fdcea489
+# Debian 13 (trixie) slim arm64 的根文件系统，由 tools/sandbox/build-rootfs.sh 写入，请连同提交。
+# 来源：https://github.com/debuerreotype/docker-debian-artifacts 分支 dist-arm64v8 的 trixie/slim/oci
+repo debuerreotype/docker-debian-artifacts
+path trixie/slim
+commit 657d5664bd8e7d6833fa48225b8110774cc17666
+layer sha256:48fb00926fe468d83ca04ee6775f36350d17e0f328dfcb03aadb5de0c52ae3f6
+debian_version 13.8
+debuerreotype-epoch 1795392000

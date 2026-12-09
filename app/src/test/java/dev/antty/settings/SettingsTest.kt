@@ -95,7 +95,8 @@ class SettingsTest {
         assertTrue(text, "\"bar\"" in text)
         assertFalse(text, "BAR" in text)
         // 强调色也是小写名
-        assertTrue(text, "\"miku\"" in text)
+        assertTrue(text, "\"custom\"" in text)
+        assertFalse(text, "CUSTOM" in text)
     }
 
     @Test fun unknownEnumValueFallsBackToDefault() {
@@ -114,13 +115,14 @@ class SettingsTest {
         val s = Settings(
             terminal = Settings.Terminal(
                 scrollbackRows = 12000, fontSize = 15, font = "Iosevka-Term.ttf",
-                cursorStyle = CursorStyle.UNDERLINE, cursorBlink = true,
+                cursorStyle = CursorStyle.UNDERLINE, cursorBlink = true, trueColor = false,
             ),
             appearance = Settings.Appearance(
                 theme = "day", accent = Settings.Accent.THEME,
+                accentColor = "#ff9e64", accentHistory = listOf("#ff9e64", "#39c5bb"),
                 colors = mapOf("color2" to "#9ece6a", "cursor" to "#39c5bb"),
             ),
-            keyboard = Settings.Keyboard(blockSystemIme = false, haptics = false, showOnStart = true),
+            keyboard = Settings.Keyboard(blockSystemIme = false, haptics = false, showOnStart = true, keyPreview = false),
             session = Settings.Session(keepRunning = false),
         )
         assertEquals(s, parseOk(Settings.encode(s)))
@@ -205,5 +207,92 @@ class SettingsTest {
         assertEquals("#000000", Settings.formatHexColor(0xFF000000.toInt()))
         // 忽略透明度
         assertEquals("#0000ff", Settings.formatHexColor(0x000000FF))
+    }
+
+    // ---- 强调色（打磨稿 04a：自定义 / 跟随主题、取色器、最近使用） ----
+
+    @Test fun accentDefaultsToCustomMiku() {
+        val a = Settings().appearance
+        assertEquals(Settings.Accent.CUSTOM, a.accent)
+        assertEquals("#39c5bb", a.accentColor)
+        assertEquals(Settings.DEFAULT_ACCENT_COLOR, a.accentColor)
+        assertEquals(
+            listOf("#39c5bb", "#7aa2f7", "#bb9af7", "#f7768e", "#ff9e64", "#e0af68", "#9ece6a", "#7dcfff"),
+            a.accentHistory,
+        )
+        assertEquals(Settings.ACCENT_HISTORY_MAX, a.accentHistory.size)
+    }
+
+    @Test fun legacyMikuAccentReadsAsCustom() {
+        // 旧版本写的 "miku" 读成自定义（出厂颜色就是 Miku），写回去用新名字
+        val s = parseOk("""{"appearance": {"accent": "miku"}}""")
+        assertEquals(Settings.Accent.CUSTOM, s.appearance.accent)
+        assertEquals("#39c5bb", s.appearance.accentColor)
+        val text = Settings.encode(s)
+        assertTrue(text, "\"custom\"" in text)
+        assertFalse(text, "\"miku\"" in text)
+
+        assertEquals(Settings.Accent.CUSTOM, parseOk("""{"appearance": {"accent": "custom"}}""").appearance.accent)
+        assertEquals(Settings.Accent.THEME, parseOk("""{"appearance": {"accent": "theme"}}""").appearance.accent)
+        // 不认识的值回到默认
+        assertEquals(Settings.Accent.CUSTOM, parseOk("""{"appearance": {"accent": "rainbow"}}""").appearance.accent)
+        // 旧名字在代码里还能用
+        @Suppress("DEPRECATION")
+        assertEquals(Settings.Accent.CUSTOM, Settings.Accent.MIKU)
+        assertEquals(2, Settings.Accent.values().size)
+    }
+
+    @Test fun accentColorIsNormalized() {
+        assertEquals("#ff9e64", parseOk("""{"appearance": {"accentColor": "FF9E64"}}""").appearance.accentColor)
+        assertEquals("#ff9e64", parseOk("""{"appearance": {"accentColor": "  #Ff9e64 "}}""").appearance.accentColor)
+        // 不合法回到 Miku
+        for (bad in listOf("red", "#fff", "", "#39c5bbff", "0x39c5bb")) {
+            val text = "{\"appearance\": {\"accentColor\": \"$bad\"}}"
+            assertEquals(bad, Settings.DEFAULT_ACCENT_COLOR, parseOk(text).appearance.accentColor)
+        }
+        val n = Settings(appearance = Settings.Appearance(accentColor = "nope")).normalized()
+        assertEquals(Settings.DEFAULT_ACCENT_COLOR, n.appearance.accentColor)
+    }
+
+    @Test fun accentHistoryIsNormalized() {
+        val s = parseOk(
+            """{"appearance": {"accentHistory": ["#FF0000", "bad", "ff0000", "#00ff00", "#0000FF", "#111111",
+                "#222222", "#333333", "#444444", "#555555", "#666666", "#777777"]}}""",
+        )
+        assertEquals(
+            listOf("#ff0000", "#00ff00", "#0000ff", "#111111", "#222222", "#333333", "#444444", "#555555"),
+            s.appearance.accentHistory,
+        )
+        // 人手写成空列表就是空的，不会被填回出厂值
+        assertEquals(emptyList<String>(), parseOk("""{"appearance": {"accentHistory": []}}""").appearance.accentHistory)
+        // 没写就是出厂值
+        assertEquals(Settings.DEFAULT_ACCENT_HISTORY, parseOk("""{"appearance": {}}""").appearance.accentHistory)
+    }
+
+    @Test fun pushAccentHistory() {
+        val h = Settings.DEFAULT_ACCENT_HISTORY
+        // 新颜色放最前，挤掉最旧的
+        val a = Settings.pushAccentHistory(h, "#123456")
+        assertEquals(listOf("#123456") + h.take(7), a)
+        assertEquals(8, a.size)
+        // 已有的挪到最前，不重复
+        val b = Settings.pushAccentHistory(h, "#E0AF68")
+        assertEquals(listOf("#e0af68", "#39c5bb", "#7aa2f7", "#bb9af7", "#f7768e", "#ff9e64", "#9ece6a", "#7dcfff"), b)
+        // 已经在最前：不变
+        assertEquals(h, Settings.pushAccentHistory(h, "#39c5bb"))
+        // 空列表
+        assertEquals(listOf("#abcdef"), Settings.pushAccentHistory(emptyList(), "abcdef"))
+        // 不合法的颜色不进历史，只整理原列表
+        assertEquals(listOf("#111111"), Settings.pushAccentHistory(listOf("#111111", "bad", "#111111"), "nope"))
+    }
+
+    @Test fun newTogglesDefaultOn() {
+        assertTrue(Settings().terminal.trueColor)
+        assertTrue(Settings().keyboard.keyPreview)
+        val s = parseOk("""{"terminal": {"trueColor": false}, "keyboard": {"keyPreview": false}}""")
+        assertFalse(s.terminal.trueColor)
+        assertFalse(s.keyboard.keyPreview)
+        val defaults = Settings.encode(Settings())
+        assertTrue(defaults, "trueColor" in defaults && "keyPreview" in defaults && "accentHistory" in defaults)
     }
 }

@@ -1,16 +1,19 @@
 package dev.antty.ui.settings
 
+import android.graphics.drawable.LayerDrawable
 import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
+import android.widget.TextView
 import dev.antty.sandbox.RootfsInstaller
+import dev.antty.ui.Fonts
 import dev.antty.ui.Icon
 import dev.antty.ui.Palette
 import dev.antty.ui.dp
 import dev.antty.ui.rounded
 
 /*
- * 键盘与输入（画布 05）、会话守护与自动化（画布 09）、环境与插件。
+ * 键盘与输入（画布 05，2026-12-08 打磨稿）、会话守护与自动化（画布 09）、环境与插件。
  */
 
 // ---------- 键盘与输入 ----------
@@ -31,16 +34,12 @@ internal fun SettingsActivity.buildKeyboard(body: LinearLayout) {
     FUNCTION_KEYS.forEachIndexed { r, line ->
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         line.forEachIndexed { i, label ->
-            row.addView(text(label, 12f, Palette.TEXT, bold = true, mono = true).apply {
-                gravity = Gravity.CENTER
-                maxLines = 1
-                background = rounded(Palette.KEY, 6f, Palette.KEY_BORDER)
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }, lp(0, dp(40), 1f, start = if (i > 0) dp(6) else 0))
+            row.addView(keyCap(label), lp(0, dp(40 + KEY_SHADOW_DP), 1f, start = if (i > 0) dp(6) else 0))
         }
         // 第二行键少，用空位补齐，键宽和第一行一样
-        repeat(FUNCTION_KEYS[0].size - line.size) { row.addView(View(this), lp(0, dp(40), 1f, start = dp(6))) }
-        keys.addView(row, lp(top = if (r > 0) dp(6) else 0))
+        repeat(FUNCTION_KEYS[0].size - line.size) { row.addView(View(this), lp(0, dp(40 + KEY_SHADOW_DP), 1f, start = dp(6))) }
+        // 键帽下面 2dp 的阴影算在键里，行距相应减掉，看上去还是 6
+        keys.addView(row, lp(top = if (r > 0) dp(6 - KEY_SHADOW_DP) else 0))
     }
     body.addView(keys, lp())
     note(body, "拖动排序、长按设置副功能以后再做。")
@@ -57,6 +56,11 @@ internal fun SettingsActivity.buildKeyboard(body: LinearLayout) {
         addRow(g, toggleRow("屏蔽系统输入法", "聚焦终端时不弹系统键盘；关掉后点终端会弹出系统输入法", k.blockSystemIme) { on ->
             updateSettings { it.copy(keyboard = it.keyboard.copy(blockSystemIme = on)) }
         })
+        addRow(g, toggleRow("按键预览", "按下时在键上方弹出强调色气泡", k.keyPreview) { on ->
+            updateSettings { it.copy(keyboard = it.keyboard.copy(keyPreview = on)) }
+        })
+        // 只是说明，不能改：键名固定用自带的 Roboto Bold（Fonts.keyboard）
+        addRow(g, row("键盘字体", "固定无衬线粗体大写，不跟随终端字体和字号", value = "Roboto Bold"))
         addRow(g, toggleRow("按键振动", "内置键盘按下时轻微振动", k.haptics) { on ->
             updateSettings { it.copy(keyboard = it.keyboard.copy(haptics = on)) }
         })
@@ -69,9 +73,33 @@ internal fun SettingsActivity.buildKeyboard(body: LinearLayout) {
     group(body).let { g ->
         addRow(g, row("输入方案", "词库 · 模糊音 · 导入方案文件", todo = true))
         addRow(g, row("候选词位置", "浮在光标旁，不写入终端", value = "光标旁", todo = true))
-        addRow(g, row("剪贴板与语音", "粘贴前预览多行内容 · 语音转文字", todo = true))
+        addRow(g, row("剪贴板预览", "粘贴前预览多行内容（语音交给外置输入法）", todo = true))
     }
     note(body, "中文输入现在可以先用主屏的「插一句」（借用系统输入法）。")
+}
+
+/** 键帽下沿的阴影高度（设计稿 box-shadow: 0 2px 0）。 */
+private const val KEY_SHADOW_DP = 2
+
+/**
+ * 只读展示用的键帽，和主屏内置键盘一个样子（打磨稿 01b，参考 xime）：
+ * KEY_CAP 色块、圆角 8、下沿 2dp 的 KEY_SHADOW，键名用 Roboto Bold 大写、KEY_TEXT。
+ */
+private fun SettingsActivity.keyCap(label: String): TextView = TextView(this).apply {
+    text = label
+    textSize = 12f
+    setTextColor(Palette.KEY_TEXT)
+    typeface = Fonts.keyboard(context)
+    isAllCaps = true
+    gravity = Gravity.CENTER
+    maxLines = 1
+    background = LayerDrawable(arrayOf(rounded(Palette.KEY_SHADOW, 8f), rounded(Palette.KEY_CAP, 8f))).apply {
+        setLayerInset(0, 0, dp(KEY_SHADOW_DP), 0, 0)
+        setLayerInset(1, 0, 0, 0, dp(KEY_SHADOW_DP))
+    }
+    // 字放在键帽正中，不算阴影
+    setPadding(0, 0, 0, dp(KEY_SHADOW_DP))
+    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
 }
 
 // ---------- 会话守护 ----------
@@ -175,10 +203,11 @@ internal fun SettingsActivity.buildEnv(body: LinearLayout) {
             RootfsInstaller(dirs).isInstalled() -> tag("已安装", Palette.ACCENT_FG, Palette.ACCENT_FG)
             else -> tag("未安装", Palette.TEXT_DIM)
         }
-        addRow(g, row("Linux · Alpine", "${RootfsInstaller.BUNDLED_VERSION} · proot · 随 App 离线安装", icon = Icon.Kind.LAYERS, trailing = status))
+        addRow(g, row("Linux · ${RootfsInstaller.DISTRO_NAME} 13", "${RootfsInstaller.BUNDLED_VERSION} · proot · 随 App 离线安装", icon = Icon.Kind.LAYERS, trailing = status))
         addRow(g, row("SSH", "连接远程主机", icon = Icon.Kind.KEY, todo = true))
     }
-    note(body, "环境里的 root 是 proot 的假 root，进程仍是 App 的身份。第一版用 Alpine，地基跑通后换 Debian（glibc，Agent 的预编译工具能直接用）。")
+    note(body, "Debian 13（trixie）：glibc 和标准路径，用 apt 装包，Agent 自带的预编译工具能直接用。" +
+        "环境里的 root 是 proot 的假 root，进程仍是 App 的身份。")
 
     section(body, "插件")
     group(body).let { g ->

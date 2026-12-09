@@ -45,12 +45,12 @@ internal fun SettingsActivity.buildBridge(body: LinearLayout) {
             val at = bridge.globalGrants[key]?.let { "全局 · 记住于 " + time.format(Date(it)) } ?: "全局"
             addRow(g, grantRow(key, at, "global") { manager.approvals.revoke(null, key) })
         }
-        // 会话按主屏标签的编号叫（「会话 N · Linux」），和主屏顺序一致；已关闭的排最后
+        // 会话按主屏标签上的名字叫（「会话 Debian 2」），按主屏顺序排；已关闭的排最后
         val openSessions = manager.sessions
         fun indexOf(session: String) = openSessions.indexOfFirst { it.id == session }.let { if (it < 0) Int.MAX_VALUE else it }
         remembered.sessions.entries.sortedWith(compareBy({ indexOf(it.key) }, { it.key })).forEach { (session, keys) ->
             val i = indexOf(session)
-            val name = if (i == Int.MAX_VALUE) "已关闭的会话" else "会话 ${i + 1} · Linux"
+            val name = if (i == Int.MAX_VALUE) "已关闭的会话" else "会话 ${openSessions[i].name}"
             keys.sorted().forEach { key ->
                 any = true
                 addRow(g, grantRow(key, "仅本会话 · $name", session, idNote = "会话编号 $session") {
@@ -91,7 +91,7 @@ internal fun SettingsActivity.buildBridge(body: LinearLayout) {
 
 /**
  * 一条已记住的授权。[owner] 是「global」或会话 id，和命令一起做 tag（同一条命令可能全局、几个会话都记了）。
- * [idNote] 只给读屏（比如会话的原始编号，界面上显示的是「会话 N」）。
+ * [idNote] 只给读屏（比如会话的原始编号，界面上显示的是标签名「会话 Debian」）。
  */
 private fun SettingsActivity.grantRow(command: String, scope: String, owner: String, idNote: String? = null, onRevoke: () -> Unit) =
     row(command, scope, titleMono = true, key = "grant:$owner:$command",

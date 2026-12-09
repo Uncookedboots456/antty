@@ -2,10 +2,69 @@ package dev.antty.session
 
 import dev.antty.bridge.ApprovalCenter
 import dev.antty.settings.SettingsStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.nio.file.Files
+import java.nio.file.Paths
 
 class EnvDocTest {
+    @get:Rule val tmp = TemporaryFolder()
+
+    @Test fun describesDebian() {
+        val doc = EnvDoc.render(300, ApprovalCenter.Remembered())
+        assertTrue(doc, "Debian 13 (trixie, glibc)" in doc)
+        assertTrue(doc, "apt update" in doc && "apt install -y python3 nodejs git" in doc)
+        assertFalse(doc, "apk" in doc || "Alpine" in doc || "musl" in doc)
+        // slim 缺的东西说清楚，后面空一行再接「# 桥接」
+        assertTrue(doc, "apt install -y ca-certificates curl vim`）\n\n# 桥接" in doc)
+    }
+
+    @Test fun mentionsOldAlpineHome() {
+        val doc = EnvDoc.render(300, ApprovalCenter.Remembered(), oldHome = "~/alpine-home")
+        assertTrue(doc, "`~/alpine-home`" in doc)
+        assertTrue(doc, "搬出来。\n\n# 桥接" in doc)
+    }
+
+    /** 环境里把 ~/AGENTS.md 或 /root 换成指向宿主路径的链接，App 也不会写到根文件系统外面。 */
+    @Test fun writeStaysInsideRootfs() {
+        val rootfs = tmp.newFolder("rootfs")
+        val outside = tmp.newFile("outside.txt").apply { writeText("keep") }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val approvals = ApprovalCenter(scope)
+            File(rootfs, "root").mkdirs()
+            Files.createSymbolicLink(File(rootfs, "root/AGENTS.md").toPath(), outside.toPath())
+            EnvDoc.write(rootfs, approvals)
+            assertEquals("keep", outside.readText())
+            assertFalse(Files.isSymbolicLink(File(rootfs, "root/AGENTS.md").toPath()))
+            assertTrue("# 运行环境" in File(rootfs, "root/AGENTS.md").readText())
+
+            // /root 是绝对链接：按环境里的意思解析到 rootfs/home/x，而不是宿主的 /home/x
+            File(rootfs, "root").deleteRecursively()
+            Files.createSymbolicLink(File(rootfs, "root").toPath(), Paths.get(tmp.root.path + "/elsewhere"))
+            EnvDoc.write(rootfs, approvals)
+            assertFalse(File(tmp.root, "elsewhere").exists())
+            assertTrue(File(rootfs, tmp.root.path.removePrefix("/") + "/elsewhere/AGENTS.md").isFile)
+
+            // 搬进来的旧主目录会写进说明
+            File(rootfs, "root").delete()
+            File(rootfs, "root/alpine-home").mkdirs()
+            EnvDoc.write(rootfs, approvals)
+            assertTrue("`~/alpine-home`" in File(rootfs, "root/AGENTS.md").readText())
+        } finally {
+            scope.cancel()
+        }
+    }
+
     @Test fun listsRememberedGrants() {
         val doc = EnvDoc.render(
             300,

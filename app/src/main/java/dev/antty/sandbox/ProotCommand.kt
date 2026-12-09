@@ -1,6 +1,7 @@
 package dev.antty.sandbox
 
 import java.io.File
+import java.nio.file.Files
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.util.Locale
@@ -9,7 +10,8 @@ import kotlin.math.abs
 /**
  * 拼出交互式会话的 proot 命令行和环境变量。参数组合参考 Mika（Apache-2.0）的 ProcRunner。
  *
- * 第一版只有 proot 模式：`-0` 让环境里看起来是 root，好让 apk 能装包。这是假的 root，
+ * 环境是 Debian 13（trixie，glibc），见 RootfsInstaller。
+ * 第一版只有 proot 模式：`-0` 让环境里看起来是 root，好让 apt / dpkg 能装包。这是假的 root，
  * 进程实际仍是 App 的 uid，拿不到任何真权限，所以不违反「环境里没有真 root」的原则。
  * 以后加 chroot 加速时（需要真 Root），进入后必须立刻降成普通用户，见 CLAUDE.md 的「安全底线」。
  */
@@ -26,15 +28,28 @@ object ProotCommand {
     )
 
     /**
-     * Termux 的 TerminalSession 会直接 execvp(shellPath, args)，所以 args[0] 是进程名。
-     * [shell] 是环境里的路径，比如 /bin/sh。
+     * glibc 和 Python 的 multiprocessing 要用 /dev/shm（shm_open、sem_open）。安卓的 /dev 里没有能用的，
+     * 给环境一个自己的目录绑过去。放在根文件系统旁边而不是里面（照 proot-distro）：绑定的源是个路径名，
+     * 放在根文件系统里的话，环境里的进程可以把它换成指向宿主任意目录的链接，下一个会话就会把那个目录绑进来。
      */
-    fun args(dirs: SandboxDirs, shell: String = "/bin/sh", exists: (String) -> Boolean = { File(it).exists() }): Array<String> =
+    fun shmDir(dirs: SandboxDirs): File = File(dirs.root, "shm")
+
+    /** 登录 shell：Debian 有 bash 就用 bash，没有（被删了）退回 /bin/sh（dash）。 */
+    fun loginShell(dirs: SandboxDirs): String =
+        if (runCatching { Files.isRegularFile(RootPath.resolve(dirs.rootfs.toPath(), "/bin/bash")) }.getOrDefault(false)) "/bin/bash"
+        else "/bin/sh"
+
+    /**
+     * Termux 的 TerminalSession 会直接 execvp(shellPath, args)，所以 args[0] 是进程名。
+     * [shell] 是环境里的路径，比如 /bin/bash。
+     */
+    fun args(dirs: SandboxDirs, shell: String = loginShell(dirs), exists: (String) -> Boolean = { File(it).exists() }): Array<String> =
         buildList {
             add("proot")
             addAll(listOf("--kill-on-exit", "--link2symlink", "-0", "-r", dirs.rootfs.path))
             DEVICE_BINDS.filter(exists).forEach { addAll(listOf("-b", it)) }
             addAll(listOf("-b", "/proc", "-b", "/sys"))
+            addAll(listOf("-b", "${shmDir(dirs).path}:/dev/shm"))
             // antty 命令从 nativeLibraryDir 绑进来：数据目录里的副本不能执行
             addAll(listOf("-b", "${dirs.anttyCli.path}:/usr/local/bin/antty"))
             // 普通设置（外观、终端、键盘）绑进来，人可以在终端里改；审批相关的设置在 App 私有目录，不绑
@@ -44,23 +59,38 @@ object ProotCommand {
             add("-l")
         }.toTypedArray()
 
-    /** termux 的子进程会先 clearenv() 再逐个 putenv，所以这里给出的就是完整环境。 */
-    fun env(dirs: SandboxDirs, bridgeName: String, token: String, sessionId: String): Array<String> =
+    /**
+     * termux 的子进程会先 clearenv() 再逐个 putenv，所以这里给出的就是完整环境。
+     * [trueColor] 对应设置里的「真彩色」（terminal.trueColor）：关掉时不设 COLORTERM，程序会退回 256 色。
+     * [shell] 写进 SHELL：没有 login 程序替我们设，Agent（Claude Code 等）靠它找 shell。
+     */
+    fun env(
+        dirs: SandboxDirs,
+        bridgeName: String,
+        token: String,
+        sessionId: String,
+        trueColor: Boolean = true,
+        shell: String = loginShell(dirs),
+    ): Array<String> =
         linkedMapOf(
             "PROOT_LOADER" to dirs.prootLoader.path,
             "PROOT_TMP_DIR" to dirs.tmp.path,
             "HOME" to HOME,
+            "USER" to "root",
+            "LOGNAME" to "root",
+            "SHELL" to shell,
             "PATH" to PATH,
             "LANG" to "C.UTF-8",
             "TMPDIR" to "/tmp",
             "TERM" to "xterm-256color",
-            "COLORTERM" to "truecolor",
-            // Alpine 的 musl 不读 Android 的系统时区，每次开会话都传进去
+            "COLORTERM" to "truecolor".takeIf { trueColor },
+            // 环境里的 glibc 读不到 Android 的系统时区，每次开会话都传进去。地区名由 Debian 自带的 tzdata 解析
+            // （slim 镜像里也有 /usr/share/zoneinfo）；用户卸掉 tzdata 的话只有固定偏移还能用。
             "TZ" to timezone(),
             "ANTTY_BRIDGE" to bridgeName,
             "ANTTY_TOKEN" to token,
             "ANTTY_SESSION" to sessionId,
-        ).map { (k, v) -> "$k=$v" }.toTypedArray()
+        ).mapNotNull { (k, v) -> v?.let { "$k=$it" } }.toTypedArray()
 
     /**
      * 手机时区写成 TZ。地区名原样给（由 tzdata 解析）；固定偏移在 POSIX TZ 里符号相反，需要转换。

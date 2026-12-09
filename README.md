@@ -3,11 +3,12 @@
 给 Agent 用的 Android 原生终端：手机里跑一个真正的 Linux 环境，Agent 和人用同一个终端，
 需要碰 Android 本身（su、adb）时，一律经过桥接、由你批准。
 
-> 测试版本 0.1：地基验证用。只有 Alpine Linux（proot）、终端、su 桥接和审批对话框。
+> 测试版本 0.1：地基验证用。只有 Debian 13（proot）、终端、su 桥接和审批对话框。
 
 ## 0.1 有什么
 
-- **Linux 环境**：Alpine Linux 最小根文件系统随 APK 发布，首次启动时离线解压，proot 运行，不需要 Root。
+- **Linux 环境**：Debian 13（trixie）slim 根文件系统（Debian 官方 debuerreotype 构建，arm64，glibc）随 APK 发布，
+  首次启动时离线解压，proot 运行，不需要 Root。用 `apt` 装包。
 - **终端**：基于 Termux 的 terminal-view / terminal-emulator。
 - **桥接与审批**：环境里的 `su`、`adb` 都转给 `antty` 命令，再经 Unix 套接字交给 App；App 弹出批准对话框。
   规则像 sudo：不分是谁敲的，一律要批准；「允许并记住」只在当前会话有效；超时自动拒绝。
@@ -24,8 +25,9 @@
 export ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358
 tools/sandbox/build-native.sh
 
-# 2. 下载 Alpine 最小根文件系统，打成 app/src/main/assets/runtime/rootfs.tar.xz
-tools/sandbox/build-rootfs.sh 3.22.2
+# 2. 下载 Debian 13 slim 根文件系统（按 tools/sandbox/rootfs.lock 钉住的提交和 SHA-256 校验），
+#    打成 app/src/main/assets/runtime/rootfs.tar.xz。需要 curl、jq、GNU tar、xz
+tools/sandbox/build-rootfs.sh
 
 # 3. 编 APK 并装到手机
 ./gradlew :app:installDebug

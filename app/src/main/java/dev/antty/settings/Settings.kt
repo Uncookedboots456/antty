@@ -1,8 +1,10 @@
 package dev.antty.settings
 
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNames
 
 /**
  * 用户设置（设计稿 08 设置首页：所有设置都能落到配置文件）。纯 Kotlin，有单元测试。
@@ -33,6 +35,11 @@ data class Settings(
         val cursorStyle: CursorStyle = CursorStyle.AUTO,
         /** 光标闪烁：平滑渐隐渐现（照 Tern），打字时常亮。 */
         val cursorBlink: Boolean = true,
+        /**
+         * 真彩色：新开的会话设 `COLORTERM=truecolor`，告诉程序可以用 24 位颜色。
+         * 关掉后程序会退回 256 色。只对新会话生效。
+         */
+        val trueColor: Boolean = true,
     )
 
     /**
@@ -54,8 +61,15 @@ data class Settings(
     data class Appearance(
         /** 主题编号，见 [dev.antty.ui.Themes.ALL]：night（默认）、storm、moon、Tern 的材质系列和浅色主题。 */
         val theme: String = "night",
-        /** 强调色：`miku`（默认，#39C5BB）或 `theme`（跟随主题）。 */
-        val accent: Accent = Accent.MIKU,
+        /** 强调色：`custom`（默认，用 [accentColor]，出厂是 Miku #39C5BB）或 `theme`（跟随主题）。 */
+        val accent: Accent = Accent.CUSTOM,
+        /** 自定义强调色 `#rrggbb`，[accent] 是 `custom` 时用。不合法时回到 Miku。 */
+        val accentColor: String = DEFAULT_ACCENT_COLOR,
+        /**
+         * 取色器里「最近使用（保留 8 个）」：最新的在前，去重，最多 [ACCENT_HISTORY_MAX] 个。
+         * 出厂是设计稿上的 8 个颜色（Miku 和 Tokyo Night 的几种强调色）。
+         */
+        val accentHistory: List<String> = DEFAULT_ACCENT_HISTORY,
         /**
          * 终端颜色的逐项覆盖，键是 color0..color15、background、foreground、cursor，值是 #RRGGBB。
          * 不认识的键和不合法的颜色在 [normalized] 里丢掉。
@@ -63,10 +77,21 @@ data class Settings(
         val colors: Map<String, String> = emptyMap(),
     )
 
+    /**
+     * 强调色模式（设计稿 04a：分段控件「自定义 / 跟随主题」）。
+     * 旧版本写的 `miku` 读成 [CUSTOM]（出厂的自定义颜色就是 Miku），写出时用新名字。
+     */
+    @OptIn(ExperimentalSerializationApi::class)
     @Serializable
     enum class Accent {
-        @SerialName("miku") MIKU,
-        @SerialName("theme") THEME,
+        @SerialName("custom") @JsonNames("miku") CUSTOM,
+        @SerialName("theme") THEME;
+
+        companion object {
+            /** 旧名字。自定义颜色的出厂值就是 Miku。 */
+            @Deprecated("强调色改成了「自定义 / 跟随主题」", ReplaceWith("Settings.Accent.CUSTOM"))
+            val MIKU: Accent get() = CUSTOM
+        }
     }
 
     @Serializable
@@ -77,6 +102,8 @@ data class Settings(
         val haptics: Boolean = true,
         /** 打开 App 时展开内置键盘（默认收起，输出区占满）。 */
         val showOnStart: Boolean = false,
+        /** 按键预览：按下时在键上方浮出 T 形气泡，显示实际发出的字符或组合（a、A、^C、M-x）。 */
+        val keyPreview: Boolean = true,
     )
 
     @Serializable
@@ -93,6 +120,8 @@ data class Settings(
             font = terminal.font.takeIf { isSafeFontName(it) } ?: FONT_BUILTIN,
         ),
         appearance = appearance.copy(
+            accentColor = normalizeHexColor(appearance.accentColor) ?: DEFAULT_ACCENT_COLOR,
+            accentHistory = normalizeAccentHistory(appearance.accentHistory),
             colors = appearance.colors
                 .filterKeys { it in COLOR_KEYS }
                 .mapNotNull { (k, v) -> parseHexColor(v)?.let { k to formatHexColor(it) } }
@@ -106,6 +135,28 @@ data class Settings(
         const val SCROLLBACK_MAX = 50000
         const val FONT_SIZE_MIN = 6
         const val FONT_SIZE_MAX = 28
+
+        /** 自定义强调色的出厂值：Miku。 */
+        const val DEFAULT_ACCENT_COLOR = "#39c5bb"
+        const val ACCENT_HISTORY_MAX = 8
+
+        /** 「最近使用」的出厂内容（设计稿 04a 的 8 个色块）。 */
+        val DEFAULT_ACCENT_HISTORY: List<String> = listOf(
+            "#39c5bb", "#7aa2f7", "#bb9af7", "#f7768e", "#ff9e64", "#e0af68", "#9ece6a", "#7dcfff",
+        )
+
+        /** 把 [color] 放到「最近使用」最前面（已有的挪上来），去重，最多 8 个。[color] 不合法时只整理原列表。 */
+        fun pushAccentHistory(history: List<String>, color: String): List<String> {
+            val c = normalizeHexColor(color) ?: return normalizeAccentHistory(history)
+            return normalizeAccentHistory(listOf(c) + history)
+        }
+
+        /** 只留合法颜色，统一成小写 `#rrggbb`，去重，保留前 8 个。 */
+        fun normalizeAccentHistory(history: List<String>): List<String> =
+            history.mapNotNull { normalizeHexColor(it) }.distinct().take(ACCENT_HISTORY_MAX)
+
+        /** 合法颜色 → 小写 `#rrggbb`；不合法返回 null。 */
+        fun normalizeHexColor(s: String): String? = parseHexColor(s)?.let { formatHexColor(it) }
 
         /** 终端颜色可以覆盖的键，顺序就是设置页色板的顺序。 */
         val COLOR_KEYS: List<String> = (0..15).map { "color$it" } + listOf("background", "foreground", "cursor")

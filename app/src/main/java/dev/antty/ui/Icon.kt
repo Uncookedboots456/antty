@@ -9,22 +9,53 @@ import android.graphics.RectF
 import android.graphics.drawable.Drawable
 
 /**
- * 设计稿里的线条图标（24 格坐标、2 像素描边），直接用 Canvas 画，不引入图标库。
+ * 设计稿里的线条图标（24 格坐标），直接用 Canvas 画，不引入图标库。
+ *
+ * [strokeWidth] 是 24 格里的描边宽度，默认 2；打磨稿里工具行的方向键用 2.4，功能键和「+」用 2.2。
+ * [color] 可以随时改（会话标签切换选中态时不用重建图标）。
+ *
+ * 会话标签的「运行中」光标闪烁：用 [Kind.TERMINAL]，按 1 秒一跳把 [cursorAlpha] 在 255 和 0 之间切换，
+ * 只有光标那一笔（12.5,15 → 17,15）跟着变，框和 `>` 不动。也可以分两层叠 [Kind.TERMINAL_NO_CURSOR]
+ * 和 [Kind.TERMINAL_CURSOR]，三者画出来的位置完全一样。
  */
-class Icon(private val kind: Kind, private val color: Int, private val sizePx: Int) : Drawable() {
+class Icon(
+    private val kind: Kind,
+    color: Int,
+    private val sizePx: Int,
+    private val strokeWidth: Float = 2f,
+) : Drawable() {
 
     enum class Kind {
-        MENU, PLUS, MIC, KEYBOARD, CHEVRON_DOWN, ARROW_UP,
+        MENU, PLUS, KEYBOARD, CHEVRON_DOWN, ARROW_UP,
         // 设置页（画布 08）：返回、搜索、进入下一级，以及首页每一项的图标
         BACK, SEARCH, CHEVRON_RIGHT, CHECK, CLOSE,
         PROMPT, LAYOUT, SCROLLBACK, PALETTE, FONT, DAEMON, LAYERS, KEY, CODE, SHIELD, FILE,
+        // 会话标签（打磨稿 01）：圆角终端框 + `>` + 光标；光标那一笔可以单独画（见类注释）
+        TERMINAL, TERMINAL_NO_CURSOR, TERMINAL_CURSOR,
+        // 内置键盘（打磨稿 01b）：工具行的方向键、收起键盘，功能键 ⇧ ⌫ ⇥ ↵
+        CHEVRON_LEFT, CHEVRON_UP, KEYBOARD_HIDE, SHIFT, BACKSPACE, TAB, ENTER,
     }
+
+    /** 描边颜色；改了立刻重画。 */
+    var color: Int = color
+        set(v) { if (field != v) { field = v; invalidateSelf() } }
+
+    /** 只对 [Kind.TERMINAL] 的光标那一笔生效（0..255），用来做「运行中」的闪烁。 */
+    var cursorAlpha: Int = 255
+        set(v) { val c = v.coerceIn(0, 255); if (field != c) { field = c; invalidateSelf() } }
+
+    private var drawableAlpha = 255
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
-        this.color = this@Icon.color
+    }
+
+    /** 按 [color] 自己的透明度、[setAlpha] 和额外的系数 [extra]（0..255）设置画笔。 */
+    private fun applyColor(extra: Int = 255) {
+        paint.color = color
+        paint.alpha = (color ushr 24) * drawableAlpha / 255 * extra / 255
     }
 
     override fun getIntrinsicWidth() = sizePx
@@ -36,15 +67,11 @@ class Icon(private val kind: Kind, private val color: Int, private val sizePx: I
         canvas.save()
         canvas.translate(b.exactCenterX() - 12 * s, b.exactCenterY() - 12 * s)
         canvas.scale(s, s)
-        paint.strokeWidth = 2f
+        paint.strokeWidth = strokeWidth
+        applyColor()
         when (kind) {
             Kind.MENU -> for (y in listOf(6f, 12f, 18f)) canvas.drawLine(4f, y, 20f, y, paint)
             Kind.PLUS -> { canvas.drawLine(12f, 5f, 12f, 19f, paint); canvas.drawLine(5f, 12f, 19f, 12f, paint) }
-            Kind.MIC -> {
-                canvas.drawRoundRect(RectF(9f, 3f, 15f, 14f), 3f, 3f, paint)
-                canvas.drawArc(RectF(5f, 4f, 19f, 18f), 0f, 180f, false, paint)
-                canvas.drawLine(12f, 18f, 12f, 21f, paint)
-            }
             Kind.KEYBOARD -> {
                 canvas.drawRoundRect(RectF(3f, 6f, 21f, 18f), 2f, 2f, paint)
                 for (x in listOf(7f, 11f, 15f)) canvas.drawPoint(x, 10f, paint)
@@ -131,11 +158,69 @@ class Icon(private val kind: Kind, private val color: Int, private val sizePx: I
                 canvas.drawPath(Path().apply { moveTo(14f, 3f); lineTo(6f, 3f); lineTo(6f, 21f); lineTo(18f, 21f); lineTo(18f, 7f); close() }, paint)
                 canvas.drawPath(Path().apply { moveTo(14f, 3f); lineTo(14f, 7f); lineTo(18f, 7f) }, paint)
             }
+            Kind.TERMINAL -> {
+                drawTerminalFrame(canvas)
+                if (cursorAlpha > 0) {
+                    applyColor(cursorAlpha)
+                    drawTerminalCursor(canvas)
+                }
+            }
+            Kind.TERMINAL_NO_CURSOR -> drawTerminalFrame(canvas)
+            Kind.TERMINAL_CURSOR -> drawTerminalCursor(canvas)
+            Kind.CHEVRON_LEFT -> canvas.drawPath(Path().apply { moveTo(15f, 6f); lineTo(9f, 12f); lineTo(15f, 18f) }, paint)
+            Kind.CHEVRON_UP -> canvas.drawPath(Path().apply { moveTo(6f, 15f); lineTo(12f, 9f); lineTo(18f, 15f) }, paint)
+            // 收起键盘：一横加向下的箭头
+            Kind.KEYBOARD_HIDE -> {
+                canvas.drawLine(5f, 8f, 19f, 8f, paint)
+                canvas.drawPath(Path().apply { moveTo(8f, 13f); lineTo(12f, 17f); lineTo(16f, 13f) }, paint)
+            }
+            // ⇧：空心箭头
+            Kind.SHIFT -> canvas.drawPath(Path().apply {
+                moveTo(12f, 4f); lineTo(20f, 12.5f); lineTo(15.5f, 12.5f); lineTo(15.5f, 19f)
+                lineTo(8.5f, 19f); lineTo(8.5f, 12.5f); lineTo(4f, 12.5f); close()
+            }, paint)
+            // ⌫：左边尖的圆角框里一个 ×
+            Kind.BACKSPACE -> {
+                canvas.drawPath(Path().apply {
+                    moveTo(8.5f, 5f); lineTo(20f, 5f)
+                    arcTo(RectF(18.5f, 5f, 21.5f, 8f), -90f, 90f)
+                    lineTo(21.5f, 17.5f)
+                    arcTo(RectF(18.5f, 16f, 21.5f, 19f), 0f, 90f)
+                    lineTo(8.5f, 19f); lineTo(2.5f, 12f); close()
+                }, paint)
+                canvas.drawLine(11.5f, 9f, 17.5f, 15f, paint)
+                canvas.drawLine(17.5f, 9f, 11.5f, 15f, paint)
+            }
+            // ⇥：向右的箭头顶到一竖
+            Kind.TAB -> {
+                canvas.drawLine(3f, 12f, 16f, 12f, paint)
+                canvas.drawPath(Path().apply { moveTo(12f, 8f); lineTo(16f, 12f); lineTo(12f, 16f) }, paint)
+                canvas.drawLine(20f, 6f, 20f, 18f, paint)
+            }
+            // ↵：从右上拐下来向左
+            Kind.ENTER -> {
+                canvas.drawPath(Path().apply {
+                    moveTo(20f, 5f); lineTo(20f, 11.5f)
+                    arcTo(RectF(14f, 8.5f, 20f, 14.5f), 0f, 90f)
+                    lineTo(5f, 14.5f)
+                }, paint)
+                canvas.drawPath(Path().apply { moveTo(9f, 10.5f); lineTo(5f, 14.5f); lineTo(9f, 18.5f) }, paint)
+            }
         }
         canvas.restore()
     }
 
-    override fun setAlpha(alpha: Int) { paint.alpha = alpha }
+    /** 会话标签的终端框和 `>`（打磨稿 01 的标签图标）。 */
+    private fun drawTerminalFrame(canvas: Canvas) {
+        canvas.drawRoundRect(RectF(2.5f, 4f, 21.5f, 20f), 3f, 3f, paint)
+        canvas.drawPath(Path().apply { moveTo(7f, 10f); lineTo(10f, 12.5f); lineTo(7f, 15f) }, paint)
+    }
+
+    /** 终端图标里的光标那一笔。 */
+    private fun drawTerminalCursor(canvas: Canvas) = canvas.drawLine(12.5f, 15f, 17f, 15f, paint)
+
+    override fun setAlpha(alpha: Int) { drawableAlpha = alpha.coerceIn(0, 255); invalidateSelf() }
+    override fun getAlpha() = drawableAlpha
     override fun setColorFilter(colorFilter: ColorFilter?) { paint.colorFilter = colorFilter }
     @Deprecated("Deprecated in Java")
     override fun getOpacity() = PixelFormat.TRANSLUCENT

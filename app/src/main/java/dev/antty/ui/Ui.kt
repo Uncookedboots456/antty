@@ -9,16 +9,18 @@ import dev.antty.settings.Settings
 import dev.antty.settings.SettingsStore
 
 /**
- * 界面配色，取自设计稿 v0.4「Tokyo Night × Miku」（画布右侧「配色 v0.4」便签，01 / 01b / 04 屏）。
- * 默认主题 Tokyo Night（night），全应用只有一个强调色 Miku #39C5BB：
- * 主按钮、选中态、光标、焦点、运行中状态点。主按钮上的文字用 #1a1b26。
+ * 界面配色，取自设计稿 v0.4「Tokyo Night × Miku」和 2026-12-08 的界面打磨稿（「配色（代码里的值）」便签）。
+ * 默认主题 Tokyo Night（night），全应用只有一个强调色，出厂是 Miku #39C5BB（可以自定义或跟随主题）：
+ * 主按钮、选中态、焦点、运行中。主按钮上的文字用 #1a1b26。
  *
- * 值跟着设置里的主题走（[apply]）。界面在创建时读这些值，换主题后 Activity 要重建（比较 [version]）。
+ * 值跟着设置里的主题走（[apply]）。界面在创建时读这些值，换主题或强调色后 Activity 要重建（比较 [version]）。
  */
 object Palette {
     @Volatile private var theme: Theme = Themes.NIGHT
-    @Volatile private var accentMode: Settings.Accent = Settings.Accent.MIKU
+    @Volatile private var accentMode: Settings.Accent = Settings.Accent.CUSTOM
+    @Volatile private var accentColor: Int = Themes.MIKU
     @Volatile private var overrides: Map<String, Int> = emptyMap()
+    @Volatile private var keys: KeyColors = Themes.NIGHT_KEYS
 
     /** 每次配色真的变了就加一。Activity 记下建界面时的值，不一样了就 recreate()。 */
     @Volatile var version: Int = 0
@@ -29,10 +31,14 @@ object Palette {
     fun apply(appearance: Settings.Appearance) {
         val t = Themes.byId(appearance.theme)
         val o = appearance.colors.mapNotNull { (k, v) -> Settings.parseHexColor(v)?.let { k to it } }.toMap()
-        if (t == theme && appearance.accent == accentMode && o == overrides) return
+        val a = Settings.parseHexColor(appearance.accentColor) ?: Themes.MIKU
+        // 「最近使用」变了不算：界面上看不出来，不该触发重建
+        if (t == theme && appearance.accent == accentMode && a == accentColor && o == overrides) return
         theme = t
         accentMode = appearance.accent
+        accentColor = a
         overrides = o
+        keys = Themes.keyColors(t)
         version++
     }
 
@@ -56,15 +62,15 @@ object Palette {
     val CODE_BG: Int get() = theme.terminalBg
     val OUTLINE: Int get() = theme.outline
 
-    /** 强调色：Miku，或跟随主题。 */
-    val ACCENT: Int get() = if (accentMode == Settings.Accent.MIKU) Themes.MIKU else theme.accent
+    /** 强调色：自定义的颜色（出厂 Miku），或跟随主题。 */
+    val ACCENT: Int get() = if (accentMode == Settings.Accent.CUSTOM) accentColor else theme.accent
     /** 强调色的深底（选中的标签、记住范围、锁定的修饰键）。night + Miku 用设计稿给的 #1F3B40。 */
     val ACCENT_SOFT: Int get() =
-        if (theme == Themes.NIGHT && accentMode == Settings.Accent.MIKU) 0xFF1F3B40.toInt()
+        if (theme == Themes.NIGHT && ACCENT == Themes.MIKU) 0xFF1F3B40.toInt()
         else Themes.blend(theme.screen, ACCENT, if (theme.dark) 0.2f else 0.25f)
     val PRIMARY: Int get() = ACCENT
-    /** 主按钮上的字：Miku 上照设计稿用 #1a1b26；其他强调色按亮度选深浅。 */
-    val ON_PRIMARY: Int get() = if (Themes.luminance(ACCENT) > 0.3) 0xFF1A1B26.toInt() else 0xFFFFFFFF.toInt()
+    /** 主按钮上的字：Miku 上照设计稿用 #1a1b26；其他强调色在 #1a1b26 和白字里挑对比度高的。 */
+    val ON_PRIMARY: Int get() = onFill(ACCENT)
 
     /**
      * 强调色当前景用（文字、图标、描边、选中圈、光标）。深色主题就是 [ACCENT]；
@@ -72,16 +78,16 @@ object Palette {
      * 按钮、分段控件、开关轨道这类填充仍用 [ACCENT]。
      */
     val ACCENT_FG: Int get() =
-        if (theme.dark) ACCENT else Themes.readable(ACCENT, listOf(theme.bar, theme.screen, TERMINAL_BG), 4.5, dark = false)
+        Themes.readable(ACCENT, listOf(theme.bar, theme.screen, TERMINAL_BG), 4.5, dark = theme.dark)
 
     /** 语义色：危险 / 高风险，终端提示行。 */
     val DANGER: Int get() = theme.danger
     /** 危险色按钮上的字：按危险色自己的亮度选深浅（不能跟着强调色走）。 */
     val ON_DANGER: Int get() = onFill(DANGER)
 
-    /** 填充色上的文字：深色字和白字里挑对比度高的那个。 */
-    private fun onFill(fill: Int): Int {
-        val dark = 0xFF1A1B26.toInt(); val light = 0xFFFFFFFF.toInt()
+    /** 填充色上的文字：深色字（默认 #1a1b26）和白字里挑对比度高的那个。 */
+    private fun onFill(fill: Int, dark: Int = 0xFF1A1B26.toInt()): Int {
+        val light = 0xFFFFFFFF.toInt()
         return if (Themes.contrast(dark, fill) >= Themes.contrast(light, fill)) dark else light
     }
     val PROMPT: Int get() = theme.prompt
@@ -90,16 +96,39 @@ object Palette {
     val ANSI: IntArray get() = IntArray(16) { overrides["color$it"] ?: theme.ansi[it] }
     /** 终端光标：用户覆盖，否则用主题自己的光标色（不强制 Miku，2026-12-06 用户定）。 */
     val CURSOR: Int get() = overrides["cursor"] ?: theme.cursor
+
+    // ---- 内置键盘（打磨稿 01b，参考 xime）：键盘底仍是 [KEYBOARD_PANEL] ----
+
+    /** 字母、数字键的色块（night #2A2E42）。 */
+    val KEY_CAP: Int get() = keys.cap
+    /** 符号行的色块，比字母键稍暗（night #222536）。 */
+    val KEY_SYMBOL: Int get() = keys.symbol
+    /** 键帽下沿 2dp 的阴影（night #0B0B10）。 */
+    val KEY_SHADOW: Int get() = keys.shadow
+    /** 键上的字（night #E1E6FA）。 */
+    val KEY_TEXT: Int get() = keys.text
+    /** 提示字，如「空格」（night #8C95BE）。 */
+    val KEY_HINT: Int get() = keys.hint
+    /** 工具行的字（night #9AA5CE）。 */
+    val KEY_TOOL_TEXT: Int get() = keys.toolText
+    /** 功能键（⇧ ⌫ ⇥ ↵，强调色实底）的阴影：强调色压暗，Miku 上正好是设计稿的 #1F6E68。 */
+    val KEY_FN_SHADOW: Int get() = Themes.blend(ACCENT, 0xFF000000.toInt(), 0.44f)
+    /** 强调色实底的键和按键预览上的字：Miku 上照设计稿用 #14151E，其他强调色挑看得清的。 */
+    val ON_ACCENT_KEY: Int get() = onFill(ACCENT, dark = 0xFF14151E.toInt())
+
+    /** 「+」长按展开的选单底色（night #262B40）。 */
+    val MENU_BG: Int get() = Themes.menuBg(theme)
 }
 
 /**
- * 终端和键盘用自带的 JetBrains Mono（设计稿指定，OFL-1.1，见 NOTICE）。
+ * 终端用自带的 JetBrains Mono（设计稿指定，OFL-1.1，见 NOTICE）；内置键盘的键名用自带的 Roboto 粗体（打磨稿 01b）。
  * 不用系统 monospace：有的系统（比如开了全局粗体）会把它加粗，小写 l、i 糊成方块。
  * 从文件加载的字体不受系统字重调整影响。
  */
 object Fonts {
     @Volatile private var regular: Typeface? = null
     @Volatile private var bold: Typeface? = null
+    @Volatile private var keys: Typeface? = null
 
     fun mono(context: Context): Typeface =
         regular ?: load(context, "fonts/JetBrainsMono-Regular.ttf", Typeface.MONOSPACE).also { regular = it }
@@ -107,11 +136,15 @@ object Fonts {
     fun monoBold(context: Context): Typeface =
         bold ?: load(context, "fonts/JetBrainsMono-Bold.ttf", Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)).also { bold = it }
 
+    /** 内置键盘的键名：自带的 Roboto Bold（OFL-1.1，见 NOTICE），不跟终端字体走。读不到时退回系统无衬线粗体。 */
+    fun keyboard(context: Context): Typeface =
+        keys ?: load(context, "fonts/Roboto-Bold.ttf", Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)).also { keys = it }
+
     @Volatile private var imported: Pair<String, Typeface>? = null
 
     /**
      * 终端字体（设置里的 terminal.font）：自带的 JetBrains Mono，或导入到 files/fonts/ 的文件。
-     * 导入的文件不存在或读不了时退回自带字体。键盘始终用自带字体。
+     * 导入的文件不存在或读不了时退回自带字体。键盘不跟它走（见 [keyboard]）。
      */
     fun terminal(context: Context, store: SettingsStore, name: String): Typeface {
         val file = store.fontFile(name) ?: return mono(context)

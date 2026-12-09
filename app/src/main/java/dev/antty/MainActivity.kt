@@ -12,6 +12,7 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.text.InputType
 import android.util.Log
+import android.view.Choreographer
 import android.view.Gravity
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
@@ -28,6 +29,7 @@ import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageButton
 import android.widget.LinearLayout
+import android.widget.Space
 import android.widget.TextView
 import android.widget.Toast
 import com.termux.terminal.TerminalColors
@@ -46,6 +48,9 @@ import dev.antty.ui.Fonts
 import dev.antty.ui.ApprovalCard
 import dev.antty.ui.Icon
 import dev.antty.ui.Palette
+import dev.antty.ui.PlusMenu
+import dev.antty.ui.SessionTab
+import dev.antty.ui.SizeChip
 import dev.antty.ui.TerminalCursor
 import dev.antty.ui.dp
 import dev.antty.ui.rounded
@@ -62,14 +67,17 @@ import kotlinx.coroutines.withContext
 import java.util.Properties
 
 /**
- * 主屏（画布 01 / 01b）。
+ * 主屏（画布 01 / 01b，2026-12-08 打磨稿 01 / 01b / 01c / 01d / 01f）。
  *
  * - 围绕 Agent：键盘默认收起，输出区占满；有请求要批准时浮出卡片。
+ * - 顶栏：会话标签是胶囊（ui/SessionTab），运行中图标光标闪、底边流光；长按露出 × 才能关。
+ *   「+」点按新建默认环境，长按展开选单（ui/PlusMenu，画在铺满主屏的浮层里）。
+ * - 状态行去掉了：列×行只在双指缩放时浮出一下（ui/SizeChip）。
  * - 默认屏蔽系统输入法：窗口不和输入法交互，打字只走内置键盘（键盘层）和实体键盘。
  *   内置键盘只发按键事件，和蓝牙 / USB 键盘走同一条管线。
  * - 「插一句」暂时借用系统输入法（兼容方案）：只在这一行输入框里放开，结果插到终端光标处；
  *   终端本身始终屏蔽系统输入法。librime 文字层做好后换掉。
- * - 文字层（librime 中文、候选浮层、语音）还没做，按钮先占位。
+ * - 文字层（librime 中文、候选浮层）还没做；语音交给外置输入法（「插一句」里用）。
  * - 设置（画布 08）：顶栏菜单打开。终端字体、字号、光标、键盘这些设置实时生效；
  *   换主题 / 改终端颜色时整个界面重建（[Palette.version] 变了就 recreate），重建后回到原来的会话。
  */
@@ -81,9 +89,11 @@ class MainActivity : Activity() {
     private lateinit var cursorView: TerminalCursor
     private lateinit var installStatus: TextView
     private lateinit var tabs: LinearLayout
-    private lateinit var envLabel: TextView
-    private lateinit var sizeLabel: TextView
-    private lateinit var collapse: ImageButton
+    private lateinit var tabScroller: HorizontalScrollView
+    private lateinit var plusMenu: PlusMenu
+    private lateinit var sizeChip: SizeChip
+    private lateinit var contentArea: View
+    private lateinit var bottomDivider: View
     private lateinit var bottomBar: View
     private lateinit var composeBar: View
     private lateinit var compose: EditText
@@ -109,6 +119,12 @@ class MainActivity : Activity() {
     private var restoreSessionId: String? = null
     /** 最近一次点在终端上的位置，「复制」键从这里开始选择。 */
     private var lastTap: Pair<Float, Float>? = null
+    /** 会话 id → 顶栏标签。会话增减时只增删对应的标签，不整排重建。 */
+    private val tabViews = LinkedHashMap<String, SessionTab>()
+    /** 会话 → 标签（输出回调里按会话找标签，不复制会话列表）。 */
+    private val tabBySession = java.util.IdentityHashMap<TerminalSession, SessionTab>()
+    /** 「运行中」动画的帧回调是否已经排上。 */
+    private var tickerPosted = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -126,9 +142,10 @@ class MainActivity : Activity() {
 
         setContentView(buildLayout())
         applySystemBars()
-        // 字号、字体、光标（要在状态行建好之后：会刷新尺寸标签）
+        // 字号、字体、光标
         applyTerminalSettings(settings.terminal)
         keyboard.haptics = settings.keyboard.haptics
+        keyboard.keyPreview = settings.keyboard.keyPreview
         // 首次打开按设置决定键盘展开与否；界面重建时保持原样
         if (savedInstanceState?.getBoolean(STATE_KEYBOARD) ?: settings.keyboard.showOnStart) setKeyboard(true)
         restoreSessionId = savedInstanceState?.getString(STATE_SESSION)
@@ -158,11 +175,15 @@ class MainActivity : Activity() {
     // ---------- 布局 ----------
 
     private fun buildLayout(): View {
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Palette.SCREEN)
-        }
-        // targetSdk 35 强制全面屏：自己让出状态栏、导航栏和挖孔
+        // 外层 FrameLayout：下面是主屏的一列，上面是「+」和它的选单（要盖住顶栏和输出区）。
+        // 按下时先看要不要收回露出的 ×（点到别处就收）
+        val root = object : FrameLayout(this) {
+            override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+                if (ev.actionMasked == MotionEvent.ACTION_DOWN) collapseRevealedTabs(ev)
+                return super.dispatchTouchEvent(ev)
+            }
+        }.apply { setBackgroundColor(Palette.SCREEN) }
+        // targetSdk 35 强制全面屏：自己让出状态栏、导航栏和挖孔（外层的内边距对主屏和浮层都生效）
         root.setOnApplyWindowInsetsListener { v, insets ->
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 val b = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
@@ -176,21 +197,32 @@ class MainActivity : Activity() {
             insets
         }
 
-        root.addView(topBar(), LinearLayout.LayoutParams(MATCH, dp(56)))
-        root.addView(divider())
-        root.addView(content(), LinearLayout.LayoutParams(MATCH, 0, 1f))
-        root.addView(statusLine(), LinearLayout.LayoutParams(MATCH, WRAP))
+        val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        column.addView(topBar(), LinearLayout.LayoutParams(MATCH, dp(56)))
+        column.addView(divider())
+        contentArea = content()
+        column.addView(contentArea, LinearLayout.LayoutParams(MATCH, 0, 1f))
         bottomBar = bottomBar()
-        root.addView(divider())
-        root.addView(bottomBar, LinearLayout.LayoutParams(MATCH, WRAP))
+        bottomDivider = divider()
+        column.addView(bottomDivider)
+        column.addView(bottomBar, LinearLayout.LayoutParams(MATCH, WRAP))
         composeBar = composeBar().apply { visibility = View.GONE }
-        root.addView(composeBar, LinearLayout.LayoutParams(MATCH, WRAP))
+        column.addView(composeBar, LinearLayout.LayoutParams(MATCH, WRAP))
         keyboard = AnttyKeyboard(this, KeyboardListener()).apply { visibility = View.GONE }
-        root.addView(keyboard, LinearLayout.LayoutParams(MATCH, WRAP))
+        column.addView(keyboard, LinearLayout.LayoutParams(MATCH, WRAP))
+        root.addView(column, FrameLayout.LayoutParams(MATCH, MATCH))
+
+        // 「+」：选单展开时盖住下面，所以和选单一起放在浮层里，顶栏里只留同样大的空位（见 topBar）
+        plusMenu = PlusMenu(this, "${RootfsInstaller.DISTRO_NAME} · proot", onNew = { newSession() }, onSsh = { notYet("SSH 主机") })
+        root.addView(plusMenu, FrameLayout.LayoutParams(MATCH, MATCH))
+        // 读屏顺序：标签 → + → 输出区（浮层在视图树最后，不排的话 + 会被读到最后）
+        plusMenu.plus.id = View.generateViewId()
+        plusMenu.plus.accessibilityTraversalAfter = tabScroller.id
+        contentArea.accessibilityTraversalAfter = plusMenu.plus.id
         return root
     }
 
-    /** 顶栏：菜单、会话标签、新建会话（画布 01）。 */
+    /** 顶栏：菜单、会话标签、新建会话（打磨稿 01）。 */
     private fun topBar(): View = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
@@ -199,14 +231,17 @@ class MainActivity : Activity() {
         addView(iconButton(Icon.Kind.MENU, "设置") { startActivity(Intent(context, SettingsActivity::class.java)) },
             LinearLayout.LayoutParams(dp(44), dp(44)))
         tabs = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        addView(HorizontalScrollView(context).apply {
+        tabScroller = HorizontalScrollView(context).apply {
+            id = View.generateViewId()
             isHorizontalScrollBarEnabled = false
             addView(tabs)
-        }, LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginStart = dp(6); marginEnd = dp(6) })
-        addView(iconButton(Icon.Kind.PLUS, "新建会话", dashed = true) { newSession() }, LinearLayout.LayoutParams(dp(44), dp(44)))
+        }
+        addView(tabScroller, LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginStart = dp(6); marginEnd = dp(6) })
+        // 「+」本体在浮层里（PlusMenu），位置和这个空位重合：顶栏右内边距 8、上下居中（56 - 44）/ 2 = 6
+        addView(Space(context), LinearLayout.LayoutParams(dp(PlusMenu.PLUS), dp(PlusMenu.PLUS)))
     }
 
-    /** 输出区：深色终端，圆角，键盘收起时占满；批准卡片浮在它上面。 */
+    /** 输出区：深色终端，圆角 8、四周留 8，键盘收起时占满；批准卡片浮在它上面，缩放时浮出尺寸。 */
     private fun content(): View = FrameLayout(this).apply {
         val frame = FrameLayout(context).apply {
             background = context.rounded(Palette.TERMINAL_BG, 8f)
@@ -233,6 +268,10 @@ class MainActivity : Activity() {
         frame.addView(installStatus, FrameLayout.LayoutParams(MATCH, MATCH))
         addView(frame, FrameLayout.LayoutParams(MATCH, MATCH).apply { setMargins(dp(8), dp(8), dp(8), dp(8)) })
 
+        // 列×行：双指缩放时在终端上方居中浮出一下
+        sizeChip = SizeChip(context)
+        addView(sizeChip, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(20) })
+
         card = ApprovalCard(context, { manager.settings.bridge.value.allowGlobal }) { id, d ->
             Log.i(TAG, "approval #$id -> $d")
             manager.approvals.decide(id, d)
@@ -240,21 +279,7 @@ class MainActivity : Activity() {
         addView(card, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM).apply { setMargins(dp(16), 0, dp(16), dp(16)) })
     }
 
-    /** 状态行：环境 · 运行方式 · 桥接，右边是终端尺寸；键盘展开时多一个收起按钮。 */
-    private fun statusLine(): View = LinearLayout(this).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        setPadding(dp(12), 0, dp(4), 0)
-        envLabel = smallText().apply { text = "Alpine · proot · su 需批准 · adb 未接入" }
-        sizeLabel = smallText()
-        collapse = iconButton(Icon.Kind.CHEVRON_DOWN, "收起键盘") { setKeyboard(false) }.apply { visibility = View.GONE }
-        addView(envLabel, LinearLayout.LayoutParams(0, WRAP, 1f))
-        addView(sizeLabel, LinearLayout.LayoutParams(WRAP, WRAP).apply { marginEnd = dp(8) })
-        addView(collapse, LinearLayout.LayoutParams(dp(36), dp(28)))
-        minimumHeight = dp(28)
-    }
-
-    /** 键盘收起时的底栏：插一句 / 语音 / 展开键盘（画布 01）。 */
+    /** 键盘收起时的底栏：插一句 / 展开键盘（打磨稿 01：语音去掉，交给外置输入法）。 */
     private fun bottomBar(): View = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
@@ -270,8 +295,6 @@ class MainActivity : Activity() {
             contentDescription = "给 Agent 插一句"
             setOnClickListener { setCompose(true) }
         }, LinearLayout.LayoutParams(0, dp(44), 1f))
-        addView(iconButton(Icon.Kind.MIC, "语音输入", outlined = true, round = true) { notYet("语音输入") },
-            LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginStart = dp(8) })
         addView(iconButton(Icon.Kind.KEYBOARD, "展开键盘", filled = true, round = true) { setKeyboard(true) },
             LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginStart = dp(8) })
     }
@@ -341,31 +364,20 @@ class MainActivity : Activity() {
 
     private fun iconButton(
         kind: Icon.Kind, label: String,
-        dashed: Boolean = false, outlined: Boolean = false, filled: Boolean = false, round: Boolean = false,
+        filled: Boolean = false, round: Boolean = false,
         onClick: () -> Unit,
     ) = ImageButton(this).apply {
         setImageDrawable(Icon(kind, if (filled) Palette.ON_PRIMARY else Palette.TEXT, dp(22)))
         contentDescription = label
         scaleType = android.widget.ImageView.ScaleType.CENTER
         val radius = if (round) 22f else 8f
-        background = when {
-            filled -> context.rounded(Palette.PRIMARY, radius)
-            dashed -> context.rounded(Palette.BAR, radius, Palette.OUTLINE, dashed = true)
-            outlined -> context.rounded(Palette.BAR, radius, Palette.OUTLINE)
-            else -> context.rounded(0, radius)
-        }
+        background = if (filled) context.rounded(Palette.PRIMARY, radius) else context.rounded(0, radius)
         setOnClickListener { onClick() }
     }
 
     private fun divider() = View(this).apply {
         setBackgroundColor(Palette.BAR_BORDER)
         layoutParams = LinearLayout.LayoutParams(MATCH, dp(1.5f))
-    }
-
-    private fun smallText() = TextView(this).apply {
-        textSize = 12f
-        setTextColor(Palette.TEXT_DIM)
-        maxLines = 1
     }
 
     // ---------- 会话 ----------
@@ -403,7 +415,7 @@ class MainActivity : Activity() {
         }
     }
 
-    /** 设置页「在终端里编辑配置文件」：等环境装好后开一个新会话，用 $EDITOR（默认 vi）打开 settings.json。 */
+    /** 设置页「在终端里编辑配置文件」：等环境装好后开一个新会话，用 $EDITOR（默认 vi，没有 vi 用 nano）打开 settings.json。 */
     private fun handleIntent(intent: Intent?) {
         if (intent?.action != ACTION_OPEN_CONFIG) return
         // 处理过就清掉，同一个 intent 不再处理第二次
@@ -420,7 +432,8 @@ class MainActivity : Activity() {
         val entry = manager.create(sessionClient)
         show(entry)
         // shell 还没起来也没关系：写进去的字先排在队列里，shell 起来后照常读到
-        entry.session.write("\${EDITOR:-vi} ${SettingsStore.ENV_CONFIG_PATH}\r")
+        // Debian slim 不带编辑器：没设 $EDITOR 时用装了的 vi 或 nano；都没有就照样跑 vi，由环境提示用 apt 装
+        entry.session.write("\${EDITOR:-\$(command -v vi || command -v nano || echo vi)} ${SettingsStore.ENV_CONFIG_PATH}\r")
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -446,47 +459,85 @@ class MainActivity : Activity() {
         terminal.attachSession(entry.session)
         terminal.requestFocus()
         refreshTabs()
-        refreshSize()
     }
 
     /**
-     * 会话标签（画布 01）。当前标签右边有 ×，任何标签长按也能关；关之前确认，
-     * 因为会结束会话里正在跑的程序（包括 Agent），这个会话记住的授权也一起作废。
+     * 会话标签（打磨稿 01 / 01d）：和会话列表对齐。已有的标签只更新选中态，新会话才建标签、
+     * 关掉的会话才删标签（输出很频繁，标签的「运行中」动画不能每次都重建）。
+     * 平时没有 ×，长按露出 × 再点才关；关之前确认，因为会结束会话里正在跑的程序（包括 Agent），
+     * 这个会话记住的授权也一起作废。
      */
     private fun refreshTabs() {
-        tabs.removeAllViews()
-        manager.sessions.forEachIndexed { i, entry ->
-            val active = entry === current
-            val n = i + 1
-            val tab = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                background = rounded(if (active) Palette.ACCENT_SOFT else Palette.BAR, 8f, if (active) Palette.ACCENT_FG else Palette.CHIP_BORDER)
-                setPadding(dp(12), 0, if (active) dp(2) else dp(12), 0)
-                contentDescription = "会话 $n，Linux${if (active) "，当前" else ""}。长按关闭"
-                setOnClickListener { show(entry) }
-                setOnLongClickListener { confirmClose(entry, n); true }
+        val sessions = manager.sessions
+        val ids = sessions.mapTo(HashSet()) { it.id }
+        tabViews.entries.removeAll { (id, tab) ->
+            (id !in ids).also { gone ->
+                if (gone) {
+                    tabs.removeView(tab)
+                    tabBySession.values.remove(tab)
+                }
             }
-            tab.addView(TextView(this).apply {
-                text = "$n · Linux"
-                textSize = 13f
-                maxLines = 1
-                setTextColor(if (active) Palette.TEXT else Palette.TEXT_DIM)
-                if (active) setTypeface(typeface, Typeface.BOLD)
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            })
-            if (active) tab.addView(ImageButton(this).apply {
-                setImageDrawable(Icon(Icon.Kind.CLOSE, Palette.TEXT_DIM, dp(16)))
-                scaleType = android.widget.ImageView.ScaleType.CENTER
-                background = rounded(0, 6f)
-                contentDescription = "关闭会话 $n"
-                setOnClickListener { confirmClose(entry, n) }
-            }, LinearLayout.LayoutParams(dp(36), dp(40)))
-            tabs.addView(tab, LinearLayout.LayoutParams(WRAP, dp(40)).apply { if (i > 0) marginStart = dp(6) })
+        }
+        sessions.forEachIndexed { i, entry ->
+            val tab = tabViews.getOrPut(entry.id) {
+                SessionTab(this, entry.name, onSelect = { show(entry) }, onClose = { confirmClose(entry) }).also {
+                    tabBySession[entry.session] = it
+                }
+            }
+            // 顺序和会话列表一致（新会话排在最后）
+            if (tabs.indexOfChild(tab) != i) {
+                (tab.parent as? ViewGroup)?.removeView(tab)
+                tabs.addView(tab, i, LinearLayout.LayoutParams(WRAP, dp(40)))
+            }
+            (tab.layoutParams as LinearLayout.LayoutParams).marginStart = if (i > 0) dp(4) else 0
+            tab.active = entry === current
+        }
+        tabs.requestLayout()
+        // 当前标签滚到看得见的地方
+        current?.let { tabViews[it.id] }?.let { t -> t.post { t.requestRectangleOnScreen(android.graphics.Rect(0, 0, t.width, t.height), false) } }
+    }
+
+    /** 手指按下时：露出 × 的标签，点的不是它的 × 就收回去。 */
+    private fun collapseRevealedTabs(ev: MotionEvent) {
+        for (tab in tabViews.values) {
+            if (!tab.revealed) continue
+            val loc = IntArray(2)
+            tab.closeButton.getLocationOnScreen(loc)
+            val b = tab.closeButton
+            val inside = ev.rawX >= loc[0] && ev.rawX < loc[0] + b.width && ev.rawY >= loc[1] && ev.rawY < loc[1] + b.height
+            if (!inside) tab.collapse()
         }
     }
 
-    private fun confirmClose(entry: SessionManager.Entry, n: Int) {
+    /** 有输出的会话进入「运行中」：标签上光标闪、底边流光，2 秒没输出就停。 */
+    private fun markOutput(session: TerminalSession) {
+        val tab = tabBySession[session] ?: return
+        if (tab.markOutput(SystemClock.uptimeMillis())) startTicker()
+    }
+
+    /** 「运行中」动画按帧走，只在主屏看得见时走；没有运行中的标签就停。 */
+    private val ticker = Choreographer.FrameCallback {
+        tickerPosted = false
+        if (!started || isDestroyed) return@FrameCallback
+        val now = SystemClock.uptimeMillis()
+        var any = false
+        for (tab in tabViews.values) if (tab.tick(now)) any = true
+        if (any) startTicker()
+    }
+
+    private fun startTicker() {
+        if (tickerPosted || !started) return
+        tickerPosted = true
+        Choreographer.getInstance().postFrameCallback(ticker)
+    }
+
+    private fun stopTicker() {
+        if (!tickerPosted) return
+        tickerPosted = false
+        Choreographer.getInstance().removeFrameCallback(ticker)
+    }
+
+    private fun confirmClose(entry: SessionManager.Entry) {
         val dialog = android.app.Dialog(this, android.R.style.Theme_DeviceDefault_Dialog_NoActionBar)
         fun button(label: String, danger: Boolean, onClick: () -> Unit) = TextView(this).apply {
             text = label
@@ -503,7 +554,7 @@ class MainActivity : Activity() {
             background = rounded(Palette.BAR, 16f, Palette.BAR_BORDER)
             setPadding(dp(16), dp(16), dp(16), dp(12))
             addView(TextView(context).apply {
-                text = "关闭会话 $n？"
+                text = "关闭会话 ${entry.name}？"
                 textSize = 16f
                 setTextColor(Palette.TEXT)
                 setTypeface(typeface, Typeface.BOLD)
@@ -542,9 +593,10 @@ class MainActivity : Activity() {
         else sessionClient.onSessionFinished(entry.session)
     }
 
-    private fun refreshSize() {
-        val e = terminal.mEmulator
-        sizeLabel.text = if (e != null) "${e.mColumns}×${e.mRows}" else ""
+    /** 双指缩放时浮出「列×行」。 */
+    private fun showSize() {
+        val e = terminal.mEmulator ?: return
+        sizeChip.show(e.mColumns, e.mRows)
     }
 
     /**
@@ -627,7 +679,6 @@ class MainActivity : Activity() {
         if (old == null || px != fontPx) {
             fontPx = px
             terminal.setTextSize(px)
-            refreshSize()
         }
         if (old == null || old.font != t.font) terminal.setTypeface(Fonts.terminal(this, manager.settings, t.font))
         // 光标形状和闪烁都在自绘光标里（ui/TerminalCursor），不用 Termux 的闪烁计时器
@@ -637,6 +688,7 @@ class MainActivity : Activity() {
 
     private fun applyKeyboardSettings(k: Settings.Keyboard) {
         keyboard.haptics = k.haptics
+        keyboard.keyPreview = k.keyPreview
         if (k.blockSystemIme == blockIme) return
         blockIme = k.blockSystemIme
         // 「插一句」开着时窗口本来就放开了系统输入法，收起时按新设置处理
@@ -663,13 +715,16 @@ class MainActivity : Activity() {
         if (open && !blockIme) getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(terminal.windowToken, 0)
         keyboard.visibility = if (open) View.VISIBLE else View.GONE
         bottomBar.visibility = if (open) View.GONE else View.VISIBLE
-        collapse.visibility = if (open) View.VISIBLE else View.GONE
+        // 打磨稿 01b：键盘直接接在输出区下面，中间没有分隔线
+        bottomDivider.visibility = if (open) View.GONE else View.VISIBLE
         terminal.requestFocus()
     }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (composeBar.visibility == View.VISIBLE) setCompose(false)
+        if (plusMenu.isOpen) plusMenu.collapse()
+        else if (tabViews.values.any { it.revealed }) tabViews.values.forEach { it.collapse() }
+        else if (composeBar.visibility == View.VISIBLE) setCompose(false)
         else if (keyboard.visibility == View.VISIBLE) setKeyboard(false)
         // 关了「关闭界面后继续运行」：返回就是退出（Android 12 起默认只是退到后台），onDestroy 里结束会话
         else if (!manager.settings.settings.value.session.keepRunning) finish()
@@ -700,7 +755,8 @@ class MainActivity : Activity() {
             terminal.mEmulator?.paste(text)
         }
 
-        override fun onToggleLanguage() = notYet("中文输入（librime 文字层）")
+        // 收起键盘在键盘工具行最后一个键（打磨稿 01b）
+        override fun onCollapse() = setKeyboard(false)
     }
 
     // ---------- 审批 ----------
@@ -722,6 +778,8 @@ class MainActivity : Activity() {
         super.onStart()
         started = true
         manager.visible.value = true
+        // 看不见时停掉的「运行中」动画接着走（tick 里会顺便停掉已经过了 2 秒的）
+        startTicker()
     }
 
     override fun onResume() {
@@ -742,6 +800,7 @@ class MainActivity : Activity() {
 
     override fun onStop() {
         started = false
+        stopTicker()
         // 换主题的 recreate 中间也会走 onStop：这时不算离开主屏，否则待批准的请求会多推一条通知
         if (!isChangingConfigurations) manager.visible.value = false
         // 缩放后马上离开主屏：没来得及写的字号交给后台写掉
@@ -766,7 +825,8 @@ class MainActivity : Activity() {
 
     private inner class SessionClient : TerminalSessionClient {
         override fun onTextChanged(changedSession: TerminalSession) {
-            if (changedSession === current?.session) { terminal.onScreenUpdated(); refreshSize() }
+            if (changedSession === current?.session) terminal.onScreenUpdated()
+            markOutput(changedSession)
         }
         override fun onTitleChanged(changedSession: TerminalSession) = Unit
         override fun onSessionFinished(finishedSession: TerminalSession) {
@@ -802,6 +862,8 @@ class MainActivity : Activity() {
          * 先在这里设好字号再写设置，设置变化回来时字号已经一样，不会再设一次。
          */
         override fun onScale(scale: Float): Float {
+            // 缩放一开始就浮出当前的列×行，停手 1 秒后淡出
+            showSize()
             if (scale in 0.9f..1.1f) return scale
             val now = pinchDp ?: manager.settings.settings.value.terminal.fontSize
             val next = (now + if (scale > 1f) 1 else -1).coerceIn(Settings.FONT_SIZE_MIN, Settings.FONT_SIZE_MAX)
@@ -809,8 +871,8 @@ class MainActivity : Activity() {
                 pinchDp = next
                 fontPx = dp(next)
                 terminal.setTextSize(fontPx)
-                refreshSize()
                 savePinchLater()
+                showSize()
             }
             return 1.0f
         }
@@ -835,7 +897,6 @@ class MainActivity : Activity() {
         override fun readFnKey(): Boolean = false
         override fun onCodePoint(codePoint: Int, ctrlDown: Boolean, session: TerminalSession): Boolean { cursorView.touch(); return false }
         override fun onEmulatorSet() {
-            refreshSize()
             cursorView.touch()
         }
         override fun logError(tag: String, message: String) { Log.e(tag, message) }

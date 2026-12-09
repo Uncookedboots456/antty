@@ -8,7 +8,8 @@ package dev.antty.ui
  * - 参考 Tern：它的材质系列 Titanium / Graphite / Obsidian / Onyx / Mahogany，以及浅色的 Light / Alabaster / Birch。
  *   色值取自 Tern 使用的 oh-my-pi 主题库（MIT，见 NOTICE）的 packages/tui/src/theme/data，界面色按同一规则推出来。
  * 主题选择器按深浅两组排（参考 Tern）。
- * 全应用只有一个强调色：默认 Miku #39C5BB，也可以跟随主题（[accent]）。光标不跟强调色，用主题自己的 [cursor]。
+ * 全应用只有一个强调色：默认自定义（出厂 Miku #39C5BB），也可以跟随主题（[accent]）。光标不跟强调色，用主题自己的 [cursor]。
+ * 内置键盘（打磨稿 01b，参考 xime）的键帽颜色见 [KeyColors]，由 [Themes.keyColors] 从主题推出来。
  */
 data class Theme(
     val id: String,
@@ -40,6 +41,26 @@ data class Theme(
     override fun equals(other: Any?) = other is Theme && other.id == id
     override fun hashCode() = id.hashCode()
 }
+
+/**
+ * 内置键盘的颜色（打磨稿 01b）。键盘底就是终端底色（[Theme.terminalBg]）。
+ * night 用设计稿给的值（[Themes.NIGHT_KEYS]），其他主题由 [Themes.keyColors] 推出。
+ * 功能键（⇧ ⌫ ⇥ ↵）是强调色实底，它的阴影和上面的字跟着强调色走，在 Palette 里算。
+ */
+data class KeyColors(
+    /** 字母、数字键的色块。 */
+    val cap: Int,
+    /** 符号行（比字母键稍暗）。 */
+    val symbol: Int,
+    /** 键帽下沿 2dp 的阴影。 */
+    val shadow: Int,
+    /** 键上的字。 */
+    val text: Int,
+    /** 提示字（「空格」）。 */
+    val hint: Int,
+    /** 工具行（ESC CTRL ALT HOME END 方向键）的字，工具行没有色块。 */
+    val toolText: Int,
+)
 
 object Themes {
     /** Miku，默认强调色（设计稿 v0.4）。 */
@@ -173,6 +194,51 @@ object Themes {
     )
 
     fun byId(id: String): Theme = ALL.firstOrNull { it.id == id } ?: NIGHT
+
+    /** 打磨稿 01b 键盘便签的值（night）。 */
+    val NIGHT_KEYS = KeyColors(
+        cap = c(0x2A2E42), symbol = c(0x222536), shadow = c(0x0B0B10),
+        text = c(0xE1E6FA), hint = c(0x8C95BE), toolText = c(0x9AA5CE),
+    )
+
+    /** 「+」长按展开的选单底色在 night 上的值（打磨稿 01f）。 */
+    const val NIGHT_MENU_BG = 0xFF262B40.toInt()
+
+    /**
+     * 内置键盘的颜色。night 照设计稿；其他主题照同一个思路推：
+     * - 深色：键帽是终端底往正文色里混一点（符号行混得更少），阴影是终端底压暗一半，
+     *   键上的字比正文更亮，提示字是次要文字往键帽里收一点，工具行的字就是次要文字。
+     * - 浅色：键帽比终端底更白（底本来就近白时靠阴影分开），符号行比底稍暗，阴影是底往正文里混。
+     * 键上的字在键帽和符号键上都 ≥ 4.5:1，提示字和工具行的字 ≥ 3:1（ThemeTest 里有断言）。
+     */
+    fun keyColors(t: Theme): KeyColors {
+        if (t == NIGHT) return NIGHT_KEYS
+        val bg = t.terminalBg
+        return if (t.dark) {
+            val cap = blend(bg, t.text, 0.12f)
+            val symbol = blend(bg, t.text, 0.07f)
+            KeyColors(
+                cap = cap, symbol = symbol,
+                shadow = blend(bg, 0xFF000000.toInt(), 0.5f),
+                text = readable(blend(t.text, 0xFFFFFFFF.toInt(), 0.5f), listOf(cap, symbol), 4.5, dark = true),
+                hint = readable(blend(t.textDim, cap, 0.1f), listOf(cap, symbol), 3.0, dark = true),
+                toolText = readable(t.textDim, listOf(bg), 3.0, dark = true),
+            )
+        } else {
+            val cap = blend(bg, 0xFFFFFFFF.toInt(), 0.8f)
+            val symbol = blend(bg, t.text, 0.07f)
+            KeyColors(
+                cap = cap, symbol = symbol,
+                shadow = blend(bg, t.text, 0.25f),
+                text = readable(t.text, listOf(cap, symbol), 4.5, dark = false),
+                hint = readable(t.textDim, listOf(cap, symbol), 3.0, dark = false),
+                toolText = readable(t.textDim, listOf(bg), 3.0, dark = false),
+            )
+        }
+    }
+
+    /** 「+」长按展开的选单底色：面板色往正文里混一点，浮在顶栏上能分出来。 */
+    fun menuBg(t: Theme): Int = if (t == NIGHT) NIGHT_MENU_BG else blend(t.bar, t.text, if (t.dark) 0.03f else 0.05f)
 
     /** 两个颜色按 [t]（0..1，[b] 的比例）混合，结果不透明。 */
     fun blend(a: Int, b: Int, t: Float): Int {

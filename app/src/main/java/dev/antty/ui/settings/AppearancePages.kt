@@ -1,12 +1,18 @@
 package dev.antty.ui.settings
 
 import android.content.Intent
+import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.graphics.fonts.Font
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.text.Editable
+import android.text.InputFilter
+import android.text.InputType
 import android.text.SpannableStringBuilder
 import android.text.Spanned
+import android.text.TextWatcher
 import android.text.style.BackgroundColorSpan
 import android.text.style.ForegroundColorSpan
 import android.text.style.StyleSpan
@@ -14,6 +20,10 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.accessibility.AccessibilityEvent
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -36,8 +46,9 @@ import java.io.File
 import java.io.IOException
 
 /*
- * 外观（画布 04）：拆成「主题与配色」和「字体」两页。
+ * 外观（画布 04，2026-12-08 打磨稿 04a / 04b）：拆成「主题与配色」和「字体」两页。
  * 两页顶部都有终端实时预览，用当前主题、16 色、字体和字号画。
+ * 强调色可以自定义（HSV 取色 + HEX + 最近 8 个，控件见 ColorPicker.kt）或跟随主题；颜色深度管 COLORTERM。
  */
 
 // ---------- 预览 ----------
@@ -107,14 +118,26 @@ internal fun SettingsActivity.buildAppearance(body: LinearLayout) {
     }
 
     section(body, "强调色")
+    val custom = s.appearance.accent == Settings.Accent.CUSTOM
     segmented(body, "强调色", listOf(
-        Seg("Miku", s.appearance.accent == Settings.Accent.MIKU) { setAccent(Settings.Accent.MIKU) },
-        Seg("跟随主题", s.appearance.accent == Settings.Accent.THEME) { setAccent(Settings.Accent.THEME) },
+        Seg("自定义", custom) { setAccent(Settings.Accent.CUSTOM) },
+        Seg("跟随主题", !custom) { setAccent(Settings.Accent.THEME) },
     ))
-    note(body, "全应用只有一个强调色：主按钮、选中态、焦点、运行中。光标用主题自己的光标色。")
+    if (custom) accentPicker(body, s)
+    note(body, "全应用只有一个强调色：主按钮、选中态、焦点、运行中、键盘功能键和按键预览。光标用主题自己的光标色。" +
+        if (custom) "" else "现在用「${Palette.current.name}」自带的强调色。")
 
     section(body, "终端 16 色")
     colorCard(body, s)
+
+    section(body, "颜色深度")
+    group(body).let { g ->
+        addRow(g, toggleRow("24 位真彩色", "设 COLORTERM=truecolor，程序可直接用任意 RGB 颜色", s.terminal.trueColor) { on ->
+            updateSettings { it.copy(terminal = it.terminal.copy(trueColor = on)) }
+        })
+        addRow(g, colorDepthBands())
+    }
+    note(body, "只对新开的会话生效，已经开着的会话不变。")
 
     section(body, "背景")
     segmented(body, "背景", listOf(
@@ -151,6 +174,254 @@ internal fun SettingsActivity.buildAppearance(body: LinearLayout) {
 
 private fun SettingsActivity.setAccent(a: Settings.Accent) =
     updateSettings { it.copy(appearance = it.appearance.copy(accent = a)) }
+
+// ---------- 强调色 · 自定义（打磨稿 04a，便签：RGB 选择图或直接输入 16 进制，保留最近 8 个） ----------
+
+/**
+ * 上一次取色器里的 HSV 和它对应的颜色。写设置后整页按新强调色重建，颜色没变就沿用这份 HSV：
+ * 灰色、黑色换算回 HSV 会丢掉色相（和饱和度），不沿用的话滑块会跳回红色 / 左边。
+ */
+private var pickerMemory: Pair<Int, FloatArray>? = null
+
+/**
+ * 上一次拖动 / 方向键写进去的颜色和时间。连着微调的几次在「最近使用」里只占一格
+ * （每次松手都往前插的话，调几下就把别的颜色挤掉了）；点历史色、HEX 保存不合并。
+ */
+private var lastDragCommit: Pair<String, Long>? = null
+
+private const val ACCENT_SAVE = "accent"
+private const val DRAG_MERGE_MS = 60_000L
+
+private fun hexUpper(c: Int) = Settings.formatHexColor(c).uppercase()
+
+/**
+ * 写强调色：accent = 自定义、accentColor、最近使用（[Settings.pushAccentHistory]）。
+ * 强调色一变 Palette.version 就变，设置页整页重建（所以拖动中只更新预览，松手才写）。
+ * [drag] 是拖动 / 方向键 / 读屏调出来的颜色，[hsv] 是取色器里对应的 HSV（点历史色、HEX 时为空或照算）。
+ */
+private fun SettingsActivity.commitAccent(c: Int, hsv: FloatArray?, drag: Boolean) {
+    cancelDebounced(ACCENT_SAVE)
+    pickerMemory = hsv?.let { c to it.copyOf() }
+    val hex = Settings.formatHexColor(c)
+    val now = android.os.SystemClock.elapsedRealtime()
+    val prev = lastDragCommit?.takeIf { drag && now - it.second < DRAG_MERGE_MS }?.first
+    lastDragCommit = if (drag) hex to now else null
+    updateSettings { cur ->
+        var history = cur.appearance.accentHistory
+        // 上一次微调的结果还在最前面：换掉它，不再往前插一个
+        if (prev != null && prev != hex && history.firstOrNull() == prev) history = history.drop(1)
+        cur.copy(appearance = cur.appearance.copy(
+            accent = Settings.Accent.CUSTOM,
+            accentColor = hex,
+            accentHistory = Settings.pushAccentHistory(history, hex),
+        ))
+    }
+}
+
+/**
+ * 取色卡片：饱和度 / 亮度方块、色相条、色块 + HEX 输入 + RGB 数值、最近使用 8 个。
+ * 拖动时只改卡片里的预览，松手 / HEX 保存 / 点历史色才写设置；方向键、读屏一步一步调时停 600ms 再写。
+ * 拖动中、或者方块 / 色相条 / HEX 框有焦点（读屏焦点）时挡住整页重建，免得控件被换掉。
+ */
+private fun SettingsActivity.accentPicker(body: LinearLayout, s: Settings) {
+    val saved = Settings.parseHexColor(s.appearance.accentColor) ?: Themes.MIKU
+    val hsv = Hsv(pickerMemory?.takeIf { it.first == saved }?.second?.copyOf() ?: FloatArray(3).also { Color.colorToHSV(saved, it) })
+    var live = saved
+    var tracking = false
+    var settingText = false
+
+    val card = column().apply {
+        background = rounded(Palette.BAR, 12f, Palette.BAR_BORDER)
+        setPadding(dp(12), dp(12), dp(12), dp(12))
+    }
+    // 浅色主题上白色、浅色的色块会和面板混在一起，加一圈细边
+    val edge: Int? = if (Palette.DARK) null else Palette.OUTLINE
+    val swatch = View(this).apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
+    val rgb = text(null, 12f, Palette.TEXT_DIM, mono = true).apply {
+        maxLines = 1
+        gravity = Gravity.END
+        // 按最宽的「255 255 255」占位，拖动时数字变长变短不带着 HEX 框抖
+        minWidth = kotlin.math.ceil(paint.measureText("255 255 255")).toInt()
+    }
+    val error = text(null, 12f, Palette.DANGER).apply { visibility = View.GONE }
+    val input = EditText(this)
+    lateinit var sv: SvSquare
+    lateinit var hue: HueBar
+
+    fun show(c: Int, fromHex: Boolean) {
+        live = c
+        swatch.background = rounded(c, 10f, edge, strokeDp = 1f)
+        rgb.text = "${Color.red(c)} ${Color.green(c)} ${Color.blue(c)}"
+        rgb.contentDescription = "RGB ${Color.red(c)}、${Color.green(c)}、${Color.blue(c)}"
+        if (!fromHex) {
+            settingText = true
+            input.setText(hexUpper(c))
+            settingText = false
+            error.visibility = View.GONE
+        }
+    }
+
+    val listener = object : ColorPickerListener {
+        override fun onLive() { show(hsv.color(), false); sv.invalidate(); hue.invalidate() }
+        override fun onCommit() { show(hsv.color(), false); commitAccent(live, hsv.values, drag = true) }
+        override fun onStep() {
+            show(hsv.color(), false); sv.invalidate(); hue.invalidate()
+            debounce(ACCENT_SAVE, 600) { commitAccent(live, hsv.values, drag = true) }
+        }
+        override fun onTracking(tracking: Boolean) = setTracking(tracking)
+        private fun setTracking(t: Boolean) { tracking = t; if (!t) releaseRender() }
+    }
+    sv = SvSquare(this, hsv, listener)
+    hue = HueBar(this, hsv, listener)
+
+    // 方块和色相条的画布四周多留了一圈给滑块，用负外边距抵掉，看得见的部分和卡片内容对齐
+    val svInset = dp(SvSquare.INSET_DP)
+    card.addView(sv, lp(height = dp(150) + 2 * svInset, top = -svInset, bottom = -svInset, start = -svInset, end = -svInset))
+    val hueInset = (dp(HueBar.HEIGHT_DP) - dp(14)) / 2
+    val thumbInset = dp(11)
+    card.addView(hue, lp(height = dp(HueBar.HEIGHT_DP), top = dp(12) - hueInset, bottom = -hueInset, start = -thumbInset, end = -thumbInset))
+
+    // 色块 + HEX 输入 + RGB
+    val hexLabel = text("HEX", 12f, Palette.TEXT_DIM)
+    input.apply {
+        id = View.generateViewId()
+        tag = "picker:hex"
+        typeface = Fonts.mono(context)
+        textSize = 14f
+        setTextColor(Palette.TEXT)
+        setHintTextColor(Palette.TEXT_DIM)
+        hint = "#39C5BB"
+        highlightColor = Palette.ACCENT_SOFT
+        textCursorDrawable = rounded(Palette.ACCENT_FG, 0f).apply { setSize(dp(2), 0) }
+        background = null
+        setPadding(0, 0, 0, 0)
+        isSingleLine = true
+        filters = arrayOf(InputFilter.LengthFilter(7))
+        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN
+    }
+    hexLabel.labelFor = input.id
+    show(saved, false)
+
+    fun currentAccent(): Int? = Settings.parseHexColor(store.settings.value.appearance.accentColor)
+    fun hideIme() = getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(input.windowToken, 0)
+
+    input.addTextChangedListener(object : TextWatcher {
+        override fun beforeTextChanged(t: CharSequence?, start: Int, count: Int, after: Int) = Unit
+        override fun onTextChanged(t: CharSequence?, start: Int, before: Int, count: Int) = Unit
+        override fun afterTextChanged(e: Editable?) {
+            if (settingText) return
+            error.visibility = View.GONE
+            // 打对了就预览（方块、色相条、色块跟着变），保存才写设置
+            val c = Settings.parseHexColor(e?.toString().orEmpty()) ?: return
+            Color.colorToHSV(c, hsv.values)
+            show(c, true)
+            sv.refresh(); hue.refresh()
+        }
+    })
+    input.setOnEditorActionListener { _, id, _ ->
+        if (id != EditorInfo.IME_ACTION_DONE) return@setOnEditorActionListener false
+        val c = Settings.parseHexColor(input.text.toString())
+        if (c == null) {
+            error.text = "要写成 #RRGGBB，比如 #39C5BB"
+            error.visibility = View.VISIBLE
+        } else {
+            hideIme()
+            input.clearFocus()
+            if (c != currentAccent()) commitAccent(c, hsv.values, drag = false)
+        }
+        true
+    }
+    input.setOnFocusChangeListener { _, has ->
+        if (has) return@setOnFocusChangeListener
+        hideIme()
+        // 没按「完成」就离开：打对了照样保存，没打对就退回现在的颜色
+        val c = Settings.parseHexColor(input.text.toString())
+        if (c != null) {
+            if (c != currentAccent()) commitAccent(c, hsv.values, drag = false)
+        } else {
+            val cur = currentAccent() ?: saved
+            Color.colorToHSV(cur, hsv.values)
+            show(cur, false)
+            sv.refresh(); hue.refresh()
+        }
+        releaseRender()
+    }
+
+    card.addView(LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        addView(swatch, lp(dp(44), dp(44)))
+        addView(LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = rounded(Palette.SCREEN, 10f, Palette.ACCENT_FG)
+            setPadding(dp(12), 0, dp(12), 0)
+            addView(hexLabel)
+            addView(input, lp(0, WRAP, 1f, start = dp(6)))
+            // 点框里任何地方都进输入
+            setOnClickListener { input.requestFocus() }
+        }, lp(0, dp(44), 1f, start = dp(10)))
+        addView(rgb, lp(WRAP, WRAP, start = dp(10)))
+    }, lp(top = dp(12)))
+    card.addView(error, lp(top = dp(6)))
+
+    // 最近使用：32dp 圆点，当前色加一圈文字色。整格 44dp 高好点；左右各伸出 4dp，圆点大致贴着两边（设计稿 space-between）
+    val history = s.appearance.accentHistory.mapNotNull { h -> Settings.parseHexColor(h) }
+    if (history.isNotEmpty()) {
+        card.addView(text("最近使用（保留 ${Settings.ACCENT_HISTORY_MAX} 个）", 12f, Palette.TEXT_DIM), lp(top = dp(12)))
+        val line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        history.forEach { c ->
+            val current = c == saved
+            line.addView(FrameLayout(this).apply {
+                tag = "accent:" + Settings.formatHexColor(c)
+                addView(View(context).apply {
+                    background = if (current) rounded(c, 16f, Palette.TEXT, strokeDp = 3f) else rounded(c, 16f, edge, strokeDp = 1f)
+                }, FrameLayout.LayoutParams(dp(32), dp(32), Gravity.CENTER))
+                background = pressable(null, 22f)
+                isSelected = current
+                contentDescription = "最近使用 ${hexUpper(c)}" + if (current) "，当前" else ""
+                setOnClickListener { if (!current) commitAccent(c, null, drag = false) }
+            }, lp(0, dp(44), 1f))
+        }
+        repeat(Settings.ACCENT_HISTORY_MAX - history.size) { line.addView(View(this), lp(0, dp(44), 1f)) }
+        card.addView(line, lp(top = dp(2), start = -dp(4), end = -dp(4)))
+    }
+    body.addView(card, lp(top = dp(8)))
+
+    // 方向键 / 读屏离开方块、色相条时：先把还在等的保存做掉，再补上被挡住的重画
+    for (v in listOf<View>(sv, hue)) {
+        v.setOnFocusChangeListener { _, has -> if (!has) { flushDebounced(ACCENT_SAVE); releaseRender() } }
+        v.accessibilityDelegate = object : View.AccessibilityDelegate() {
+            override fun sendAccessibilityEvent(host: View, eventType: Int) {
+                super.sendAccessibilityEvent(host, eventType)
+                if (eventType == AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUS_CLEARED) {
+                    host.post { flushDebounced(ACCENT_SAVE); releaseRender() }
+                }
+            }
+        }
+    }
+    holdRender = {
+        tracking || input.isFocused || sv.isFocused || hue.isFocused || sv.isAccessibilityFocused || hue.isAccessibilityFocused
+    }
+}
+
+/** 颜色深度的参照色带：彩虹和灰阶两条（App 自己画的，用来和终端里的真彩色测试对比）。 */
+private fun SettingsActivity.colorDepthBands(): View = column().apply {
+    setPadding(dp(14), dp(10), dp(14), dp(12))
+    fun band(colors: IntArray) = View(context).apply {
+        background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, colors).apply { cornerRadius = dp(4).toFloat() }
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+    addView(band(intArrayOf(0xFFFF0000.toInt(), 0xFFFFFF00.toInt(), 0xFF00FF00.toInt(), 0xFF00FFFF.toInt(),
+        0xFF0000FF.toInt(), 0xFFFF00FF.toInt(), 0xFFFF0000.toInt())), lp(height = dp(14)))
+    addView(band(intArrayOf(0xFF000000.toInt(), 0xFFFFFFFF.toInt())), lp(height = dp(14), top = dp(6)))
+    // 这两条是 App 画的，不经过终端，本身说明不了终端支不支持真彩色：要和终端里的测试对比
+    addView(text("上面两条是参照。在终端里跑一个真彩色测试（比如 24-bit-color.sh），" +
+        "和这里一样平滑 = 真彩色生效；出现台阶 = 被降到了 256 色。", 12f, Palette.TEXT_DIM).apply {
+        setLineSpacing(0f, 1.3f)
+    }, lp(top = dp(6)))
+}
 
 private fun SettingsActivity.setCursor(c: Settings.CursorStyle) =
     updateSettings { it.copy(terminal = it.terminal.copy(cursorStyle = c)) }

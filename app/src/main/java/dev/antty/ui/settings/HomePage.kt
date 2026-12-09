@@ -79,7 +79,8 @@ private class Entry(
     val action: (SettingsActivity.() -> Unit)? = null,
 )
 
-private fun go(screen: Screen): SettingsActivity.() -> Unit = { push(screen) }
+/** 跳到 [screen]；[anchor] 不为空时滚到那一节（分组标题的 tag 是「section:标题」）。 */
+private fun go(screen: Screen, anchor: String? = null): SettingsActivity.() -> Unit = { push(screen, anchor) }
 
 /** 所有页面里的设置项（包括还没做的），文案和各页一致。 */
 private val ENTRIES = listOf(
@@ -89,8 +90,11 @@ private val ENTRIES = listOf(
 
     Entry("主题与配色", "外观与输入", "主题 配色 tokyo night storm moon day 深色 浅色 theme", action = go(Screen.APPEARANCE)),
     Entry("导入配色方案", "外观与输入 › 主题与配色", "导入 配色 iterm alacritty scheme", todo = true),
-    Entry("强调色", "外观与输入 › 主题与配色", "miku accent 跟随主题", action = go(Screen.APPEARANCE)),
+    Entry("强调色", "外观与输入 › 主题与配色", "miku accent 自定义 跟随主题 取色 调色 rgb hsv 色相 饱和度 亮度 十六进制 hex 最近使用 picker",
+        action = go(Screen.APPEARANCE, "section:强调色")),
     Entry("终端 16 色", "外观与输入 › 主题与配色", "颜色 色板 ansi color 十六进制 hex 背景 文字 光标颜色 background foreground cursor", action = go(Screen.APPEARANCE)),
+    Entry("24 位真彩色", "外观与输入 › 主题与配色 › 颜色深度", "颜色深度 真彩色 truecolor 24-bit 24bit rgb colorterm 256 色",
+        action = go(Screen.APPEARANCE, "section:颜色深度")),
     Entry("背景", "外观与输入 › 主题与配色", "纯色 图片 透明", action = go(Screen.APPEARANCE)),
     Entry("不透明度", "外观与输入 › 主题与配色 › 背景", "背景 透明 opacity", todo = true),
     Entry("光标样式", "外观与输入 › 主题与配色", "cursor 块 竖线 下划线", action = go(Screen.APPEARANCE)),
@@ -102,11 +106,13 @@ private val ENTRIES = listOf(
     Entry("功能键行", "外观与输入 › 键盘与输入", "esc ctrl alt extra keys", action = go(Screen.KEYBOARD)),
     Entry("键盘布局", "外观与输入 › 键盘与输入", "qwerty 紧凑 物理键盘", action = go(Screen.KEYBOARD)),
     Entry("屏蔽系统输入法", "外观与输入 › 键盘与输入", "ime 系统键盘 输入法", action = go(Screen.KEYBOARD)),
+    Entry("按键预览", "外观与输入 › 键盘与输入", "key preview popup 气泡 弹出 放大", action = go(Screen.KEYBOARD)),
+    Entry("键盘字体", "外观与输入 › 键盘与输入", "roboto bold 粗体 大写 keyboard font 键名", action = go(Screen.KEYBOARD)),
     Entry("按键振动", "外观与输入 › 键盘与输入", "haptics 震动 振动", action = go(Screen.KEYBOARD)),
     Entry("打开 App 时展开键盘", "外观与输入 › 键盘与输入", "keyboard 启动 展开", action = go(Screen.KEYBOARD)),
     Entry("输入方案（librime）", "外观与输入 › 键盘与输入", "中文 拼音 rime 词库", todo = true),
     Entry("候选词位置", "外观与输入 › 键盘与输入", "候选 中文", todo = true),
-    Entry("剪贴板与语音", "外观与输入 › 键盘与输入", "粘贴 语音 clipboard", todo = true),
+    Entry("剪贴板预览", "外观与输入 › 键盘与输入", "粘贴 预览 多行 clipboard paste 语音 voice", todo = true),
 
     Entry("会话守护", "会话", "daemon 后台 守护", action = go(Screen.DAEMON)),
     Entry("关闭界面后继续运行", "会话 › 会话守护", "后台 keep running", action = go(Screen.DAEMON)),
@@ -114,7 +120,7 @@ private val ENTRIES = listOf(
     Entry("恢复 Agent 对话", "会话 › 会话守护", "agent 恢复", todo = true),
     Entry("从电脑浏览器接入", "会话 › 会话守护", "共享 浏览器 tailscale 局域网", todo = true),
     Entry("自动化与 CLI", "会话", "antty cli 命令 自动化 run split capture events") { push(Screen.DAEMON, CLI_ANCHOR) },
-    Entry("环境与插件", "会话", "linux alpine debian proot 环境 插件", action = go(Screen.ENV)),
+    Entry("环境与插件", "会话", "linux debian trixie apt glibc proot 发行版 rootfs 环境 插件", action = go(Screen.ENV)),
     Entry("SSH 主机与密钥", "会话", "ssh key 密钥 主机", todo = true),
     Entry("Android Shell", "会话 › 环境与插件", "插件 shell", todo = true),
     Entry("虚拟机", "会话 › 环境与插件", "avf vm 插件", todo = true),

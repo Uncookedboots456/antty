@@ -132,7 +132,7 @@ class ThemeTest {
 
     @Test fun mikuAccentInEveryTheme() {
         for (t in Themes.ALL) {
-            Palette.apply(Settings.Appearance(theme = t.id, accent = Settings.Accent.MIKU))
+            Palette.apply(Settings.Appearance(theme = t.id, accent = Settings.Accent.CUSTOM))
             assertEquals(t.id, Themes.MIKU, Palette.ACCENT)
             assertEquals(t.id, Themes.MIKU, Palette.PRIMARY)
             assertEquals(t.id, t.screen, Palette.SCREEN)
@@ -191,5 +191,93 @@ class ThemeTest {
         assertEquals(Palette.current.cursor, Palette.CURSOR)
         assertEquals(Themes.NIGHT.terminalBg, Palette.TERMINAL_BG)
         assertFalse(Palette.CURSOR == 0xFFFF00FF.toInt())
+    }
+
+    // ---- 打磨稿（2026-12-08）：自定义强调色、键盘、选单 ----
+
+    @Test fun nightKeyboardTokensMatchDesign() {
+        // 「配色（代码里的值）」便签和 MainKeyboard 稿的值
+        assertEquals(0xFF2A2E42.toInt(), Palette.KEY_CAP)
+        assertEquals(0xFF222536.toInt(), Palette.KEY_SYMBOL)
+        assertEquals(0xFF0B0B10.toInt(), Palette.KEY_SHADOW)
+        assertEquals(0xFFE1E6FA.toInt(), Palette.KEY_TEXT)
+        assertEquals(0xFF8C95BE.toInt(), Palette.KEY_HINT)
+        assertEquals(0xFF9AA5CE.toInt(), Palette.KEY_TOOL_TEXT)
+        assertEquals(0xFF1F6E68.toInt(), Palette.KEY_FN_SHADOW)
+        assertEquals(0xFF14151E.toInt(), Palette.ON_ACCENT_KEY)
+        assertEquals(0xFF262B40.toInt(), Palette.MENU_BG)
+        // 键盘底仍是终端底色
+        assertEquals(0xFF16161E.toInt(), Palette.KEYBOARD_PANEL)
+        assertEquals(0xFF1F3B40.toInt(), Palette.ACCENT_SOFT)
+    }
+
+    /** 每个主题、两种强调色模式下键盘都看得清：键上的字 ≥ 4.5:1，提示字、工具行 ≥ 3:1，功能键上的字 ≥ 3:1。 */
+    @Test fun keyboardIsReadableInEveryTheme() {
+        for (t in Themes.ALL) for (a in Settings.Accent.values()) {
+            Palette.apply(Settings.Appearance(theme = t.id, accent = a))
+            val id = "${t.id}/$a"
+            for (bg in listOf(Palette.KEY_CAP, Palette.KEY_SYMBOL)) {
+                assertTrue("$id KEY_TEXT ${Themes.contrast(Palette.KEY_TEXT, bg)}", Themes.contrast(Palette.KEY_TEXT, bg) >= 4.5)
+                assertTrue("$id KEY_HINT ${Themes.contrast(Palette.KEY_HINT, bg)}", Themes.contrast(Palette.KEY_HINT, bg) >= 3.0)
+            }
+            assertTrue("$id KEY_TOOL_TEXT", Themes.contrast(Palette.KEY_TOOL_TEXT, Palette.KEYBOARD_PANEL) >= 3.0)
+            assertTrue("$id ON_ACCENT_KEY", Themes.contrast(Palette.ON_ACCENT_KEY, Palette.ACCENT) >= 3.0)
+            // 键帽要和键盘底分得开（深色靠色块，浅色至少靠阴影）
+            assertNotEquals(id, Palette.KEY_SHADOW, Palette.KEYBOARD_PANEL)
+            for (c in listOf(Palette.KEY_CAP, Palette.KEY_SYMBOL, Palette.KEY_SHADOW, Palette.KEY_FN_SHADOW, Palette.MENU_BG)) {
+                assertTrue(id, opaque(c))
+            }
+            // 选单要和顶栏分得开
+            assertNotEquals(id, Palette.BAR, Palette.MENU_BG)
+        }
+    }
+
+    @Test fun customAccentColor() {
+        val orange = 0xFFFF9E64.toInt()
+        for (t in Themes.ALL) {
+            Palette.apply(Settings.Appearance(theme = t.id, accent = Settings.Accent.CUSTOM, accentColor = "#ff9e64"))
+            assertEquals(t.id, orange, Palette.ACCENT)
+            assertEquals(t.id, orange, Palette.PRIMARY)
+            assertTrue(t.id, Themes.contrast(Palette.ON_PRIMARY, Palette.ACCENT) >= 3.0)
+            for (bg in listOf(Palette.BAR, Palette.SCREEN, Palette.TERMINAL_BG)) {
+                assertTrue("${t.id} ACCENT_FG", Themes.contrast(Palette.ACCENT_FG, bg) >= 3.0)
+            }
+        }
+        // 不是 Miku 时 night 不用 #1F3B40
+        Palette.apply(Settings.Appearance(accentColor = "#ff9e64"))
+        assertNotEquals(0xFF1F3B40.toInt(), Palette.ACCENT_SOFT)
+        // 跟随主题时忽略自定义颜色
+        Palette.apply(Settings.Appearance(theme = "storm", accent = Settings.Accent.THEME, accentColor = "#ff9e64"))
+        assertEquals(Themes.STORM.accent, Palette.ACCENT)
+        // 不合法的自定义颜色退回 Miku
+        Palette.apply(Settings.Appearance(accentColor = "nope"))
+        assertEquals(Themes.MIKU, Palette.ACCENT)
+        // 很暗的自定义颜色在深色主题上当前景也会被提亮
+        Palette.apply(Settings.Appearance(accentColor = "#202020"))
+        assertTrue(Themes.contrast(Palette.ACCENT_FG, Palette.BAR) >= 4.5)
+    }
+
+    @Test fun accentColorBumpsVersionButHistoryDoesNot() {
+        val v0 = Palette.version
+        Palette.apply(Settings.Appearance(accentColor = "#ff9e64"))
+        assertEquals(v0 + 1, Palette.version)
+        // 同一个颜色换个写法不算
+        Palette.apply(Settings.Appearance(accentColor = "FF9E64"))
+        assertEquals(v0 + 1, Palette.version)
+        // 「最近使用」变了不触发重建
+        Palette.apply(Settings.Appearance(accentColor = "#ff9e64", accentHistory = listOf("#ff9e64")))
+        assertEquals(v0 + 1, Palette.version)
+        Palette.apply(Settings.Appearance())
+        assertEquals(v0 + 2, Palette.version)
+    }
+
+    @Test fun keyColorsNightIsExactAndOthersDerived() {
+        assertEquals(Themes.NIGHT_KEYS, Themes.keyColors(Themes.NIGHT))
+        for (t in Themes.ALL.filter { it != Themes.NIGHT }) {
+            val k = Themes.keyColors(t)
+            assertNotEquals(t.id, Themes.NIGHT_KEYS, k)
+            assertNotEquals(t.id, k.cap, k.symbol)
+        }
+        assertEquals(Themes.NIGHT_MENU_BG, Themes.menuBg(Themes.NIGHT))
     }
 }

@@ -27,12 +27,20 @@ oh-my-pi — https://github.com/can1357/oh-my-pi
 Termux terminal-emulator and terminal-view — https://github.com/termux/termux-app
   GPL-3.0 (licenses/GPL-3.0.txt). Used as libraries via JitPack.
 
-Alpine Linux minirootfs — https://alpinelinux.org
-  Bundled as app/src/main/assets/runtime/rootfs.tar.xz; each package keeps its own license.
-  When distributing APKs, also publish the corresponding sources for GPL components
-  (see Mika's tools/sandbox/README.md for a complete source-release procedure).
+Debian GNU/Linux 13 (trixie) — https://www.debian.org
+  The official debuerreotype "slim" root filesystem for arm64
+  (https://github.com/debuerreotype/docker-debian-artifacts, pinned in tools/sandbox/rootfs.lock),
+  repacked and bundled as app/src/main/assets/runtime/rootfs.tar.xz; each package keeps its own license
+  (see /usr/share/doc/*/copyright inside the environment). When distributing APKs, also publish the
+  corresponding sources for GPL components (Debian source packages are available from https://snapshot.debian.org;
+  see Mika's tools/sandbox/README.md for a complete source-release procedure).
 
 JetBrains Mono 2.304 — https://github.com/JetBrains/JetBrainsMono
   Copyright 2020 The JetBrains Mono Project Authors, SIL Open Font License 1.1
   (licenses/OFL-1.1-JetBrainsMono.txt). Bundled as app/src/main/assets/fonts/JetBrainsMono-{Regular,Bold}.ttf
-  for the terminal and the built-in keyboard.
+  for the terminal.
+
+Roboto 3.016 — https://github.com/googlefonts/roboto-3-classic
+  Copyright 2011 The Roboto Project Authors, SIL Open Font License 1.1 (licenses/OFL-1.1-Roboto.txt).
+  Roboto is a trademark of Google. Bundled unmodified as app/src/main/assets/fonts/Roboto-Bold.ttf
+  (the release's android/static build) for the key labels of the built-in keyboard.

@@ -2,26 +2,41 @@ package dev.antty.ui
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Canvas
+import android.graphics.ColorFilter
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.PixelFormat
+import android.graphics.Typeface
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.LayerDrawable
 import android.os.Handler
 import android.os.Looper
-import android.util.TypedValue
-import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.View
 import android.view.ViewConfiguration
 import android.widget.LinearLayout
-import android.widget.TextView
 
 /**
- * 内置编程键盘（键盘层，画布 01b / 05 屏）。
+ * 内置编程键盘（键盘层，打磨稿 01b，样式参考 xime）。
  *
  * 只模拟物理键盘：每个键都变成一个 [KeyEvent]（US 布局的键码 + Shift），交给 [Listener.onKey]，
  * 由终端按处理蓝牙 / USB 键盘的同一条路径处理。所以 vim、htop 里的行为和接实体键盘一样。
- * 文字层（librime 中文输入、候选浮层）以后单独做，不在这里。
+ * 文字层（librime 中文输入、候选浮层）以后单独做，不在这里；语言键先去掉了。
  *
  * CTRL / ALT / ⇧ 是一次性的修饰键：点一下亮起，作用于下一个键（屏幕键盘或实体键盘都行），用完自动松开。
  * ⇧ 连点两下锁定大写。
+ *
+ * CTRL / ALT + 方向键（HOME、END 也一样）：不用自己拼序列。Termux 的 TerminalView（v0.118.1）在 onKeyDown 里
+ * 先调 readControlKey() / readAltKey()（就是这里的 [consumeCtrl] / [consumeAlt]），把结果并进 keyMod 再交给
+ * KeyHandler.getCode，方向键走 transformForModifiers("\e[1", keyMod, 'A')，发出 xterm 修饰序列
+ * （CTRL+↑ = ESC[1;5A，ALT+↑ = ESC[1;3A，⇧+↑ = ESC[1;2A）。所以方向键照常发 KeyEvent，⇧ 放在 meta 里即可。
+ *
+ * 行序（从上到下）：工具行 → 符号行 → 数字行 → 三排字母 → ⇥ 空格 ↵ → ~ | $ & ; 复制 粘贴。
+ * 键名一律用自带的 Roboto 粗体、字母大写，不跟终端字体走；中文键名（空格、复制、粘贴）用系统无衬线（Noto）。
+ * 尺寸一律用 dp、不跟系统字号放大：键帽大小是固定的，放大后 HOME 这类键名会挤不下。
  */
 @SuppressLint("ViewConstructor")
 class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLayout(context) {
@@ -31,50 +46,70 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
         fun onKey(keyCode: Int, meta: Int)
         fun onCopy()
         fun onPaste()
-        fun onToggleLanguage()
+        /** 工具行最后一个键：收起内置键盘。 */
+        fun onCollapse()
     }
 
     private enum class Mod { CTRL, ALT, SHIFT }
     private enum class Latch { OFF, ONCE, LOCKED }
-    private enum class Act { COPY, PASTE, LANGUAGE }
+    private enum class Act { COPY, PASTE, COLLAPSE }
 
-    private sealed interface Key {
-        val label: String
-        val weight: Float
-        val special: Boolean
+    /** 键帽样式：工具行透明键、符号行暗色块、字母数字色块、强调色实底的功能键（⇧ ⌫ ⇥ ↵）。 */
+    private enum class Look { TOOL, SYMBOL, CAP, FN }
 
+    /** 键按下去做什么。 */
+    private sealed interface Does {
         /** 打一个字符；[long] 是长按时打的字符（「[ ]」这类成对的键）。 */
-        data class Ch(val ch: Char, val long: Char? = null, override val label: String = long?.let { "$ch $it" } ?: ch.toString(),
-                      override val weight: Float = 1f, override val special: Boolean = false) : Key
-        data class Code(override val label: String, val code: Int, val repeat: Boolean = false,
-                        override val weight: Float = 1f, override val special: Boolean = false) : Key
-        data class Modifier(override val label: String, val mod: Mod, override val weight: Float = 1f, override val special: Boolean = false) : Key
-        data class Action(override val label: String, val act: Act, override val weight: Float = 1f, override val special: Boolean = true) : Key
+        data class Ch(val ch: Char, val long: Char? = null) : Does
+        data class Code(val code: Int, val repeat: Boolean = false) : Does
+        data class Modifier(val mod: Mod) : Does
+        data class Action(val act: Act) : Does
     }
+
+    private data class Key(
+        val does: Does,
+        val label: String,
+        val look: Look,
+        val desc: String,
+        val weight: Float = 1f,
+        val icon: Icon.Kind? = null,
+        /** 「空格」这类提示字：常规字重、提示色。 */
+        val hint: Boolean = false,
+        /** 收起键：工具行里唯一用正文色的键（设计稿 #C0CAF5）。 */
+        val strong: Boolean = false,
+    )
+
+    /** 一行：键帽高度（不含阴影）、字号、键间距。 */
+    private class Row(val keys: List<Key>, val height: Int, val textDp: Float, val gap: Int = 4)
 
     /** 按键振动（设置里的 keyboard.haptics）。 */
     var haptics = true
 
+    /** 按键预览（设置里的 keyboard.keyPreview）。 */
+    var keyPreview = true
+        set(v) { field = v; if (!v) preview.hide() }
+
     private val latches = mutableMapOf(Mod.CTRL to Latch.OFF, Mod.ALT to Latch.OFF, Mod.SHIFT to Latch.OFF)
     private val modViews = mutableMapOf<Mod, MutableList<KeyView>>()
+    private val preview = KeyPreview(context)
+
+    private val roboto = Fonts.keyboard(context)
+    private val cjkBold = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+    private val cjkRegular = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
 
     init {
         orientation = VERTICAL
-        // 功能键行：面板色底，和下面的主键区分开（设计稿 01b）
-        addView(row(FUNCTION_ROW, height = 36, textSp = 11f).apply {
-            setBackgroundColor(Palette.BAR)
-            setPadding(dp(6), dp(6), dp(6), dp(4))
-        })
-        addView(LinearLayout(context).apply {
-            orientation = VERTICAL
-            setBackgroundColor(Palette.KEYBOARD_PANEL)
-            setPadding(dp(6), dp(6), dp(6), dp(6))
-            MAIN_ROWS.forEachIndexed { i, keys ->
-                addView(row(keys, height = 40, textSp = 14f), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                    if (i > 0) topMargin = dp(5)
-                })
-            }
-        })
+        // 整块键盘和终端同底色（设计稿 #16161E）；内边距上 4、左右 6、下 10。
+        // 键帽下面 2dp 的阴影算在键的高度里（CSS 里 box-shadow 不占位置），所以行距 6 和下边距 10 各减掉 2，看上去和设计稿一样。
+        setBackgroundColor(Palette.KEYBOARD_PANEL)
+        setPadding(dp(6), dp(4), dp(6), dp(10) - dp(SHADOW_DP))
+        var prevShadow = 0
+        ROWS.forEachIndexed { i, r ->
+            addView(row(r), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                if (i > 0) topMargin = dp(6) - prevShadow
+            })
+            prevShadow = if (r.keys.first().look == Look.TOOL) 0 else dp(SHADOW_DP)
+        }
     }
 
     /** 终端读 CTRL：亮着就用掉。实体键盘按键时也会来读，所以屏幕上的 CTRL 能和实体键盘组合。 */
@@ -99,44 +134,97 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
     }
 
     private fun press(key: Key, long: Boolean) {
-        when (key) {
-            is Key.Ch -> {
-                val (code, shifted) = US_LAYOUT[if (long && key.long != null) key.long else key.ch] ?: return
+        when (val d = key.does) {
+            is Does.Ch -> {
+                val (code, shifted) = US_LAYOUT[if (long && d.long != null) d.long else d.ch] ?: return
                 // 字母和数字跟随 ⇧；本身就要 Shift 的符号（! " ~ …）固定带 Shift
                 val meta = if (shifted) { shiftMeta(); SHIFT } else shiftMeta()
                 listener.onKey(code, meta)
             }
-            is Key.Code -> listener.onKey(key.code, shiftMeta())
-            is Key.Modifier -> {
-                val now = latches.getValue(key.mod)
-                set(key.mod, when {
+            is Does.Code -> listener.onKey(d.code, shiftMeta())
+            is Does.Modifier -> {
+                val now = latches.getValue(d.mod)
+                set(d.mod, when {
                     now == Latch.OFF -> Latch.ONCE
-                    now == Latch.ONCE && key.mod == Mod.SHIFT -> Latch.LOCKED
+                    now == Latch.ONCE && d.mod == Mod.SHIFT -> Latch.LOCKED
                     else -> Latch.OFF
                 })
             }
-            is Key.Action -> when (key.act) {
+            is Does.Action -> when (d.act) {
                 Act.COPY -> listener.onCopy()
                 Act.PASTE -> listener.onPaste()
-                Act.LANGUAGE -> listener.onToggleLanguage()
+                Act.COLLAPSE -> listener.onCollapse()
             }
         }
     }
 
-    private fun row(keys: List<Key>, height: Int, textSp: Float) = LinearLayout(context).apply {
+    /**
+     * 预览里显示的东西 = 这一下真正会发出去的：按 ⇧ 换成上档字符（字母不按 ⇧ 时是小写），
+     * CTRL 亮着写成 ^C，ALT 亮着写成 M-x，两个都亮是 M-^C（和 `cat -v` 的写法一样）。
+     */
+    private fun previewText(d: Does.Ch, long: Boolean): String {
+        val base = if (long && d.long != null) d.long else d.ch
+        val needsShift = US_LAYOUT[base]?.second ?: false
+        val c = if (!needsShift && latches.getValue(Mod.SHIFT) != Latch.OFF) SHIFTED[base] ?: base else base
+        val core = if (latches.getValue(Mod.CTRL) != Latch.OFF) "^" + c.uppercaseChar() else c.toString()
+        return if (latches.getValue(Mod.ALT) != Latch.OFF) "M-$core" else core
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        preview.attach(rootView)
+    }
+
+    override fun onDetachedFromWindow() {
+        preview.detach()
+        super.onDetachedFromWindow()
+    }
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        if (visibility != VISIBLE) preview.hide()
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (visibility != VISIBLE) preview.hide()
+    }
+
+    private fun row(r: Row) = LinearLayout(context).apply {
         orientation = HORIZONTAL
-        keys.forEachIndexed { i, key ->
-            val v = KeyView(context, key, textSp)
-            if (key is Key.Modifier) modViews.getOrPut(key.mod) { mutableListOf() } += v
-            addView(v, LayoutParams(0, dp(height), key.weight).apply { if (i > 0) marginStart = dp(4) })
+        r.keys.forEachIndexed { i, key ->
+            val v = KeyView(context, key, r.textDp)
+            if (key.does is Does.Modifier) modViews.getOrPut(key.does.mod) { mutableListOf() } += v
+            val shadow = if (key.look == Look.TOOL) 0 else dp(SHADOW_DP)
+            addView(v, LayoutParams(0, dp(r.height) + shadow, key.weight).apply { if (i > 0) marginStart = dp(r.gap) })
         }
     }
 
     @SuppressLint("ClickableViewAccessibility")
-    private inner class KeyView(context: Context, val key: Key, textSp: Float) : TextView(context) {
+    private inner class KeyView(context: Context, val key: Key, textDp: Float) : View(context) {
         private val handler = Handler(Looper.getMainLooper())
         private var longFired = false
         private var down = false
+
+        /** 键帽下沿阴影的高度；工具行没有阴影。 */
+        private val shadow = if (key.look == Look.TOOL) 0 else dp(SHADOW_DP)
+        private val cjk = key.label.any { it.code > 0x2FFF }
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textAlign = Paint.Align.CENTER
+            typeface = when {
+                !cjk -> roboto
+                key.hint -> cjkRegular
+                else -> cjkBold
+            }
+            textSize = (if (cjk) 13f else textDp) * context.resources.displayMetrics.density
+        }
+        private val glyph: Drawable? = when {
+            (key.does as? Does.Modifier)?.mod == Mod.SHIFT -> ShiftGlyph(context.dp(22f), 2.2f)
+            key.icon != null && key.look == Look.TOOL -> Icon(key.icon, 0, context.dp(18f), 2.4f)
+            key.icon != null -> Icon(key.icon, 0, context.dp(22f), 2.2f)
+            else -> null
+        }
+        private val previewable = key.does is Does.Ch && key.does.ch != ' '
 
         private val repeat = object : Runnable {
             override fun run() {
@@ -148,24 +236,15 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
         private val longPress = Runnable {
             longFired = true
             if (haptics) performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            if (previewable && keyPreview) preview.show(this, height - shadow, previewText(key.does as Does.Ch, long = true))
             press(key, long = true)
         }
 
         init {
-            text = key.label
-            gravity = Gravity.CENTER
-            // 中文标签（中/EN、复制、粘贴、空格）比单个符号小一号，照设计稿
-            // 键帽用 dp，不跟系统字体放大走：放大后 HOME、CTRL 这类标签会挤不下
-            setTextSize(TypedValue.COMPLEX_UNIT_DIP, if (key.label.any { it.code > 0x2FFF }) textSp - 2 else textSp)
-            typeface = Fonts.monoBold(context)
-            maxLines = 1
-            includeFontPadding = false
-            setPadding(0, 0, 0, 0)
-            contentDescription = when (key) {
-                is Key.Ch -> if (key.ch == ' ') "空格" else key.label
-                else -> key.label
-            }
             isClickable = true
+            // 点击（含读屏的双击）走 OnClickListener；成对键的长按也给读屏一个入口
+            setOnClickListener { press(key, long = false) }
+            if (key.does is Does.Ch && key.does.long != null) setOnLongClickListener { press(key, long = true); true }
             refresh()
             setOnTouchListener { _, e ->
                 when (e.actionMasked) {
@@ -174,106 +253,245 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
                         longFired = false
                         refresh()
                         if (haptics) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        if (previewable && keyPreview) preview.show(this, height - shadow, previewText(key.does as Does.Ch, long = false))
+                        val d = key.does
                         when {
-                            key is Key.Code && key.repeat -> handler.postDelayed(repeat, ViewConfiguration.getLongPressTimeout().toLong())
-                            key is Key.Ch && key.long != null -> handler.postDelayed(longPress, ViewConfiguration.getLongPressTimeout().toLong())
+                            d is Does.Code && d.repeat -> handler.postDelayed(repeat, ViewConfiguration.getLongPressTimeout().toLong())
+                            d is Does.Ch && d.long != null -> handler.postDelayed(longPress, ViewConfiguration.getLongPressTimeout().toLong())
                         }
                     }
                     MotionEvent.ACTION_UP -> {
-                        handler.removeCallbacksAndMessages(null)
-                        down = false
-                        refresh()
-                        if (!longFired) { performClick(); press(key, long = false) }
+                        release()
+                        if (!longFired) performClick()
                     }
-                    MotionEvent.ACTION_CANCEL -> {
-                        handler.removeCallbacksAndMessages(null)
-                        down = false
-                        refresh()
-                    }
+                    MotionEvent.ACTION_CANCEL -> release()
                 }
                 true
             }
         }
 
-        fun refresh() {
-            val latch = (key as? Key.Modifier)?.let { latches.getValue(it.mod) } ?: Latch.OFF
-            // 选中态用强调色（设计稿 05 屏）：按一次 = 强调色描边的深底，锁定 = 强调色实底
-            val locked = latch == Latch.LOCKED && !down
-            val once = latch == Latch.ONCE && !down
-            val fill = when {
-                down -> Palette.KEY_PRESSED
-                locked -> Palette.ACCENT
-                once -> Palette.ACCENT_SOFT
-                key.special -> Palette.KEY_SPECIAL
-                else -> Palette.KEY
-            }
-            setTextColor(if (locked) Palette.ON_PRIMARY else Palette.TEXT)
-            background = if (once) context.rounded(fill, 6f, Palette.ACCENT_FG, strokeDp = 1.5f)
-            else context.rounded(fill, 6f, Palette.KEY_BORDER, strokeDp = 1f)
-            isSelected = latch != Latch.OFF
+        private fun release() {
+            handler.removeCallbacksAndMessages(null)
+            down = false
+            preview.hide(this)
+            refresh()
         }
+
+        override fun getAccessibilityClassName(): CharSequence = "android.widget.Button"
+
+        override fun onDetachedFromWindow() {
+            handler.removeCallbacksAndMessages(null)
+            down = false
+            super.onDetachedFromWindow()
+        }
+
+        fun refresh() {
+            val latch = (key.does as? Does.Modifier)?.let { latches.getValue(it.mod) } ?: Latch.OFF
+            val on = latch != Latch.OFF && !down
+            val (face, shade, ink) = when (key.look) {
+                // 工具行：透明；CTRL / ALT 亮着时强调色深底 + 强调色字（设计稿里的 CTRL）
+                Look.TOOL -> Triple(
+                    when { down -> Palette.KEY_PRESSED; on -> Palette.ACCENT_SOFT; else -> 0 },
+                    0,
+                    when { on -> Palette.ACCENT_FG; key.strong -> Palette.TEXT; else -> Palette.KEY_TOOL_TEXT },
+                )
+                Look.SYMBOL -> Triple(if (down) Palette.KEY_PRESSED else Palette.KEY_SYMBOL, Palette.KEY_SHADOW, Palette.KEY_TEXT)
+                Look.CAP -> Triple(if (down) Palette.KEY_PRESSED else Palette.KEY_CAP, Palette.KEY_SHADOW,
+                    if (key.hint) Palette.KEY_HINT else Palette.KEY_TEXT)
+                // 功能键是强调色实底；按下时把强调色压暗一点（灰色的 KEY_PRESSED 上深色图标看不清）
+                Look.FN -> Triple(if (down) Themes.blend(Palette.ACCENT, 0xFF000000.toInt(), 0.22f) else Palette.ACCENT,
+                    Palette.KEY_FN_SHADOW, Palette.ON_ACCENT_KEY)
+            }
+            // ⇧ 锁定：键帽外加一圈正文色描边（配合下面实心箭头 + 底横），和「按一次」一眼分得开
+            val ring = if (key.look == Look.FN && latch == Latch.LOCKED) Palette.KEY_TEXT else null
+            val faceDrawable = context.rounded(face, RADIUS, ring, strokeDp = 1.5f)
+            background = if (shadow == 0) faceDrawable else LayerDrawable(arrayOf(context.rounded(shade, RADIUS), faceDrawable)).apply {
+                setLayerInset(0, 0, shadow, 0, 0)
+                setLayerInset(1, 0, 0, 0, shadow)
+            }
+            paint.color = ink
+            when (val g = glyph) {
+                is Icon -> g.color = ink
+                is ShiftGlyph -> { g.color = ink; g.latch = latch }
+            }
+            isSelected = latch != Latch.OFF
+            contentDescription = when (latch) {
+                Latch.OFF -> key.desc
+                Latch.ONCE -> "${key.desc}，已按下"
+                Latch.LOCKED -> "${key.desc}，已锁定"
+            }
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val cx = width / 2f
+            val cy = (height - shadow) / 2f
+            val g = glyph
+            if (g != null) {
+                val s = g.intrinsicWidth
+                g.setBounds((cx - s / 2f).toInt(), (cy - s / 2f).toInt(), (cx + s / 2f).toInt(), (cy + s / 2f).toInt())
+                g.draw(canvas)
+                return
+            }
+            if (key.label.isEmpty()) return
+            // 放不下就临时缩小（窄屏上的 HOME），不改 paint 本身的字号
+            val size = paint.textSize
+            val maxW = width - dp(4)
+            val w = paint.measureText(key.label)
+            if (w > maxW && w > 0) paint.textSize = size * maxW / w
+            val fm = paint.fontMetrics
+            canvas.drawText(key.label, cx, cy - (fm.ascent + fm.descent) / 2, paint)
+            paint.textSize = size
+        }
+    }
+
+    /**
+     * ⇧ 键的图标：和 [Icon.Kind.SHIFT] 同一个箭头（24 格，M12 4 l8 8.5 h-4.5 V19 h-7 v-6.5 H4 z）。
+     * 设计稿只画了平时的样子，另外两种状态照 Gboard 的习惯：
+     * 平时空心箭头；按一次（只作用于下一个键）实心箭头；锁定实心箭头上移一点、下面加一横（⇪），键帽再加一圈描边。
+     */
+    private class ShiftGlyph(private val sizePx: Int, private val strokeWidth: Float) : Drawable() {
+        var color: Int = 0
+            set(v) { if (field != v) { field = v; invalidateSelf() } }
+        var latch: Latch = Latch.OFF
+            set(v) { if (field != v) { field = v; invalidateSelf() } }
+
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        private val arrow = Path().apply {
+            moveTo(12f, 4f); lineTo(20f, 12.5f); lineTo(15.5f, 12.5f); lineTo(15.5f, 19f)
+            lineTo(8.5f, 19f); lineTo(8.5f, 12.5f); lineTo(4f, 12.5f); close()
+        }
+
+        override fun getIntrinsicWidth() = sizePx
+        override fun getIntrinsicHeight() = sizePx
+
+        override fun draw(canvas: Canvas) {
+            val b = bounds
+            val s = minOf(b.width(), b.height()) / 24f
+            canvas.save()
+            canvas.translate(b.exactCenterX() - 12 * s, b.exactCenterY() - 12 * s)
+            canvas.scale(s, s)
+            paint.color = color
+            paint.strokeWidth = strokeWidth
+            paint.style = if (latch == Latch.OFF) Paint.Style.STROKE else Paint.Style.FILL_AND_STROKE
+            if (latch == Latch.LOCKED) {
+                canvas.save()
+                canvas.translate(0f, -1.5f)
+                canvas.drawPath(arrow, paint)
+                canvas.restore()
+                paint.style = Paint.Style.STROKE
+                canvas.drawLine(8.5f, 21f, 15.5f, 21f, paint)
+            } else {
+                canvas.drawPath(arrow, paint)
+            }
+            canvas.restore()
+        }
+
+        override fun setAlpha(alpha: Int) {}
+        override fun setColorFilter(colorFilter: ColorFilter?) { paint.colorFilter = colorFilter }
+        @Deprecated("Deprecated in Java")
+        override fun getOpacity() = PixelFormat.TRANSLUCENT
     }
 
     private companion object {
         const val SHIFT = KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON
         const val REPEAT_MS = 50L
+        /** 键帽圆角（设计稿 8px）。 */
+        const val RADIUS = 8f
+        /** 键帽下沿阴影（设计稿 box-shadow: 0 2px 0）。 */
+        const val SHADOW_DP = 2
 
         /** 字符 → (US 布局键码, 是否要 Shift)。 */
         val US_LAYOUT: Map<Char, Pair<Int, Boolean>> = buildMap {
             ('a'..'z').forEachIndexed { i, c -> put(c, KeyEvent.KEYCODE_A + i to false) }
             ('0'..'9').forEachIndexed { i, c -> put(c, KeyEvent.KEYCODE_0 + i to false) }
             "!@#\$%^&*()".forEachIndexed { i, c -> put(c, (if (i == 9) KeyEvent.KEYCODE_0 else KeyEvent.KEYCODE_1 + i) to true) }
-            for ((plain, shifted, code) in listOf(
-                Triple('-', '_', KeyEvent.KEYCODE_MINUS),
-                Triple('=', '+', KeyEvent.KEYCODE_EQUALS),
-                Triple('[', '{', KeyEvent.KEYCODE_LEFT_BRACKET),
-                Triple(']', '}', KeyEvent.KEYCODE_RIGHT_BRACKET),
-                Triple('\\', '|', KeyEvent.KEYCODE_BACKSLASH),
-                Triple(';', ':', KeyEvent.KEYCODE_SEMICOLON),
-                Triple('\'', '"', KeyEvent.KEYCODE_APOSTROPHE),
-                Triple(',', '<', KeyEvent.KEYCODE_COMMA),
-                Triple('.', '>', KeyEvent.KEYCODE_PERIOD),
-                Triple('/', '?', KeyEvent.KEYCODE_SLASH),
-                Triple('`', '~', KeyEvent.KEYCODE_GRAVE),
-            )) {
+            for ((plain, shifted, code) in PAIRS) {
                 put(plain, code to false)
                 put(shifted, code to true)
             }
             put(' ', KeyEvent.KEYCODE_SPACE to false)
         }
 
-        val FUNCTION_ROW: List<Key> = listOf(
-            Key.Code("ESC", KeyEvent.KEYCODE_ESCAPE),
-            Key.Modifier("CTRL", Mod.CTRL),
-            Key.Modifier("ALT", Mod.ALT),
-            Key.Code("HOME", KeyEvent.KEYCODE_MOVE_HOME),
-            Key.Code("END", KeyEvent.KEYCODE_MOVE_END),
-            Key.Code("←", KeyEvent.KEYCODE_DPAD_LEFT, repeat = true),
-            Key.Code("↑", KeyEvent.KEYCODE_DPAD_UP, repeat = true),
-            Key.Code("↓", KeyEvent.KEYCODE_DPAD_DOWN, repeat = true),
-            Key.Code("→", KeyEvent.KEYCODE_DPAD_RIGHT, repeat = true),
+        /** US 布局上不带 Shift 的符号和它的上档字符。 */
+        val PAIRS get() = listOf(
+            Triple('-', '_', KeyEvent.KEYCODE_MINUS),
+            Triple('=', '+', KeyEvent.KEYCODE_EQUALS),
+            Triple('[', '{', KeyEvent.KEYCODE_LEFT_BRACKET),
+            Triple(']', '}', KeyEvent.KEYCODE_RIGHT_BRACKET),
+            Triple('\\', '|', KeyEvent.KEYCODE_BACKSLASH),
+            Triple(';', ':', KeyEvent.KEYCODE_SEMICOLON),
+            Triple('\'', '"', KeyEvent.KEYCODE_APOSTROPHE),
+            Triple(',', '<', KeyEvent.KEYCODE_COMMA),
+            Triple('.', '>', KeyEvent.KEYCODE_PERIOD),
+            Triple('/', '?', KeyEvent.KEYCODE_SLASH),
+            Triple('`', '~', KeyEvent.KEYCODE_GRAVE),
         )
 
-        /** 符号行 + 数字行 + QWERTY + 底行，照设计稿 01b。成对的键点一下打左边，长按打右边。 */
-        val MAIN_ROWS: List<List<Key>> = listOf(
-            "!%/+*<>\"-".map { Key.Ch(it) } + listOf(Key.Ch('[', ']'), Key.Ch('{', '}')),
-            "1234567890=".map { Key.Ch(it) },
-            "qwertyuiop".map { Key.Ch(it) },
-            "asdfghjkl".map { Key.Ch(it) } + Key.Ch('(', ')', special = true),
-            listOf(Key.Modifier("⇧", Mod.SHIFT, weight = 1.5f, special = true)) + "zxcvbnm".map { Key.Ch(it) } +
-                Key.Code("⌫", KeyEvent.KEYCODE_DEL, repeat = true, weight = 1.5f, special = true),
-            listOf(
-                Key.Code("⇥", KeyEvent.KEYCODE_TAB, weight = 1.4f, special = true),
-                Key.Ch('_'), Key.Ch(':'),
-                Key.Ch(' ', label = "空格", weight = 4f),
-                Key.Ch(','), Key.Ch('.'),
-                Key.Code("↵", KeyEvent.KEYCODE_ENTER, weight = 1.4f, special = true),
-            ),
-            listOf(
-                Key.Action("中/EN", Act.LANGUAGE),
-                Key.Ch('~', special = true), Key.Ch('|', special = true), Key.Ch('$', special = true),
-                Key.Action("复制", Act.COPY), Key.Action("粘贴", Act.PASTE),
-            ),
+        /** 按着 ⇧ 时实际打出的字符（预览用，和终端按 US 布局 + Shift 查出来的一致）。 */
+        val SHIFTED: Map<Char, Char> = buildMap {
+            ('a'..'z').forEach { put(it, it.uppercaseChar()) }
+            "1234567890".zip("!@#\$%^&*()").forEach { (d, s) -> put(d, s) }
+            for ((plain, shifted, _) in PAIRS) put(plain, shifted)
+        }
+
+        /** 读屏用的符号名。 */
+        val SYMBOL_NAMES: Map<Char, String> = mapOf(
+            '!' to "感叹号", '%' to "百分号", '/' to "斜杠", '+' to "加号", '*' to "星号",
+            '<' to "小于号", '>' to "大于号", '"' to "双引号", '-' to "减号", '=' to "等号",
+            '[' to "左方括号", ']' to "右方括号", '{' to "左花括号", '}' to "右花括号",
+            '(' to "左圆括号", ')' to "右圆括号", '_' to "下划线", ':' to "冒号", ',' to "逗号",
+            '.' to "句点", '~' to "波浪号", '|' to "竖线", '$' to "美元符号", '&' to "与号", ';' to "分号",
+        )
+
+        fun ch(c: Char, look: Look = Look.CAP, weight: Float = 1f) =
+            Key(Does.Ch(c), c.uppercaseChar().toString(), look, SYMBOL_NAMES[c] ?: c.uppercaseChar().toString(), weight)
+
+        /** 成对的键：点一下打左边，长按打右边。 */
+        fun pair(a: Char, b: Char, look: Look) =
+            Key(Does.Ch(a, b), "$a $b", look, "${SYMBOL_NAMES[a]}，长按${SYMBOL_NAMES[b]}")
+
+        fun tool(label: String, code: Int, desc: String, icon: Icon.Kind? = null, repeat: Boolean = false) =
+            Key(Does.Code(code, repeat), label, Look.TOOL, desc, icon = icon)
+
+        val ROWS: List<Row> = listOf(
+            // 工具行：透明键，11dp，间距 2
+            Row(listOf(
+                tool("ESC", KeyEvent.KEYCODE_ESCAPE, "Esc"),
+                Key(Does.Modifier(Mod.CTRL), "CTRL", Look.TOOL, "Ctrl"),
+                Key(Does.Modifier(Mod.ALT), "ALT", Look.TOOL, "Alt"),
+                tool("HOME", KeyEvent.KEYCODE_MOVE_HOME, "Home"),
+                tool("END", KeyEvent.KEYCODE_MOVE_END, "End"),
+                tool("", KeyEvent.KEYCODE_DPAD_LEFT, "左方向键", Icon.Kind.CHEVRON_LEFT, repeat = true),
+                tool("", KeyEvent.KEYCODE_DPAD_UP, "上方向键", Icon.Kind.CHEVRON_UP, repeat = true),
+                tool("", KeyEvent.KEYCODE_DPAD_DOWN, "下方向键", Icon.Kind.CHEVRON_DOWN, repeat = true),
+                tool("", KeyEvent.KEYCODE_DPAD_RIGHT, "右方向键", Icon.Kind.CHEVRON_RIGHT, repeat = true),
+                Key(Does.Action(Act.COLLAPSE), "", Look.TOOL, "收起键盘", icon = Icon.Kind.KEYBOARD_HIDE, strong = true),
+            ), height = 38, textDp = 11f, gap = 2),
+            // 符号行：稍暗的色块
+            Row("!%/+*<>\"-".map { ch(it, Look.SYMBOL) } + pair('[', ']', Look.SYMBOL) + pair('{', '}', Look.SYMBOL),
+                height = 38, textDp = 15f),
+            Row("1234567890=".map { ch(it) }, height = 40, textDp = 16f),
+            Row("qwertyuiop".map { ch(it) }, height = 44, textDp = 18f),
+            Row("asdfghjkl".map { ch(it) } + pair('(', ')', Look.CAP), height = 44, textDp = 18f),
+            Row(listOf(Key(Does.Modifier(Mod.SHIFT), "", Look.FN, "Shift", weight = 1.5f)) + "zxcvbnm".map { ch(it) } +
+                Key(Does.Code(KeyEvent.KEYCODE_DEL, repeat = true), "", Look.FN, "退格", 1.5f, Icon.Kind.BACKSPACE),
+                height = 44, textDp = 18f),
+            Row(listOf(
+                Key(Does.Code(KeyEvent.KEYCODE_TAB), "", Look.FN, "Tab", 1.4f, Icon.Kind.TAB),
+                ch('_'), ch(':'),
+                Key(Does.Ch(' '), "空格", Look.CAP, "空格", 3.6f, hint = true),
+                ch(','), ch('.'),
+                Key(Does.Code(KeyEvent.KEYCODE_ENTER), "", Look.FN, "回车", 1.4f, Icon.Kind.ENTER),
+            ), height = 44, textDp = 18f),
+            Row("~|$&;".map { ch(it, Look.SYMBOL) } + listOf(
+                Key(Does.Action(Act.COPY), "复制", Look.SYMBOL, "复制", 1.6f),
+                Key(Does.Action(Act.PASTE), "粘贴", Look.SYMBOL, "粘贴", 1.6f),
+            ), height = 38, textDp = 15f),
         )
     }
 }
