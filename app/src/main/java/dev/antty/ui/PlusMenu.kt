@@ -49,6 +49,7 @@ class PlusMenu(
     defaultLabel: String,
     private val onNew: () -> Unit,
     private val onSsh: () -> Unit,
+    private val onEngine: (() -> Unit)? = null,
 ) : FrameLayout(context) {
 
     private enum class Phase { IDLE, PRESS, OPEN }
@@ -63,7 +64,7 @@ class PlusMenu(
     private val firstItem: View
 
     private val boxW = dp(BOX_W)
-    private val boxH = dp(BOX_H)
+    private val boxH = dp(BOX_PAD + ITEM_H * (if (onEngine != null) 3 else 2))
     private val small = dp(PLUS)
     /** 形变进度：0 = 44 的圆，1 = 展开的选单。 */
     private var morph = 0f
@@ -110,6 +111,9 @@ class PlusMenu(
         items.addView(firstItem, LinearLayout.LayoutParams(dp(BOX_W), dp(44)))
         items.addView(item(LinesIcon(Palette.TEXT_DIM, dp(18)), "SSH 主机…", Palette.TEXT_DIM, todo = true) {
             collapse(); onSsh()
+        }, LinearLayout.LayoutParams(dp(BOX_W), dp(44)))
+        if (onEngine != null) items.addView(item(Icon(Icon.Kind.TERMINAL, Palette.TEXT, dp(18)), "新引擎（测试）", Palette.TEXT, todo = false) {
+            collapse(); onEngine.invoke()
         }, LinearLayout.LayoutParams(dp(BOX_W), dp(44)))
         box.addView(items, LayoutParams(dp(BOX_W), LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply { topMargin = dp(52) })
         addView(box, LayoutParams(boxW, boxH, Gravity.TOP or Gravity.END).apply { topMargin = dp(6); marginEnd = dp(8) })
@@ -377,7 +381,9 @@ class PlusMenu(
     companion object {
         const val PLUS = 44
         const val BOX_W = 220
-        const val BOX_H = 148
+        /** 选单高 = 52（顶部让出加号）+ 每项 44 + 底 8。 */
+        const val BOX_PAD = 60
+        const val ITEM_H = 44
         const val LONG_PRESS_MS = 350L
     }
 }

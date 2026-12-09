@@ -99,14 +99,7 @@ class SessionManager private constructor(context: Context) {
     /** [client] 是界面层的 TerminalSessionClient；会话结束时会收到 onSessionFinished。 */
     fun create(client: TerminalSessionClient): Entry {
         val id = UUID.randomUUID().toString().take(8)
-        // proot 的临时目录在 cacheDir 里，系统可能清掉它
-        dirs.ensure()
-        // 设置目录绑到 ~/.config/antty，挂载点先建好（在根文件系统里解析，不跟着环境里的链接建到宿主别处）
-        runCatching { RootPath.mkdirs(dirs.rootfs.toPath(), ProotCommand.CONFIG_DIR) }
-        // 绑到 /dev/shm 的目录（在根文件系统旁边，见 ProotCommand.shmDir）
-        ProotCommand.shmDir(dirs).mkdirs()
-        val token = bridge.openSession(id)
-        EnvDoc.write(dirs.rootfs, approvals)
+        val token = prepare(id)
         val session = TerminalSession(
             dirs.proot.path,
             // cwd 是宿主路径（termux 在子进程里 chdir），环境里的工作目录由 proot 的 -w 决定
@@ -123,6 +116,32 @@ class SessionManager private constructor(context: Context) {
         changed()
         return entry
     }
+
+    /** 新建会话前的共同准备：目录、挂载点、桥接令牌（每个会话一个）、AGENTS.md。返回令牌。 */
+    private fun prepare(id: String): String {
+        // proot 的临时目录在 cacheDir 里，系统可能清掉它
+        dirs.ensure()
+        // 设置目录绑到 ~/.config/antty，挂载点先建好（在根文件系统里解析，不跟着环境里的链接建到宿主别处）
+        runCatching { RootPath.mkdirs(dirs.rootfs.toPath(), ProotCommand.CONFIG_DIR) }
+        // 绑到 /dev/shm 的目录（在根文件系统旁边，见 ProotCommand.shmDir）
+        ProotCommand.shmDir(dirs).mkdirs()
+        val token = bridge.openSession(id)
+        EnvDoc.write(dirs.rootfs, approvals)
+        return token
+    }
+
+    /** 新引擎（测试页）开会话：桥接令牌照样一会话一个，su / adb 仍然走 BridgeServer -> ApprovalCenter。 */
+    fun openEngineSession(): EngineLaunch {
+        val id = UUID.randomUUID().toString().take(8)
+        val token = prepare(id)
+        return EngineLaunch(
+            id, dirs.proot.path, ProotCommand.args(dirs),
+            ProotCommand.env(dirs, bridge.name, token, id, trueColor = settings.settings.value.terminal.trueColor),
+            appContext.filesDir.path,
+        )
+    }
+
+    fun closeEngineSession(id: String) = bridge.closeSession(id)
 
     fun finished(session: TerminalSession) {
         val entry = synchronized(_sessions) {
@@ -171,3 +190,6 @@ object SessionNames {
 
     private fun nameOf(base: String, n: Int) = if (n == 1) base else "$base $n"
 }
+
+/** 新引擎起会话要的启动参数（新引擎自己 fork proot，不经 Termux）。 */
+class EngineLaunch(val id: String, val program: String, val args: Array<String>, val env: Array<String>, val cwd: String)

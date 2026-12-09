@@ -213,7 +213,8 @@ class MainActivity : Activity() {
         root.addView(column, FrameLayout.LayoutParams(MATCH, MATCH))
 
         // 「+」：选单展开时盖住下面，所以和选单一起放在浮层里，顶栏里只留同样大的空位（见 topBar）
-        plusMenu = PlusMenu(this, "${RootfsInstaller.DISTRO_NAME} · proot", onNew = { newSession() }, onSsh = { notYet("SSH 主机") })
+        plusMenu = PlusMenu(this, "${RootfsInstaller.DISTRO_NAME} · proot", onNew = { newSession() }, onSsh = { notYet("SSH 主机") },
+            onEngine = { startActivity(Intent(this, dev.antty.engine.EngineActivity::class.java)) })
         root.addView(plusMenu, FrameLayout.LayoutParams(MATCH, MATCH))
         // 读屏顺序：标签 → + → 输出区（浮层在视图树最后，不排的话 + 会被读到最后）
         plusMenu.plus.id = View.generateViewId()

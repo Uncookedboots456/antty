@@ -1,0 +1,251 @@
+//! 渲染上下文：EGL（glutin）+ 渲染器，只在 Kotlin 的渲染线程（HandlerThread + Choreographer）上用。
+//! Surface 的创建 / 尺寸变化 / 销毁由 Kotlin 投递到这个线程串行处理，别的线程不碰 EGL。
+
+use std::mem::ManuallyDrop;
+use std::num::NonZeroU32;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+use antty_render::{GlFlavor, RenderOptions, Renderer};
+use antty_term::RenderState;
+use glutin::config::{Api, ConfigTemplateBuilder};
+use glutin::context::{
+    ContextApi, ContextAttributesBuilder, NotCurrentGlContext, PossiblyCurrentContext,
+    PossiblyCurrentGlContext, Version,
+};
+use glutin::display::{Display, DisplayApiPreference, GlDisplay};
+use glutin::surface::{GlSurface, Surface, SurfaceAttributesBuilder, SwapInterval, WindowSurface};
+use jni_sys::{JNIEnv, jobject};
+use ndk::native_window::NativeWindow;
+use raw_window_handle::{
+    AndroidDisplayHandle, AndroidNdkWindowHandle, RawDisplayHandle, RawWindowHandle,
+};
+
+use crate::raster::JniRasterizer;
+use crate::session::Shared;
+
+/// EGL 和渲染器。析构顺序要紧：渲染器（删 GL 对象）要在上下文还 current 时先放，然后解除 current，
+/// 最后才销毁 EGL 表面、上下文和窗口——销毁仍然 current 的表面 / 上下文，EGL 会推迟到解除 current 之后，
+/// 窗口就一直被占着。
+struct Gl {
+    renderer: ManuallyDrop<Renderer>,
+    surface: Surface<WindowSurface>,
+    context: PossiblyCurrentContext,
+    _display: Display,
+    _window: NativeWindow,
+}
+
+impl Drop for Gl {
+    fn drop(&mut self) {
+        // SAFETY: renderer 只在这里放一次，之后不再用
+        unsafe { ManuallyDrop::drop(&mut self.renderer) };
+        if let Err(e) = self.context.make_not_current_in_place() {
+            log::warn!("解除 EGL current 失败：{e}");
+        }
+        // 其余字段按声明顺序析构：表面 → 上下文 → 显示 → 窗口
+    }
+}
+
+pub struct RenderCtx {
+    gl: Option<Gl>,
+    session: Option<Arc<Shared>>,
+    rs: RenderState,
+    focused: bool,
+    last_frame: Option<Instant>,
+    grid: (u16, u16),
+    options: RenderOptions,
+}
+
+impl RenderCtx {
+    pub fn new() -> Result<Self, String> {
+        Ok(Self {
+            gl: None,
+            session: None,
+            rs: RenderState::new().map_err(|e| e.to_string())?,
+            focused: true,
+            last_frame: None,
+            grid: (0, 0),
+            options: RenderOptions::default(),
+        })
+    }
+
+    /// # Safety
+    /// 在渲染线程（挂在 JVM 上）调用；surface 是 android.view.Surface，rasterizer 是 GlyphRasterizer
+    pub unsafe fn surface_created(
+        &mut self,
+        env: *mut JNIEnv,
+        surface: jobject,
+        rasterizer: jobject,
+    ) -> Result<(), String> {
+        self.gl = None;
+        // SAFETY: env / surface 由 JVM 传入；ndk 用的是 jni-sys 0.3 的类型，指针布局相同
+        let window = unsafe { NativeWindow::from_surface(env.cast(), surface.cast()) }
+            .ok_or("取不到 ANativeWindow")?;
+        let raw_window = RawWindowHandle::AndroidNdk(AndroidNdkWindowHandle::new(
+            window.ptr().cast::<std::ffi::c_void>(),
+        ));
+        let raw_display = RawDisplayHandle::Android(AndroidDisplayHandle::new());
+        // SAFETY: Android 上 EGL 的默认显示
+        let display = unsafe { Display::new(raw_display, DisplayApiPreference::Egl) }
+            .map_err(|e| format!("EGL 显示：{e}"))?;
+        // 只画 2D：不要深度和模板缓冲（默认模板会要 24 位深度 + 8 位模板）
+        let template = ConfigTemplateBuilder::new()
+            .compatible_with_native_window(raw_window)
+            .with_api(Api::GLES3)
+            .with_depth_size(0)
+            .with_stencil_size(0)
+            .build();
+        // SAFETY: 模板里的窗口句柄有效
+        let config = unsafe { display.find_configs(template) }
+            .map_err(|e| format!("EGL 配置：{e}"))?
+            .next()
+            .ok_or("没有支持 GLES 3 的 EGL 配置")?;
+        let attrs = ContextAttributesBuilder::new()
+            .with_context_api(ContextApi::Gles(Some(Version::new(3, 0))))
+            .build(Some(raw_window));
+        // SAFETY: 配置来自同一个显示
+        let ctx = unsafe { display.create_context(&config, &attrs) }
+            .map_err(|e| format!("GLES 3 上下文：{e}"))?;
+        let (w, h) = (window.width().max(1) as u32, window.height().max(1) as u32);
+        let surf_attrs = SurfaceAttributesBuilder::<WindowSurface>::new().build(
+            raw_window,
+            NonZeroU32::new(w).unwrap(),
+            NonZeroU32::new(h).unwrap(),
+        );
+        // SAFETY: 窗口在 Gl 里活得比 EGL 表面久
+        let surface = unsafe { display.create_window_surface(&config, &surf_attrs) }
+            .map_err(|e| format!("EGL 表面：{e}"))?;
+        let context = ctx
+            .make_current(&surface)
+            .map_err(|e| format!("make_current：{e}"))?;
+        // 节奏由 Choreographer 控制，交换时不额外等 vsync，免得一帧等两次
+        let _ = surface.set_swap_interval(&context, SwapInterval::DontWait);
+        // SAFETY: 上下文已 current
+        let gl =
+            unsafe { glow::Context::from_loader_function_cstr(|s| display.get_proc_address(s)) };
+        // SAFETY: 当前线程是挂在 JVM 上的渲染线程
+        let renderer = unsafe { JniRasterizer::new(rasterizer) }
+            .ok_or_else(|| "GlyphRasterizer 不可用".to_string())
+            .and_then(|raster| Renderer::new(gl, GlFlavor::Es300, Box::new(raster), self.options));
+        let mut renderer = match renderer {
+            Ok(r) => r,
+            Err(e) => {
+                // 出错也要先解除 current，表面和上下文才能真正销毁
+                let _ = context.make_not_current_in_place();
+                return Err(e);
+            }
+        };
+        renderer.resize(w, h);
+        renderer.set_focused(self.focused);
+        let m = renderer.metrics();
+        log::info!("新引擎 Surface {w}×{h}，格子 {}×{}", m.width, m.height);
+        self.gl = Some(Gl {
+            renderer: ManuallyDrop::new(renderer),
+            surface,
+            context,
+            _display: display,
+            _window: window,
+        });
+        self.last_frame = None;
+        self.regrid();
+        Ok(())
+    }
+
+    pub fn surface_changed(&mut self, w: u32, h: u32) {
+        if let Some(gl) = &mut self.gl {
+            if let (Some(nw), Some(nh)) = (NonZeroU32::new(w), NonZeroU32::new(h)) {
+                gl.surface.resize(&gl.context, nw, nh);
+            }
+            gl.renderer.resize(w, h);
+        }
+        self.regrid();
+    }
+
+    pub fn surface_destroyed(&mut self) {
+        // Gl 的析构顺序：渲染器（删 GL 对象）→ EGL 表面 → 上下文 → 显示 → 窗口
+        self.gl = None;
+    }
+
+    pub fn attach(&mut self, session: Option<Arc<Shared>>) {
+        self.session = session;
+        self.grid = (0, 0);
+        self.regrid();
+    }
+
+    pub fn set_focused(&mut self, f: bool) {
+        self.focused = f;
+        if let Some(gl) = &mut self.gl {
+            gl.renderer.set_focused(f);
+        }
+    }
+
+    /// 当前格子尺寸（宽, 高），还没有 Surface 时为 None
+    pub fn cell_size(&self) -> Option<(u32, u32)> {
+        self.gl.as_ref().map(|g| {
+            let m = g.renderer.metrics();
+            (m.width, m.height)
+        })
+    }
+
+    /// Surface 能放下的行列变了：告诉终端和 PTY（SIGWINCH）
+    fn regrid(&mut self) {
+        let (Some(gl), Some(s)) = (&self.gl, &self.session) else {
+            return;
+        };
+        let grid = gl.renderer.grid_size();
+        if grid == self.grid {
+            return;
+        }
+        self.grid = grid;
+        let m = gl.renderer.metrics();
+        let _ = s
+            .term
+            .lock()
+            .unwrap()
+            .resize(grid.0, grid.1, m.width, m.height);
+        let _ = s.pty.resize(
+            grid.0,
+            grid.1,
+            (grid.0 as u32 * m.width) as u16,
+            (grid.1 as u32 * m.height) as u16,
+        );
+        log::info!("终端 {}×{}", grid.0, grid.1);
+    }
+
+    /// 画一帧，返回是否还要下一帧（动画没停，或画的时候又来了新输出）
+    pub fn frame(&mut self) -> bool {
+        let (Some(gl), Some(s)) = (&mut self.gl, &self.session) else {
+            return false;
+        };
+        s.pending.store(false, Ordering::Release);
+        let now = Instant::now();
+        // 闲了很久之后的第一帧按一帧算，免得动画一步跳完
+        let dt = self.last_frame.map_or(Duration::from_millis(16), |t| {
+            (now - t).min(Duration::from_millis(33))
+        });
+        self.last_frame = Some(now);
+        {
+            let t = s.term.lock().unwrap();
+            if let Err(e) = self.rs.update(&t) {
+                log::warn!("渲染快照失败：{e}");
+                return false;
+            }
+        }
+        let animating = match gl.renderer.frame(&mut self.rs, dt) {
+            Ok(info) => info.animating,
+            Err(e) => {
+                // 没画完的帧不交换：后缓冲里是未定义的内容
+                log::warn!("画帧失败：{e}");
+                return false;
+            }
+        };
+        if let Err(e) = gl.surface.swap_buffers(&gl.context) {
+            log::warn!("交换缓冲失败：{e}");
+        }
+        if !animating {
+            self.last_frame = None;
+        }
+        animating || s.pending.load(Ordering::Acquire)
+    }
+}

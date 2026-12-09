@@ -1,0 +1,238 @@
+//! 一个新引擎会话：libghostty 终端 + PTY（里面跑 proot）+ 读线程。
+//! 读线程把输出喂给终端、把查询的回应写回 PTY，然后通知 Kotlin 的监听者（`onOutput()`：该画了；`onExit(int)`：程序结束了）。
+//! 终端状态和界面无关：界面关掉、Surface 没了，会话照样跑；渲染器有 Surface 时再接上来读快照。
+//! 写给程序的字节（按键、粘贴、查询的回应）都交给专门的写线程：程序不读输入时 PTY 会写满，
+//! 不能让界面线程或读线程卡在 write 上（读线程卡住还会和程序互相等死）。
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex};
+
+use antty_term::{KeyAction, KeyEncoder, Mods, Pty, PtyWriter, SpawnSpec, Terminal, Theme};
+use jni_sys::{jmethodID, jobject, jvalue};
+
+use crate::jni_util::{self, GlobalRef};
+use crate::keymap;
+
+pub struct Shared {
+    pub term: Mutex<Terminal>,
+    pub pty: Pty,
+    encoder: Mutex<KeyEncoder>,
+    /// 交给写线程的字节；Shared 释放时发送端随之关闭，写线程退出
+    writer: Mutex<Sender<Vec<u8>>>,
+    /// 有新输出、渲染线程还没画：避免大量输出时每次 read 都通知 Kotlin
+    pub pending: AtomicBool,
+    listener: GlobalRef,
+    on_output: jmethodID,
+    on_exit: jmethodID,
+}
+
+// SAFETY: jmethodID 在进程里全局有效；其余字段本身是 Send + Sync
+unsafe impl Send for Shared {}
+unsafe impl Sync for Shared {}
+
+impl Shared {
+    fn send(&self, bytes: Vec<u8>) {
+        if !bytes.is_empty() {
+            let _ = self.writer.lock().unwrap().send(bytes);
+        }
+    }
+
+    fn notify_output(&self) {
+        if !self.pending.swap(true, Ordering::AcqRel)
+            && let Some(env) = jni_util::current_env()
+        {
+            // SAFETY: 当前线程挂在 JVM 上；onOutput()V 没有参数
+            unsafe { jni_util::call_void(env, self.listener.get(), self.on_output, &[]) };
+        }
+    }
+
+    /// 按键 → 字节 → PTY。返回 false 表示这个键既不认识也没产生文字（让 Kotlin 交给系统处理）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn key(
+        &self,
+        key_code: i32,
+        meta: i32,
+        text: Option<char>,
+        unshifted: Option<char>,
+        down: bool,
+        repeat: bool,
+    ) -> bool {
+        let key = keymap::ghostty_key(key_code);
+        if key == antty_term::Key::GHOSTTY_KEY_UNIDENTIFIED && text.is_none() {
+            return false;
+        }
+        let mods = Mods {
+            shift: meta & keymap::META_SHIFT_ON != 0,
+            ctrl: meta & keymap::META_CTRL_ON != 0,
+            alt: meta & keymap::META_ALT_ON != 0,
+            meta: meta & keymap::META_META_ON != 0,
+        };
+        let text_s = text.map(String::from).unwrap_or_default();
+        // 打出的字和不按 shift 时不同，说明 shift 被用掉了
+        let consumed = Mods {
+            shift: mods.shift && text.is_some() && text != unshifted,
+            ..Mods::default()
+        };
+        let action = match (down, repeat) {
+            (false, _) => KeyAction::Release,
+            (true, true) => KeyAction::Repeat,
+            (true, false) => KeyAction::Press,
+        };
+        let bytes = {
+            let mut t = self.term.lock().unwrap();
+            let r = self
+                .encoder
+                .lock()
+                .unwrap()
+                .encode(&t, action, key, mods, consumed, &text_s, unshifted);
+            if down {
+                // 打字时视口回到底部
+                let _ = t.scroll_viewport_delta(isize::MAX / 2);
+            }
+            r
+        };
+        match bytes {
+            Ok(b) => {
+                if !b.is_empty() {
+                    self.send(b);
+                    // 视口可能滚回了底部，也要画一帧
+                    self.notify_output();
+                }
+                true
+            }
+            Err(e) => {
+                log::warn!("按键编码失败：{e}");
+                false
+            }
+        }
+    }
+
+    pub fn write(&self, bytes: &[u8]) {
+        let _ = self
+            .term
+            .lock()
+            .unwrap()
+            .scroll_viewport_delta(isize::MAX / 2);
+        self.send(bytes.to_vec());
+    }
+}
+
+pub struct Session {
+    pub shared: Arc<Shared>,
+}
+
+/// JNI 句柄 → 会话（句柄是 `Box<Session>` 的指针，0 为 None）
+///
+/// # Safety
+/// h 是 sessionStart 返回、还没 sessionFree 的句柄，或 0
+pub unsafe fn from_handle<'a>(h: i64) -> Option<&'a Session> {
+    unsafe { (h as *const Session).as_ref() }
+}
+
+impl Session {
+    /// # Safety
+    /// 在挂在 JVM 上的线程调用；listener 有 `onOutput()V` 和 `onExit(I)V`
+    pub unsafe fn start(
+        spec: &SpawnSpec,
+        cols: u16,
+        rows: u16,
+        theme: &Theme,
+        listener: jobject,
+    ) -> Result<Self, String> {
+        let env = jni_util::current_env().ok_or("当前线程没有挂在 JVM 上")?;
+        let (on_output, on_exit) = unsafe {
+            (
+                jni_util::method(env, listener, "onOutput", "()V")
+                    .ok_or("监听者没有 onOutput()")?,
+                jni_util::method(env, listener, "onExit", "(I)V")
+                    .ok_or("监听者没有 onExit(int)")?,
+            )
+        };
+        let mut term = Terminal::new(cols, rows).map_err(|e| e.to_string())?;
+        term.set_theme(theme).map_err(|e| e.to_string())?;
+        let pty =
+            Pty::spawn(spec, cols, rows).map_err(|e| format!("起 {} 失败：{e}", spec.program))?;
+        let pty_writer = pty.writer().map_err(|e| e.to_string())?;
+        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        std::thread::Builder::new()
+            .name("antty-pty-write".into())
+            .spawn(move || write_loop(pty_writer, rx))
+            .map_err(|e| e.to_string())?;
+        let shared = Arc::new(Shared {
+            term: Mutex::new(term),
+            pty,
+            encoder: Mutex::new(KeyEncoder::new().map_err(|e| e.to_string())?),
+            writer: Mutex::new(tx),
+            pending: AtomicBool::new(false),
+            // SAFETY: env 是当前线程的
+            listener: unsafe { GlobalRef::new(env, listener) },
+            on_output,
+            on_exit,
+        });
+        let reader = shared.clone();
+        std::thread::Builder::new()
+            .name("antty-pty".into())
+            .spawn(move || read_loop(reader))
+            .map_err(|e| e.to_string())?;
+        Ok(Self { shared })
+    }
+
+    /// 结束程序：先 SIGHUP（shell 能正常退出、存历史），1 秒后还没退就 SIGKILL。
+    /// proot 带 --kill-on-exit，它一死环境里的程序都会被结束。读线程读到结束后回调 onExit。
+    pub fn close(&self) {
+        self.shared.pty.hangup();
+        let s = self.shared.clone();
+        let _ = std::thread::Builder::new()
+            .name("antty-pty-kill".into())
+            .spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                if !s.pty.exited() {
+                    log::warn!("程序没响应 SIGHUP，改用 SIGKILL");
+                    s.pty.kill();
+                }
+            });
+    }
+}
+
+fn read_loop(s: Arc<Shared>) {
+    let attached = jni_util::attach_daemon().is_some();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = match s.pty.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) => {
+                log::warn!("读 PTY 失败：{e}");
+                break;
+            }
+        };
+        let responses = {
+            let mut t = s.term.lock().unwrap();
+            t.write(&buf[..n]);
+            t.take_responses()
+        };
+        s.send(responses);
+        s.notify_output();
+    }
+    let code = s.pty.wait().unwrap_or(-1);
+    log::info!("会话结束，退出码 {code}");
+    if let Some(env) = jni_util::current_env() {
+        // SAFETY: 当前线程挂在 JVM 上；onExit(I)V
+        unsafe { jni_util::call_void(env, s.listener.get(), s.on_exit, &[jvalue { i: code }]) };
+    }
+    // 析构 GlobalRef 要在挂着的时候
+    drop(s);
+    if attached {
+        jni_util::detach();
+    }
+}
+
+fn write_loop(w: PtyWriter, rx: mpsc::Receiver<Vec<u8>>) {
+    for bytes in rx {
+        if let Err(e) = w.write_all(&bytes) {
+            log::info!("写 PTY 结束：{e}");
+            break;
+        }
+    }
+}
