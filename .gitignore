@@ -10,6 +10,9 @@ captures/
 # app/src/main/jniLibs/
 # app/src/main/assets/runtime/rootfs.tar.xz
 
-# Claude Code 的本机设置（权限等），不入库
-.claude/settings.local.json
-.claude/.cc-writes/
+# Agent 的项目说明和本机记忆，不对外公开
+CLAUDE.md
+CLAUDE.local.md
+/AGENTS.md
+.claude/
+.agent-memory/
