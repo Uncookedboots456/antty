@@ -1,20 +1,23 @@
 //! antty 新终端引擎的渲染器：每帧从 [`antty_term::RenderState`] 读快照，用三次实例化绘制画出来：
-//! 背景色块（含下划线、删除线）→ 光标（四顶点弹簧，SDF 抗锯齿）→ 字形（图集采样，块光标盖住的部分反色）。
+//! 背景色块（含下划线、删除线）→ 光标（四顶点弹簧，SDF 抗锯齿；特效的光晕先画）→ 字形（图集采样，块光标盖住的部分反色）。
+//! 光标的闪烁节奏、拖尾参数、特效颜色在 [`cursor_fx`]（纯函数）。
 //!
 //! 平台无关：调用方给一个已经 current 的 glow 上下文和一个 [`Rasterizer`]。Android 和桌面沙盒共用这份代码。
 
 pub mod atlas;
 pub mod cursor;
+pub mod cursor_fx;
 pub mod raster;
 mod shaders;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use antty_term::{CursorShape, RenderState, Rgb, Wide};
 use glow::HasContext;
 
 use atlas::{Atlas, GlyphKey};
 use cursor::{CursorSpring, Rect, SpringParams};
+pub use cursor_fx::{CursorEffect, NextFrame};
 pub use raster::{CellMetrics, FontStyle, GlyphPixels, RasterGlyph, Rasterizer};
 pub use shaders::GlFlavor;
 
@@ -35,7 +38,17 @@ pub struct RenderOptions {
     pub cursor_style: CursorStyle,
     /// 光标动画；关掉时光标直接跳到位
     pub cursor_animation: bool,
+    /// 弹簧的基础参数；拖尾角的角频率由 `trail` 派生（见 [`cursor_fx::spring_for_trail`]）
     pub spring: SpringParams,
+    /// 拖尾长度 0..1：0 没有拖尾（四个角一起平移），越大拖尾角越慢、光标被拉得越长
+    pub trail: f32,
+    /// 光标闪烁（只在有焦点时闪；失焦的空心框不闪）
+    pub blink: bool,
+    /// 一个完整闪烁周期
+    pub blink_period: Duration,
+    pub effect: CursorEffect,
+    /// 光晕强度 0..1（0 = 不画，默认关），和特效无关
+    pub glow: f32,
     /// 选区高亮色（默认 Miku 强调色，半透明叠在背景之上、文字之下）
     pub selection_color: Rgb,
     pub selection_alpha: f32,
@@ -48,17 +61,36 @@ impl Default for RenderOptions {
             cursor_style: CursorStyle::Auto,
             cursor_animation: true,
             spring: SpringParams::default(),
+            trail: 0.6,
+            blink: true,
+            blink_period: Duration::from_millis(1200),
+            effect: CursorEffect::None,
+            glow: 0.0,
             selection_color: Rgb::hex(0x39C5BB),
             selection_alpha: 0.35,
         }
     }
 }
 
+impl RenderOptions {
+    /// 实际给弹簧用的参数：基础参数 + 拖尾
+    pub fn spring_params(&self) -> SpringParams {
+        cursor_fx::spring_for_trail(self.spring, self.trail)
+    }
+}
+
 /// 一帧画完的结果
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FrameInfo {
-    /// 还有动画在走，调用方应该接着请求下一帧
-    pub animating: bool,
+    /// 什么时候再画：弹簧在动 → 下一 vsync；否则取闪烁、特效里最早的那个
+    pub next: NextFrame,
+}
+
+impl FrameInfo {
+    /// 还有动画在走，调用方应该在下一个 vsync 接着画
+    pub fn animating(&self) -> bool {
+        self.next == NextFrame::Vsync
+    }
 }
 
 const RECT_FLOATS: usize = 8;
@@ -84,6 +116,13 @@ pub struct Renderer {
     width: u32,
     height: u32,
     focused: bool,
+    /// 最近一次活动（按键、光标目标变化、获得焦点、改设置）：闪烁和特效的计时从这里算
+    last_activity: Instant,
+    /// 上一帧的光标目标，变了算一次活动
+    last_target: Option<Rect>,
+    /// 特效时钟：只在彩虹运行时前进，停下后色相不变，恢复时接着转
+    fx_clock: Duration,
+    fx_tick: Option<Instant>,
     rects: Vec<f32>,
     selections: Vec<f32>,
     lines: Vec<f32>,
@@ -97,6 +136,14 @@ fn premul(c: Rgb, a: f32) -> [f32; 4] {
         c.b as f32 / 255.0 * a,
         a,
     ]
+}
+
+fn rgbf(c: Rgb) -> [f32; 3] {
+    [c.r as f32 / 255.0, c.g as f32 / 255.0, c.b as f32 / 255.0]
+}
+
+fn premul_f(c: [f32; 3], a: f32) -> [f32; 4] {
+    [c[0] * a, c[1] * a, c[2] * a, a]
 }
 
 impl Renderer {
@@ -131,11 +178,15 @@ impl Renderer {
             rect_vbo,
             glyph_vbo,
             atlas,
-            spring: CursorSpring::new(options.spring),
+            spring: CursorSpring::new(options.spring_params()),
             options,
             width: 1,
             height: 1,
             focused: true,
+            last_activity: Instant::now(),
+            last_target: None,
+            fx_clock: Duration::ZERO,
+            fx_tick: None,
             rects: Vec::new(),
             selections: Vec::new(),
             lines: Vec::new(),
@@ -151,9 +202,16 @@ impl Renderer {
         self.options
     }
 
-    pub fn set_options(&mut self, options: RenderOptions) {
+    pub fn set_options(&mut self, mut options: RenderOptions) {
+        options.blink_period = cursor_fx::clamp_period(options.blink_period);
         self.options = options;
-        self.spring.params = options.spring;
+        self.spring.params = options.spring_params();
+        self.poke();
+    }
+
+    /// 有用户活动（按键、粘贴等）：光标常亮、闪烁重新计时、闲置计时清零
+    pub fn poke(&mut self) {
+        self.last_activity = Instant::now();
     }
 
     /// 换了光栅器（字体、字号）：清空图集，格子尺寸可能变了，调用方要重新算行列
@@ -161,7 +219,8 @@ impl Renderer {
         self.raster = raster;
         self.metrics = self.raster.metrics();
         self.atlas.clear(&self.gl);
-        self.spring = CursorSpring::new(self.options.spring);
+        self.spring = CursorSpring::new(self.options.spring_params());
+        self.last_target = None;
     }
 
     /// 绘图表面的大小（物理像素）
@@ -171,6 +230,9 @@ impl Renderer {
     }
 
     pub fn set_focused(&mut self, focused: bool) {
+        if focused && !self.focused {
+            self.poke();
+        }
         self.focused = focused;
     }
 
@@ -188,6 +250,7 @@ impl Renderer {
     /// 画一帧。`dt` 是离上一帧的时间（推进动画用）。
     pub fn frame(&mut self, rs: &mut RenderState, dt: Duration) -> Result<FrameInfo, String> {
         let err = |e: antty_term::Error| e.to_string();
+        let now = Instant::now();
         let (bg, fg, cursor_color, _) = rs.colors().map_err(err)?;
         let cursor = rs.cursor().map_err(err)?;
 
@@ -242,15 +305,76 @@ impl Renderer {
                 },
             };
             self.spring.set_target(rect, ch);
+            if self.last_target != Some(rect) {
+                // 光标移动或换形状算一次活动：闪烁重新计时
+                self.last_target = Some(rect);
+                self.last_activity = now;
+            }
             if !self.options.cursor_animation {
                 self.spring.snap();
             }
         }
-        let animating = self.spring.step(dt.as_secs_f32().min(0.1));
+        let moving = self.spring.step(dt.as_secs_f32().min(0.1));
         let corners = self.spring.corners();
-        let filled_block = show_cursor && self.focused && !soft && matches!(shape, CursorShape::Block);
+        let filled_block =
+            show_cursor && self.focused && !soft && matches!(shape, CursorShape::Block);
         let hollow = !self.focused || matches!(shape, CursorShape::BlockHollow);
-        let cursor_rgb = cursor_color.unwrap_or(fg);
+
+        // ---- 闪烁与特效 ----
+        let since = now.saturating_duration_since(self.last_activity);
+        let period = self.options.blink_period;
+        // 失焦的空心框不闪、不发光、不出特效帧
+        let blinking = self.options.blink && self.focused && show_cursor;
+        let alpha = if blinking {
+            cursor_fx::blink_alpha(since, period)
+        } else {
+            1.0
+        };
+        let effect = if self.focused && show_cursor {
+            self.options.effect
+        } else {
+            CursorEffect::None
+        };
+        if effect == CursorEffect::Rainbow && since < cursor_fx::idle_stop(period) {
+            if let Some(t) = self.fx_tick {
+                self.fx_clock += now
+                    .saturating_duration_since(t)
+                    .min(Duration::from_millis(100));
+                // 4 秒一圈：时钟绕回 4 秒的整数倍，免得 f32 精度越跑越差
+                if self.fx_clock >= Duration::from_secs(400) {
+                    self.fx_clock -= Duration::from_secs(400);
+                }
+            }
+            self.fx_tick = Some(now);
+        } else {
+            self.fx_tick = None;
+        }
+        let motion = self.spring.speed() / (ch * 25.0).max(1.0);
+        let look = cursor_fx::effect_look(
+            effect,
+            rgbf(cursor_color.unwrap_or(fg)),
+            if self.focused && show_cursor {
+                self.options.glow
+            } else {
+                0.0
+            },
+            since,
+            period,
+            self.fx_clock,
+            motion,
+        );
+        let cursor_rgb = look.color;
+        let glow_radius = 0.6 * ch;
+        let next = if moving {
+            NextFrame::Vsync
+        } else {
+            let blink_next = if blinking {
+                cursor_fx::blink_next(since, period)
+            } else {
+                NextFrame::Idle
+            };
+            blink_next.earliest(cursor_fx::effect_next(effect, since, period))
+        };
 
         // ---- 画 ----
         let gl = &self.gl;
@@ -292,41 +416,16 @@ impl Renderer {
                     gl.get_uniform_location(p, "u_corners").as_ref(),
                     &corner_data,
                 );
-                gl.uniform_4_f32(
-                    gl.get_uniform_location(p, "u_bounds").as_ref(),
-                    minx - 2.0,
-                    miny - 2.0,
-                    maxx - minx + 4.0,
-                    maxy - miny + 4.0,
-                );
-                if soft && self.focused {
-                    // 柔和块：半透明底 + 细描边，块里的字不反色
-                    let fill = premul(cursor_rgb, 0.30);
+                let set_bounds = |margin: f32| {
                     gl.uniform_4_f32(
-                        gl.get_uniform_location(p, "u_color").as_ref(),
-                        fill[0],
-                        fill[1],
-                        fill[2],
-                        fill[3],
+                        gl.get_uniform_location(p, "u_bounds").as_ref(),
+                        minx - margin,
+                        miny - margin,
+                        maxx - minx + margin * 2.0,
+                        maxy - miny + margin * 2.0,
                     );
-                    gl.uniform_1_f32(gl.get_uniform_location(p, "u_hollow").as_ref(), 0.0);
-                    gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
-
-                    let edge = premul(cursor_rgb, 0.85);
-                    gl.uniform_4_f32(
-                        gl.get_uniform_location(p, "u_color").as_ref(),
-                        edge[0],
-                        edge[1],
-                        edge[2],
-                        edge[3],
-                    );
-                    gl.uniform_1_f32(
-                        gl.get_uniform_location(p, "u_hollow").as_ref(),
-                        m.stroke.max(1) as f32,
-                    );
-                    gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
-                } else {
-                    let c = premul(cursor_rgb, 1.0);
+                };
+                let set_color = |c: [f32; 4]| {
                     gl.uniform_4_f32(
                         gl.get_uniform_location(p, "u_color").as_ref(),
                         c[0],
@@ -334,8 +433,35 @@ impl Renderer {
                         c[2],
                         c[3],
                     );
+                };
+                let u_glow = gl.get_uniform_location(p, "u_glow");
+                let u_hollow = gl.get_uniform_location(p, "u_hollow");
+
+                // 2a. 特效的光晕（光标本体之前画，盖在背景上、本体之下）
+                if look.glow > 0.0 && alpha > 0.0 {
+                    set_bounds(glow_radius * 3.0);
+                    set_color(premul_f(cursor_rgb, (look.glow * alpha).min(1.0)));
+                    gl.uniform_1_f32(u_glow.as_ref(), glow_radius);
+                    gl.uniform_1_f32(u_hollow.as_ref(), 0.0);
+                    gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+                }
+                gl.uniform_1_f32(u_glow.as_ref(), 0.0);
+                set_bounds(2.0);
+
+                // 2b. 光标本体（闪烁的不透明度预乘进颜色）
+                if soft && self.focused {
+                    // 柔和块：半透明底 + 细描边，块里的字不反色
+                    set_color(premul_f(cursor_rgb, 0.30 * alpha));
+                    gl.uniform_1_f32(u_hollow.as_ref(), 0.0);
+                    gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+
+                    set_color(premul_f(cursor_rgb, 0.85 * alpha));
+                    gl.uniform_1_f32(u_hollow.as_ref(), m.stroke.max(1) as f32);
+                    gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+                } else {
+                    set_color(premul_f(cursor_rgb, alpha));
                     let hollow_w = if hollow { m.stroke.max(1) as f32 } else { 0.0 };
-                    gl.uniform_1_f32(gl.get_uniform_location(p, "u_hollow").as_ref(), hollow_w);
+                    gl.uniform_1_f32(u_hollow.as_ref(), hollow_w);
                     gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
                 }
             }
@@ -360,7 +486,8 @@ impl Renderer {
                 );
                 gl.uniform_1_f32(
                     gl.get_uniform_location(p, "u_invert").as_ref(),
-                    if filled_block { 1.0 } else { 0.0 },
+                    // 光标淡出时盖住的字跟着恢复原色
+                    if filled_block { alpha } else { 0.0 },
                 );
                 gl.active_texture(glow::TEXTURE0);
                 gl.bind_texture(glow::TEXTURE_2D, Some(self.atlas.texture));
@@ -394,7 +521,7 @@ impl Renderer {
             gl.bind_vertex_array(None);
         }
         rs.clean().map_err(err)?;
-        Ok(FrameInfo { animating })
+        Ok(FrameInfo { next })
     }
 
     /// 从快照构建背景色块、装饰线、字形三组实例。返回光标所在格是不是宽字符。

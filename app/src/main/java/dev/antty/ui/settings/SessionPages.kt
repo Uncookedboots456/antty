@@ -45,11 +45,13 @@ internal fun SettingsActivity.buildKeyboard(body: LinearLayout) {
     note(body, "拖动排序、长按设置副功能以后再做。")
 
     section(body, "键盘层 · 布局")
-    segmented(body, "键盘布局", listOf(
-        Seg("编程 QWERTY", true),
-        Seg("紧凑", false, todo = true),
-        Seg("物理键盘映射", false, todo = true),
-    ))
+    fun kb(label: String, caption: String, kind: MiniPreview.Kb, todo: Boolean) =
+        OptCard(label, caption, !todo, { MiniPreview(it, MiniPreview.Look.Keyboard(kind)) }, todo)
+    optionCards(body, "键盘布局", listOf(
+        kb("编程", "QWERTY", MiniPreview.Kb.QWERTY, todo = false),
+        kb("紧凑", "还没做", MiniPreview.Kb.COMPACT, todo = true),
+        kb("实体键盘", "映射 · 还没做", MiniPreview.Kb.PHYSICAL, todo = true),
+    ), top = 0, showLabel = false)
 
     section(body, "键盘层 · 行为")
     group(body).let { g ->

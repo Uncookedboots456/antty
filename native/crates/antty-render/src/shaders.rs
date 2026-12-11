@@ -110,9 +110,31 @@ void main() { gl_Position = to_clip(u_bounds.xy + corner() * u_bounds.zw); }
 pub const CURSOR_FS: &str = r#"
 uniform vec4 u_color;   // 预乘
 uniform float u_hollow; // >0：空心框，值是线宽（像素）
+uniform float u_glow;   // >0：画光晕（特效），值是衰减半径（像素）；u_color 的 alpha 是光晕强度
 out vec4 o_color;
+// 到四边形边界的欧氏距离（光晕用，角上是圆的）
+float cursor_edge_dist(vec2 p) {
+    float d = 1e9;
+    for (int i = 0; i < 4; i++) {
+        vec2 a = u_corners[i];
+        vec2 ba = u_corners[(i + 1) & 3] - a;
+        vec2 pa = p - a;
+        float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0.0, 1.0);
+        d = min(d, length(pa - ba * h));
+    }
+    return d;
+}
 void main() {
-    float sd = cursor_sd(frag_px());
+    vec2 p = frag_px();
+    float sd = cursor_sd(p);
+    if (u_glow > 0.0) {
+        // 只画在光标外面；指数衰减，到覆盖范围（3 个半径）边上平滑归零
+        float dist = sd > 0.0 ? cursor_edge_dist(p) : 0.0;
+        float outside = clamp(0.5 + sd, 0.0, 1.0);
+        float fall = exp(-dist / u_glow) * (1.0 - smoothstep(2.0 * u_glow, 3.0 * u_glow, dist));
+        o_color = u_color * (fall * outside);
+        return;
+    }
     float cov = clamp(0.5 - sd, 0.0, 1.0);
     if (u_hollow > 0.0) cov *= clamp(0.5 + sd + u_hollow, 0.0, 1.0);
     o_color = u_color * cov;

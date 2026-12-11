@@ -306,4 +306,50 @@ class SettingsTest {
         assertFalse(encoded, "\"NEW\"" in encoded)
         assertEquals(Settings.Engine.NEW, parseOk(encoded).terminal.engine)
     }
+
+    @Test fun cursorFxDefaults() {
+        val t = Settings().terminal
+        assertEquals(1200, t.cursorBlinkPeriodMs)
+        assertTrue(t.cursorAnimation)
+        assertTrue(t.cursorTrail)
+        assertEquals(60, t.cursorTrailLength)
+        assertEquals(Settings.CursorEffect.NONE, t.cursorEffect)
+        assertEquals(0, t.cursorGlow) // 光晕默认关
+    }
+
+    @Test fun cursorFxRoundTripsWithLowercaseNames() {
+        val s = Settings(terminal = Settings.Terminal(
+            cursorBlinkPeriodMs = 700, cursorAnimation = false, cursorTrail = false,
+            cursorTrailLength = 30, cursorEffect = Settings.CursorEffect.RAINBOW, cursorGlow = 45,
+        ))
+        val text = Settings.encode(s)
+        assertTrue(text, "\"cursorBlinkPeriodMs\": 700" in text && "\"rainbow\"" in text)
+        assertEquals(s, parseOk(text))
+    }
+
+    @Test fun cursorTrailLengthIsClamped() {
+        assertEquals(100, parseOk("""{"terminal": {"cursorTrailLength": 500}}""").terminal.cursorTrailLength)
+        assertEquals(0, parseOk("""{"terminal": {"cursorTrailLength": -5}}""").terminal.cursorTrailLength)
+        assertEquals(100, parseOk("""{"terminal": {"cursorGlow": 300}}""").terminal.cursorGlow)
+        assertEquals(0, parseOk("""{"terminal": {"cursorGlow": -1}}""").terminal.cursorGlow)
+    }
+
+    @Test fun cursorBlinkPeriodIsClamped() {
+        assertEquals(3000, parseOk("""{"terminal": {"cursorBlinkPeriodMs": 99999}}""").terminal.cursorBlinkPeriodMs)
+        assertEquals(400, parseOk("""{"terminal": {"cursorBlinkPeriodMs": 10}}""").terminal.cursorBlinkPeriodMs)
+        // 早先分挡的 cursorBlinkSpeed 是未知字段，忽略后回到默认 1.2 秒
+        assertEquals(1200, parseOk("""{"terminal": {"cursorBlinkSpeed": "fast"}}""").terminal.cursorBlinkPeriodMs)
+    }
+
+    @Test fun oldNeonEffectReadsAsNone() {
+        // 霓虹改成了独立的光晕强度；旧配置里的 neon 读成 none，光晕仍是默认的关
+        val t = parseOk("""{"terminal": {"cursorEffect": "neon"}}""").terminal
+        assertEquals(Settings.CursorEffect.NONE, t.cursorEffect)
+        assertEquals(0, t.cursorGlow)
+    }
+
+    @Test fun unknownCursorFxEnumFallsBackToDefault() {
+        val t = parseOk("""{"terminal": {"cursorEffect": "fire"}}""").terminal
+        assertEquals(Settings.CursorEffect.NONE, t.cursorEffect)
+    }
 }

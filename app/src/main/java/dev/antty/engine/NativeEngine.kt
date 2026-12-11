@@ -20,6 +20,10 @@ object NativeEngine {
     const val CURSOR_BAR = 3
     const val CURSOR_UNDERLINE = 4
 
+    const val CURSOR_EFFECT_NONE = 0
+    const val CURSOR_EFFECT_RAINBOW = 1
+    const val CURSOR_EFFECT_PULSE = 2
+
     const val MOUSE_PRESS = 0
     const val MOUSE_RELEASE = 1
     const val MOUSE_MOTION = 2
@@ -96,14 +100,20 @@ object NativeEngine {
     /** 把会话接到渲染器上（0 = 断开）。渲染器拿走传进来的这份引用，调用方要先 [sessionRetain]。 */
     external fun rendererAttach(r: Long, session: Long)
     external fun rendererFocus(r: Long, focused: Boolean)
-    /** 画一帧，返回是否还要下一帧 */
-    external fun rendererFrame(r: Long): Boolean
+    /** 画一帧。返回 <0：不用再画（直到有新输出或设置变化）；0：下一个 vsync 再画；>0：过这么多毫秒再画。 */
+    external fun rendererFrame(r: Long): Long
+    /** 有按键 / 粘贴等用户活动：光标常亮、闪烁重新计时、闲置计时清零 */
+    external fun rendererPoke(r: Long)
     /** 高 32 位是格子宽、低 32 位是格子高（像素），还没有 Surface 时为 0 */
     external fun rendererCellSize(r: Long): Long
     /** 字体或字号变化时替换光栅器并重算行列 */
     external fun rendererSetRasterizer(r: Long, rasterizer: GlyphRasterizer): Boolean
-    /** 设置光标样式（[CURSOR_AUTO]..[CURSOR_UNDERLINE]）与弹簧动画开关 */
-    external fun rendererSetCursor(r: Long, style: Int, animate: Boolean)
+    /**
+     * 设置光标：[style] 为 [CURSOR_AUTO]..[CURSOR_UNDERLINE]；[blink] 闪烁，[blinkPeriodMs] 一个完整周期的毫秒数；
+     * [animate] 为 false 时光标直接到位；[trail] 0..1（0 没有拖尾）；[effect] 为 [CURSOR_EFFECT_NONE]..[CURSOR_EFFECT_PULSE]；
+     * [glow] 光晕强度 0..1（0 不画）。
+     */
+    external fun rendererSetCursor(r: Long, style: Int, blink: Boolean, blinkPeriodMs: Int, animate: Boolean, trail: Float, effect: Int, glow: Float)
     /** 设置选区高亮色（ARGB） */
     external fun rendererSetSelectionColor(r: Long, argb: Int)
     /** 返回 `[cellW, cellH, cols, rows, padding]`，没有 Surface 时为 null */

@@ -62,4 +62,19 @@ class CursorBlinkTest {
         val wake = 100 + CursorBlink.nextFrameDelay(100)
         assertEquals(0L, CursorBlink.nextFrameDelay(wake))
     }
+
+    @Test fun 周期按比例缩放() {
+        // 700ms 周期：ON 291、FADE 116、OFF 175（整数除法）；1800ms：ON 750、FADE 300、OFF 450
+        assertEquals(1f, CursorBlink.alpha(290, 700), 0f)
+        assertEquals(0f, CursorBlink.alpha(291 + 116 + 10, 700), 0f)
+        assertEquals(1f, CursorBlink.alpha(749, 1800), 0f)
+        assertEquals(0f, CursorBlink.alpha(750 + 300 + 100, 1800), 0f)
+        assertEquals(750L, CursorBlink.nextFrameDelay(0, 1800))
+        assertEquals(0L, CursorBlink.nextFrameDelay(760, 1800))
+        // 闲置 25 个周期后停在常亮
+        assertEquals(1f, CursorBlink.alpha(700L * 25, 700), 0f)
+        assertEquals(-1L, CursorBlink.nextFrameDelay(700L * 25, 700))
+        // 默认参数等于 1200ms 周期
+        assertEquals(CursorBlink.alpha(600), CursorBlink.alpha(600, 1200), 0f)
+    }
 }

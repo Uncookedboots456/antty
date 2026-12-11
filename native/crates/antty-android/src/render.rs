@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use antty_render::{CursorStyle, GlFlavor, RenderOptions, Renderer};
+use antty_render::{CursorEffect, CursorStyle, GlFlavor, NextFrame, RenderOptions, Renderer};
 use antty_term::{RenderState, Rgb};
 use glutin::config::{Api, ConfigTemplateBuilder};
 use glutin::context::{
@@ -197,12 +197,41 @@ impl RenderCtx {
         true
     }
 
-    /// 设光标形状与动画开关（即使 Surface 还没建好也会记下，建好后生效）
-    pub fn set_cursor(&mut self, style: CursorStyle, animate: bool) {
+    /// 设光标（即使 Surface 还没建好也会记下，建好后生效）：形状、闪烁、移动动画、拖尾（0..1）、特效、光晕（0..1）
+    pub fn set_cursor(
+        &mut self,
+        style: CursorStyle,
+        blink: bool,
+        blink_period: Duration,
+        animate: bool,
+        trail: f32,
+        effect: CursorEffect,
+        glow: f32,
+    ) {
         self.options.cursor_style = style;
+        self.options.blink = blink;
+        self.options.blink_period = blink_period;
         self.options.cursor_animation = animate;
+        self.options.trail = if trail.is_finite() {
+            trail.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        self.options.effect = effect;
+        self.options.glow = if glow.is_finite() {
+            glow.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         if let Some(gl) = &mut self.gl {
             gl.renderer.set_options(self.options);
+        }
+    }
+
+    /// 有用户活动（按键、粘贴）：光标常亮、闪烁重新计时
+    pub fn poke(&mut self) {
+        if let Some(gl) = &mut self.gl {
+            gl.renderer.poke();
         }
     }
 
@@ -262,10 +291,11 @@ impl RenderCtx {
         log::info!("终端 {}×{}", grid.0, grid.1);
     }
 
-    /// 画一帧，返回是否还要下一帧（动画没停，或画的时候又来了新输出）
-    pub fn frame(&mut self) -> bool {
+    /// 画一帧，返回什么时候再画：<0 不用再画（直到有新输出或设置变化），0 下一个 vsync，
+    /// >0 过这么多毫秒（闪烁平台期、低帧率特效）。画的时候又来了新输出也返回 0。
+    pub fn frame(&mut self) -> i64 {
         let (Some(gl), Some(s)) = (&mut self.gl, &self.session) else {
-            return false;
+            return -1;
         };
         s.pending.store(false, Ordering::Release);
         let now = Instant::now();
@@ -278,23 +308,36 @@ impl RenderCtx {
             let t = s.term.lock().unwrap();
             if let Err(e) = self.rs.update(&t) {
                 log::warn!("渲染快照失败：{e}");
-                return false;
+                return -1;
             }
         }
-        let animating = match gl.renderer.frame(&mut self.rs, dt) {
-            Ok(info) => info.animating,
+        let next = match gl.renderer.frame(&mut self.rs, dt) {
+            Ok(info) => info.next,
             Err(e) => {
                 // 没画完的帧不交换：后缓冲里是未定义的内容
                 log::warn!("画帧失败：{e}");
-                return false;
+                return -1;
             }
         };
         if let Err(e) = gl.surface.swap_buffers(&gl.context) {
             log::warn!("交换缓冲失败：{e}");
         }
-        if !animating {
+        if next != NextFrame::Vsync {
+            // 弹簧停了：下次动画从一帧的步长开始
             self.last_frame = None;
         }
-        animating || s.pending.load(Ordering::Acquire)
+        if s.pending.load(Ordering::Acquire) {
+            return 0;
+        }
+        next_frame_millis(next)
+    }
+}
+
+/// NextFrame → JNI 的毫秒数：-1 不用再画，0 下一个 vsync，>0 延迟（向上取整，至少 1 毫秒）
+fn next_frame_millis(next: NextFrame) -> i64 {
+    match next {
+        NextFrame::Vsync => 0,
+        NextFrame::After(d) => (d.as_nanos().div_ceil(1_000_000) as i64).max(1),
+        NextFrame::Idle => -1,
     }
 }

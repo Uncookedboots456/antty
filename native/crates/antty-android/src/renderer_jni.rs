@@ -1,8 +1,10 @@
 //! 渲染器的 JNI 入口（只在 Android 上编）：句柄是 `Box<RenderCtx>` 的指针，只能在 Kotlin 的渲染线程上调。
 
-use antty_render::CursorStyle;
+use std::time::Duration;
+
+use antty_render::{CursorEffect, CursorStyle};
 use antty_term::Rgb;
-use jni_sys::{JNIEnv, jboolean, jint, jintArray, jlong, jobject, jstring};
+use jni_sys::{JNIEnv, jboolean, jfloat, jint, jintArray, jlong, jobject, jstring};
 
 use crate::jni_util::to_jstring;
 use crate::render::RenderCtx;
@@ -127,7 +129,8 @@ pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_rendererFocus(
     }
 }
 
-/// `rendererFrame(r): Boolean`：画一帧，返回是否还要下一帧
+/// `rendererFrame(r): Long`：画一帧，返回什么时候再画：<0 不用再画（直到有新输出或设置变化），
+/// 0 下一个 vsync，>0 过这么多毫秒再画（闪烁平台期、低帧率特效）
 ///
 /// # Safety
 /// 只由 JVM 在渲染线程上调用；r 有效。
@@ -136,8 +139,23 @@ pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_rendererFrame(
     _env: *mut JNIEnv,
     _this: jobject,
     r: jlong,
-) -> jboolean {
-    unsafe { renderer(r) }.is_some_and(|ctx| ctx.frame())
+) -> jlong {
+    unsafe { renderer(r) }.map_or(-1, |ctx| ctx.frame())
+}
+
+/// `rendererPoke(r)`：有按键 / 粘贴等用户活动，光标常亮、闪烁重新计时、闲置计时清零
+///
+/// # Safety
+/// 只由 JVM 在渲染线程上调用；r 有效。
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_rendererPoke(
+    _env: *mut JNIEnv,
+    _this: jobject,
+    r: jlong,
+) {
+    if let Some(ctx) = unsafe { renderer(r) } {
+        ctx.poke();
+    }
 }
 
 /// `rendererCellSize(r): Long`：高 32 位是格子宽、低 32 位是格子高（像素），还没有 Surface 时为 0
@@ -169,17 +187,29 @@ pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_rendererSetRast
     unsafe { renderer(r) }.is_some_and(|ctx| unsafe { ctx.set_rasterizer(rasterizer) })
 }
 
-/// `rendererSetCursor(r, style, animate)`：style: 0=Auto, 1=Block, 2=Soft, 3=Bar, 4=Underline
+/// `rendererSetCursor(r, style, blink, blinkPeriodMs, animate, trail, effect, glow)`
+/// - style：0=Auto, 1=Block, 2=Soft, 3=Bar, 4=Underline
+/// - blinkPeriodMs：一个完整闪烁周期（毫秒），夹到 200..5000
+/// - animate：false 时光标直接到位
+/// - trail：拖尾 0..1，0 表示没有拖尾
+/// - effect：0 无、1 彩虹、2 脉冲
+/// - glow：光晕强度 0..1，0 表示不画
 ///
 /// # Safety
 /// 只由 JVM 在渲染线程上调用；r 有效。
 #[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
 pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_rendererSetCursor(
     _env: *mut JNIEnv,
     _this: jobject,
     r: jlong,
     style: jint,
+    blink: jboolean,
+    blink_period_ms: jint,
     animate: jboolean,
+    trail: jfloat,
+    effect: jint,
+    glow: jfloat,
 ) {
     if let Some(ctx) = unsafe { renderer(r) } {
         let s = match style {
@@ -189,7 +219,16 @@ pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_rendererSetCurs
             4 => CursorStyle::Underline,
             _ => CursorStyle::Auto,
         };
-        ctx.set_cursor(s, animate);
+        let period = Duration::from_millis(blink_period_ms.clamp(200, 5000) as u64);
+        ctx.set_cursor(
+            s,
+            blink,
+            period,
+            animate,
+            trail,
+            CursorEffect::from_code(effect),
+            glow,
+        );
     }
 }
 

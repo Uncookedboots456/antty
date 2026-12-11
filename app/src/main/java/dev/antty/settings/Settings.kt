@@ -35,6 +35,18 @@ data class Settings(
         val cursorStyle: CursorStyle = CursorStyle.AUTO,
         /** 光标闪烁：平滑渐隐渐现（照 Tern），打字时常亮。 */
         val cursorBlink: Boolean = true,
+        /** 闪烁速度：一个完整闪烁周期的毫秒数，[BLINK_PERIOD_MIN]..[BLINK_PERIOD_MAX]，设置页是连续滑条（步长 100ms）。 */
+        val cursorBlinkPeriodMs: Int = BLINK_PERIOD_DEFAULT,
+        /** 移动动画（只对新引擎有效）：光标平滑滑过去；关掉直接跳到位。 */
+        val cursorAnimation: Boolean = true,
+        /** 拖尾（只对新引擎有效）：前导角快、拖尾角慢，光标被拉长。 */
+        val cursorTrail: Boolean = true,
+        /** 拖尾长度 0..100（%）。 */
+        val cursorTrailLength: Int = 60,
+        /** 光标特效（只对新引擎有效）：彩虹、脉冲。只改颜色和节奏，光晕另由 [cursorGlow] 调。 */
+        val cursorEffect: CursorEffect = CursorEffect.NONE,
+        /** 光晕强度 0..100（只对新引擎有效），0 是关（默认）。 */
+        val cursorGlow: Int = 0,
         /**
          * 真彩色：新开的会话设 `COLORTERM=truecolor`，告诉程序可以用 24 位颜色。
          * 关掉后程序会退回 256 色。只对新会话生效。
@@ -64,6 +76,14 @@ data class Settings(
         @SerialName("soft") SOFT,
         @SerialName("bar") BAR,
         @SerialName("underline") UNDERLINE,
+    }
+
+    /** 光标特效（新引擎）。早先的 `neon`（霓虹）改成了独立的光晕强度 [Terminal.cursorGlow]，旧值读成 none。 */
+    @Serializable
+    enum class CursorEffect {
+        @SerialName("none") NONE,
+        @SerialName("rainbow") RAINBOW,
+        @SerialName("pulse") PULSE,
     }
 
     @Serializable
@@ -127,6 +147,9 @@ data class Settings(
             scrollbackRows = terminal.scrollbackRows.coerceIn(SCROLLBACK_MIN, SCROLLBACK_MAX),
             fontSize = terminal.fontSize.coerceIn(FONT_SIZE_MIN, FONT_SIZE_MAX),
             font = terminal.font.takeIf { isSafeFontName(it) } ?: FONT_BUILTIN,
+            cursorBlinkPeriodMs = terminal.cursorBlinkPeriodMs.coerceIn(BLINK_PERIOD_MIN, BLINK_PERIOD_MAX),
+            cursorTrailLength = terminal.cursorTrailLength.coerceIn(0, 100),
+            cursorGlow = terminal.cursorGlow.coerceIn(0, 100),
         ),
         appearance = appearance.copy(
             accentColor = normalizeHexColor(appearance.accentColor) ?: DEFAULT_ACCENT_COLOR,
@@ -144,6 +167,10 @@ data class Settings(
         const val SCROLLBACK_MAX = 50000
         const val FONT_SIZE_MIN = 6
         const val FONT_SIZE_MAX = 28
+        /** 光标闪烁周期（毫秒）：默认 1.2 秒，和 [dev.antty.ui.CursorBlink] 的基准一致 */
+        const val BLINK_PERIOD_DEFAULT = 1200
+        const val BLINK_PERIOD_MIN = 400
+        const val BLINK_PERIOD_MAX = 3000
 
         /** 自定义强调色的出厂值：Miku。 */
         const val DEFAULT_ACCENT_COLOR = "#39c5bb"

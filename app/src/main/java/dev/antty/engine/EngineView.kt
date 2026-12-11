@@ -43,8 +43,22 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
     private var frameScheduled = false
     private val frame = Choreographer.FrameCallback {
         frameScheduled = false
-        if (renderer != 0L && hasSurface && NativeEngine.rendererFrame(renderer)) schedule()
+        if (renderer != 0L && hasSurface) {
+            // 返回 <0：不用再画；0：下一个 vsync；>0：过这么多毫秒再画（闪烁平台期、低帧率特效）
+            val next = NativeEngine.rendererFrame(renderer)
+            when {
+                next == 0L -> schedule()
+                next > 0L -> scheduleAfter(next)
+            }
+        }
     }
+
+    /** 定时唤醒：到点再排一帧。同一时刻只挂一个。 */
+    private val wake = Runnable {
+        wakePending = false
+        schedule()
+    }
+    private var wakePending = false
 
     /** UI 线程持有的会话引用（与渲染器内部那份相互独立） */
     private var uiSession = 0L
@@ -311,8 +325,19 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
         }
     }
 
-    /** 在渲染线程上：还没排就排下一帧 */
+    /** 在渲染线程上：过 [delayMs] 毫秒再排一帧（先撤掉旧的唤醒，免得越积越多） */
+    private fun scheduleAfter(delayMs: Long) {
+        handler.removeCallbacks(wake)
+        wakePending = true
+        handler.postDelayed(wake, delayMs)
+    }
+
+    /** 在渲染线程上：还没排就排下一帧；有新的帧请求时旧的唤醒作废 */
     private fun schedule() {
+        if (wakePending) {
+            handler.removeCallbacks(wake)
+            wakePending = false
+        }
         if (!frameScheduled) {
             frameScheduled = true
             Choreographer.getInstance().postFrameCallback(frame)
@@ -358,19 +383,40 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
         }
     }
 
-    /** 同步光标样式与动画开关 */
-    fun setCursor(style: Settings.CursorStyle, animate: Boolean) {
+    /** 同步光标设置（形状、闪烁、移动动画、拖尾、特效、光晕）。 */
+    fun setCursor(t: Settings.Terminal) {
         if (released) return
-        val code = when (style) {
+        val code = when (t.cursorStyle) {
             Settings.CursorStyle.AUTO -> NativeEngine.CURSOR_AUTO
             Settings.CursorStyle.BLOCK -> NativeEngine.CURSOR_BLOCK
             Settings.CursorStyle.SOFT -> NativeEngine.CURSOR_SOFT
             Settings.CursorStyle.BAR -> NativeEngine.CURSOR_BAR
             Settings.CursorStyle.UNDERLINE -> NativeEngine.CURSOR_UNDERLINE
         }
+        val effect = when (t.cursorEffect) {
+            Settings.CursorEffect.NONE -> NativeEngine.CURSOR_EFFECT_NONE
+            Settings.CursorEffect.RAINBOW -> NativeEngine.CURSOR_EFFECT_RAINBOW
+            Settings.CursorEffect.PULSE -> NativeEngine.CURSOR_EFFECT_PULSE
+        }
+        val blink = t.cursorBlink
+        val period = t.cursorBlinkPeriodMs
+        val animate = t.cursorAnimation
+        val trail = if (t.cursorTrail) t.cursorTrailLength / 100f else 0f
+        val glow = t.cursorGlow / 100f
         handler.post {
             if (renderer != 0L) {
-                NativeEngine.rendererSetCursor(renderer, code, animate)
+                NativeEngine.rendererSetCursor(renderer, code, blink, period, animate, trail, effect, glow)
+                schedule()
+            }
+        }
+    }
+
+    /** 有按键 / 文字提交 / 粘贴：光标常亮、闪烁重新计时。任何线程都能调。 */
+    fun poke() {
+        if (released) return
+        handler.post {
+            if (renderer != 0L) {
+                NativeEngine.rendererPoke(renderer)
                 schedule()
             }
         }
@@ -448,6 +494,8 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
                 renderer = 0L
             }
             Choreographer.getInstance().removeFrameCallback(frame)
+            handler.removeCallbacks(wake)
+            wakePending = false
             after()
         }
     }

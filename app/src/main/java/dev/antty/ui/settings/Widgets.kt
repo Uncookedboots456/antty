@@ -34,7 +34,7 @@ import dev.antty.ui.rounded
 
 /*
  * 设置页的小部件，照设计稿 04 / 05 / 06 / 08 / 09 的样式：
- * 分组标题 .sec、圆角分组 .grp、行 .it、开关 .tg、分段 .seg、标签 .st、按钮 .act。
+ * 分组标题 .sec、圆角分组 .grp、行 .it、开关 .tg、标签 .st、按钮 .act；多选一用带预览的选项卡（CursorOptions 的 optionCards）。
  * 颜色全部取 Palette，换主题后整页重建就跟着变。
  * 「还没做」的项统一灰色 + 虚线，点了提示「还没做」。
  *
@@ -184,36 +184,11 @@ internal fun SettingsActivity.row(
 }
 
 /**
- * 开关（.tg）：44×26 的轨道、20 的圆点，开 = 强调色。用平台 Switch，读屏能读出开 / 关。
+ * 开关（.tg）：自绘的 [AnttySwitch]（48×28 轨道，开 = 强调色、圆点放大带勾），读屏读出开 / 关。
  * 先设好状态再接监听，重建界面时不会误触发。切换后读屏念「已开启 / 已关闭」
  * （切换后整页重建，读屏焦点虽然会找回来，新状态不一定会被念出来）。
  */
-internal fun SettingsActivity.toggle(checked: Boolean, label: String, onChange: (Boolean) -> Unit): Switch = Switch(this).apply {
-    fun track(color: Int) = GradientDrawable().apply {
-        setColor(color)
-        cornerRadius = dp(13).toFloat()
-        setSize(dp(44), dp(26))
-        // 左右各留 3dp，圆点不贴边（和设计稿一样）
-        setPadding(dp(3), 0, dp(3), 0)
-    }
-    trackDrawable = StateListDrawable().apply {
-        addState(intArrayOf(android.R.attr.state_checked), track(Palette.ACCENT))
-        addState(intArrayOf(), track(Palette.BAR_BORDER))
-    }
-    thumbDrawable = InsetDrawable(GradientDrawable().apply {
-        shape = GradientDrawable.OVAL
-        setColor(Palette.TEXT)
-        setSize(dp(20), dp(20))
-    }, dp(3))
-    // 去掉主题自带的着色，用上面画好的颜色
-    thumbTintList = null
-    trackTintList = null
-    showText = false
-    text = null
-    switchMinWidth = dp(44)
-    minimumHeight = dp(44)
-    minHeight = dp(44)
-    background = null
+internal fun SettingsActivity.toggle(checked: Boolean, label: String, onChange: (Boolean) -> Unit): AnttySwitch = AnttySwitch(this).apply {
     isChecked = checked
     contentDescription = label
     tag = "switch:$label"
@@ -244,47 +219,6 @@ internal fun SettingsActivity.toggleRow(title: String, subtitle: String?, checke
             }
         }
     }
-}
-
-/** 分段控件的一段。[todo] 的段灰色、带「还没做」，点了提示。 */
-internal class Seg(val label: String, val selected: Boolean, val todo: Boolean = false, val onClick: () -> Unit = {})
-
-/** 分段控件（.seg）：选中段强调色底、深色字；还没做的段灰字、虚线框。 */
-internal fun SettingsActivity.segmented(body: LinearLayout, description: String, segs: List<Seg>) {
-    val bar = LinearLayout(this).apply {
-        orientation = LinearLayout.HORIZONTAL
-        background = rounded(Palette.BAR, 10f, Palette.OUTLINE)
-        clipToOutline = true
-        val pad = dp(1.5f)
-        setPadding(pad, pad, pad, pad)
-    }
-    segs.forEachIndexed { i, s ->
-        val cell = column().apply {
-            tag = "seg:$description:${s.label}"
-            gravity = Gravity.CENTER
-            addView(text(s.label, 13f, when {
-                s.selected -> Palette.ON_PRIMARY
-                s.todo -> Palette.TEXT_DIM
-                else -> Palette.TEXT
-            }, bold = s.selected).apply { gravity = Gravity.CENTER; maxLines = 1 })
-            if (s.todo) addView(text("还没做", 10f, Palette.TEXT_DIM).apply { gravity = Gravity.CENTER })
-            isSelected = s.selected
-            contentDescription = "$description：${s.label}" + (if (s.selected) "，已选" else "") + (if (s.todo) "，还没做" else "")
-            background = when {
-                s.selected -> ColorDrawable(Palette.ACCENT)
-                // 和其他「还没做」一样的虚线框；往里缩 3dp，不被分段控件的圆角裁掉
-                s.todo -> pressable(LayerDrawable(arrayOf(
-                    ColorDrawable(Palette.BAR),
-                    InsetDrawable(rounded(Palette.BAR, 8f, Palette.OUTLINE, dashed = true), dp(3)),
-                )))
-                else -> pressable(ColorDrawable(Palette.BAR))
-            }
-            setOnClickListener { if (s.todo) notYet(s.label) else if (!s.selected) s.onClick() }
-        }
-        if (i > 0) bar.addView(View(this).apply { setBackgroundColor(Palette.OUTLINE) }, lp(dp(1), MATCH))
-        bar.addView(cell, lp(0, dp(44), 1f))
-    }
-    body.addView(bar, lp())
 }
 
 internal enum class BtnStyle { OUTLINE, PRIMARY, DANGER, DASHED }

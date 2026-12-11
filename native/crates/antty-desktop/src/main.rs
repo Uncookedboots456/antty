@@ -7,9 +7,15 @@
 //!   Ctrl+Shift+= / - / 0   放大 / 缩小 / 还原字号
 //!   Ctrl+Shift+C           光标样式：自动 → 块 → 竖线 → 下划线
 //!   Ctrl+Shift+A           光标动画开 / 关
+//!   Ctrl+Shift+B           光标闪烁开 / 关
+//!   Ctrl+Shift+E           光标特效：无 → 彩虹 → 脉冲（光晕另由 ANTTY_CURSOR_GLOW=0..1 调）
 //!   Shift+PageUp/PageDown  翻回滚；滚轮也行
 //! 环境变量：
-//!   ANTTY_SPRING="前导ω,拖尾ω,阻尼比,瞬移行数"   例如 "42,22,0.7,3.5"
+//!   ANTTY_SPRING="前导ω,拖尾ω,阻尼比,瞬移行数"   例如 "42,22,0.7,3.5"（没给 ANTTY_CURSOR_TRAIL 时拖尾ω 折算成拖尾长度）
+//!   ANTTY_CURSOR_TRAIL=0..1  拖尾长度（0 没有拖尾，0.6 是默认）
+//!   ANTTY_CURSOR_EFFECT=none|rainbow|pulse
+//!   ANTTY_CURSOR_BLINK=0|1   光标闪烁（默认 1）
+//!   ANTTY_BLINK_MS=1200      一个闪烁周期（毫秒，App 里 慢 1800 / 中 1200 / 快 700）
 //!   ANTTY_FONT_PT=13         字号（点，乘以窗口缩放）
 //!   ANTTY_FALLBACK_FONTS     回退字体路径，冒号分隔
 //!   ANTTY_WAYLAND=1          不强制 X11（有 EGL 时可用）
@@ -24,7 +30,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use antty_render::cursor::SpringParams;
-use antty_render::{CursorStyle, GlFlavor, RenderOptions, Renderer};
+use antty_render::{CursorEffect, CursorStyle, GlFlavor, NextFrame, RenderOptions, Renderer};
 use antty_term::{
     KeyAction, KeyEncoder, Mods, Pty, RenderState, Rgb, SpawnSpec, Terminal, Theme, xterm_palette,
 };
@@ -38,7 +44,7 @@ use glutin::surface::{GlSurface, Surface, SwapInterval, WindowSurface};
 use glutin_winit::{DisplayBuilder, GlWindow};
 use raw_window_handle::HasWindowHandle;
 use winit::application::ApplicationHandler;
-use winit::event::{ElementState, Ime, KeyEvent, MouseScrollDelta, WindowEvent};
+use winit::event::{ElementState, Ime, KeyEvent, MouseScrollDelta, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key as WKey, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
@@ -76,6 +82,8 @@ struct App {
     enc: KeyEncoder,
     mods: ModifiersState,
     last_frame: Instant,
+    /// 闪烁平台期 / 低帧率特效：到点再画
+    wake_at: Option<Instant>,
     font_pt: f32,
     grid: (u16, u16),
     error: Option<String>,
@@ -96,22 +104,60 @@ fn tokyo_night() -> Theme {
     }
 }
 
-fn spring_from_env() -> SpringParams {
-    let mut p = SpringParams::default();
-    if let Ok(v) = std::env::var("ANTTY_SPRING") {
+/// 从环境变量读光标设置（见文件头）
+fn options_from_env() -> RenderOptions {
+    let mut o = RenderOptions::default();
+    let env = |k: &str| std::env::var(k).ok();
+    if let Some(v) = env("ANTTY_SPRING") {
         let f: Vec<f32> = v.split(',').filter_map(|s| s.trim().parse().ok()).collect();
         if let [a, b, c, d] = f[..] {
-            p = SpringParams {
+            o.spring = SpringParams {
                 leading_omega: a,
                 trailing_omega: b,
                 damping: c,
                 teleport_cells: d,
             };
+            // 拖尾角的角频率由拖尾长度派生：trailing = leading × (1 − 0.8 × trail)
+            if a > 0.0 {
+                o.trail = ((1.0 - b / a) / 0.8).clamp(0.0, 1.0);
+            }
         } else {
             eprintln!("ANTTY_SPRING 格式：前导ω,拖尾ω,阻尼比,瞬移行数");
         }
     }
-    p
+    if let Some(v) = env("ANTTY_CURSOR_TRAIL") {
+        match v.trim().parse::<f32>() {
+            Ok(t) if t.is_finite() => o.trail = t.clamp(0.0, 1.0),
+            _ => eprintln!("ANTTY_CURSOR_TRAIL 要 0..1 的小数"),
+        }
+    }
+    if let Some(v) = env("ANTTY_CURSOR_EFFECT") {
+        o.effect = match v.trim() {
+            "none" | "" => CursorEffect::None,
+            "rainbow" => CursorEffect::Rainbow,
+            "pulse" => CursorEffect::Pulse,
+            other => {
+                eprintln!("ANTTY_CURSOR_EFFECT 不认识 {other:?}：none|rainbow|pulse");
+                CursorEffect::None
+            }
+        };
+    }
+    if let Some(v) = env("ANTTY_CURSOR_GLOW") {
+        match v.trim().parse::<f32>() {
+            Ok(t) if t.is_finite() => o.glow = t.clamp(0.0, 1.0),
+            _ => eprintln!("ANTTY_CURSOR_GLOW 要 0..1 的小数"),
+        }
+    }
+    if let Some(v) = env("ANTTY_CURSOR_BLINK") {
+        o.blink = v.trim() != "0";
+    }
+    if let Some(v) = env("ANTTY_BLINK_MS") {
+        match v.trim().parse::<u64>() {
+            Ok(ms) => o.blink_period = Duration::from_millis(ms.clamp(200, 5000)),
+            _ => eprintln!("ANTTY_BLINK_MS 要整数毫秒"),
+        }
+    }
+    o
 }
 
 fn shell_spec() -> SpawnSpec {
@@ -146,6 +192,7 @@ impl App {
             enc: KeyEncoder::new().map_err(|e| e.to_string())?,
             mods: ModifiersState::empty(),
             last_frame: Instant::now(),
+            wake_at: None,
             font_pt,
             grid: (80, 24),
             error: None,
@@ -211,18 +258,19 @@ impl App {
 
         let px = (self.font_pt * window.scale_factor() as f32 * 96.0 / 72.0).round();
         let raster = SwashRasterizer::new(px)?;
-        let options = RenderOptions {
-            spring: spring_from_env(),
-            ..RenderOptions::default()
-        };
+        let options = options_from_env();
         let mut renderer = Renderer::new(gl, flavor, Box::new(raster), options)?;
         let size = window.inner_size();
         renderer.resize(size.width, size.height);
         eprintln!(
-            "GL：{flavor:?}，字号 {px}px，格子 {}×{}，弹簧 {:?}",
+            "GL：{flavor:?}，字号 {px}px，格子 {}×{}，弹簧 {:?}，拖尾 {}，闪烁 {}（{:?}），特效 {:?}",
             renderer.metrics().width,
             renderer.metrics().height,
-            options.spring
+            options.spring_params(),
+            options.trail,
+            options.blink,
+            options.blink_period,
+            options.effect
         );
         window.set_ime_allowed(true);
         Ok(Gfx {
@@ -342,22 +390,29 @@ impl App {
                 return;
             }
         }
+        self.wake_at = None;
         match g.renderer.frame(&mut self.rs, dt) {
             Ok(info) => {
                 if let Err(e) = g.surface.swap_buffers(&g.context) {
                     eprintln!("交换缓冲失败：{e}");
                 }
-                if info.animating {
-                    g.window.request_redraw();
+                match info.next {
+                    NextFrame::Vsync => g.window.request_redraw(),
+                    NextFrame::After(d) => self.wake_at = Some(now + d),
+                    NextFrame::Idle => {}
                 }
             }
             Err(e) => eprintln!("画帧失败：{e}"),
         }
     }
 
-    fn send(&self, bytes: &[u8]) {
+    fn send(&mut self, bytes: &[u8]) {
         if bytes.is_empty() {
             return;
+        }
+        if let Some(g) = &mut self.gfx {
+            // 有按键：光标常亮、闪烁重新计时
+            g.renderer.poke();
         }
         if let Some(s) = &self.shared {
             // 打字时视口回到底部
@@ -391,7 +446,7 @@ impl App {
             KeyCode::Equal => self.set_font_pt(self.font_pt + 1.0),
             KeyCode::Minus => self.set_font_pt(self.font_pt - 1.0),
             KeyCode::Digit0 => self.set_font_pt(13.0),
-            KeyCode::KeyC | KeyCode::KeyA => {
+            KeyCode::KeyC | KeyCode::KeyA | KeyCode::KeyB | KeyCode::KeyE => {
                 let Some(g) = &mut self.gfx else { return true };
                 let mut o = g.renderer.options();
                 if code == KeyCode::KeyC {
@@ -403,9 +458,19 @@ impl App {
                         CursorStyle::Underline => CursorStyle::Auto,
                     };
                     eprintln!("光标样式：{:?}", o.cursor_style);
-                } else {
+                } else if code == KeyCode::KeyA {
                     o.cursor_animation = !o.cursor_animation;
                     eprintln!("光标动画：{}", if o.cursor_animation { "开" } else { "关" });
+                } else if code == KeyCode::KeyB {
+                    o.blink = !o.blink;
+                    eprintln!("光标闪烁：{}", if o.blink { "开" } else { "关" });
+                } else {
+                    o.effect = match o.effect {
+                        CursorEffect::None => CursorEffect::Rainbow,
+                        CursorEffect::Rainbow => CursorEffect::Pulse,
+                        CursorEffect::Pulse => CursorEffect::None,
+                    };
+                    eprintln!("光标特效：{:?}", o.effect);
                 }
                 g.renderer.set_options(o);
                 self.request_redraw();
@@ -470,6 +535,21 @@ impl App {
 }
 
 impl ApplicationHandler<UserEvent> for App {
+    fn new_events(&mut self, _el: &ActiveEventLoop, cause: StartCause) {
+        if let StartCause::ResumeTimeReached { .. } = cause {
+            self.wake_at = None;
+            self.request_redraw();
+        }
+    }
+
+    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        // 有挂着的唤醒就睡到点，否则一直等事件
+        el.set_control_flow(match self.wake_at {
+            Some(t) => ControlFlow::WaitUntil(t),
+            None => ControlFlow::Wait,
+        });
+    }
+
     fn resumed(&mut self, el: &ActiveEventLoop) {
         if self.gfx.is_some() {
             return;

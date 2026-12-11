@@ -44,6 +44,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
+import java.util.zip.ZipFile
 
 /*
  * 外观（画布 04，2026-12-08 打磨稿 04a / 04b）：拆成「主题与配色」和「字体」两页。
@@ -119,10 +121,16 @@ internal fun SettingsActivity.buildAppearance(body: LinearLayout) {
 
     section(body, "强调色")
     val custom = s.appearance.accent == Settings.Accent.CUSTOM
-    segmented(body, "强调色", listOf(
-        Seg("自定义", custom) { setAccent(Settings.Accent.CUSTOM) },
-        Seg("跟随主题", !custom) { setAccent(Settings.Accent.THEME) },
-    ))
+    val customColor = Settings.parseHexColor(s.appearance.accentColor) ?: Settings.parseHexColor(Settings.DEFAULT_ACCENT_COLOR)!!
+    val themeColor = Palette.current.accent
+    optionCards(body, "强调色", listOf(
+        OptCard("自定义", hexUpper(customColor), custom, { MiniPreview(it, MiniPreview.Look.Accent(customColor)) }) {
+            setAccent(Settings.Accent.CUSTOM)
+        },
+        OptCard("跟随主题", Palette.current.name, !custom, { MiniPreview(it, MiniPreview.Look.Accent(themeColor)) }) {
+            setAccent(Settings.Accent.THEME)
+        },
+    ), top = 0, showLabel = false)
     if (custom) accentPicker(body, s)
     note(body, "全应用只有一个强调色：主按钮、选中态、焦点、运行中、键盘功能键和按键预览。光标用主题自己的光标色。" +
         if (custom) "" else "现在用「${Palette.current.name}」自带的强调色。")
@@ -140,11 +148,13 @@ internal fun SettingsActivity.buildAppearance(body: LinearLayout) {
     note(body, "只对新开的会话生效，已经开着的会话不变。")
 
     section(body, "背景")
-    segmented(body, "背景", listOf(
-        Seg("纯色", true),
-        Seg("图片", false, todo = true),
-        Seg("透明", false, todo = true),
-    ))
+    fun bg(label: String, caption: String, kind: MiniPreview.Bg, todo: Boolean) =
+        OptCard(label, caption, !todo, { MiniPreview(it, MiniPreview.Look.Background(kind)) }, todo)
+    optionCards(body, "背景", listOf(
+        bg("纯色", "主题底色", MiniPreview.Bg.SOLID, todo = false),
+        bg("图片", "还没做", MiniPreview.Bg.IMAGE, todo = true),
+        bg("透明", "还没做", MiniPreview.Bg.TRANSPARENT, todo = true),
+    ), top = 0, showLabel = false)
     group(body).let { g ->
         (g.layoutParams as LinearLayout.LayoutParams).topMargin = dp(8)
         addRow(g, row("不透明度", value = "100%", todo = true))
@@ -152,13 +162,15 @@ internal fun SettingsActivity.buildAppearance(body: LinearLayout) {
 
     section(body, "光标")
     val cursor = s.terminal.cursorStyle
-    segmented(body, "光标样式", listOf(
-        Seg("自动", cursor == Settings.CursorStyle.AUTO) { setCursor(Settings.CursorStyle.AUTO) },
-        Seg("块", cursor == Settings.CursorStyle.BLOCK) { setCursor(Settings.CursorStyle.BLOCK) },
-        Seg("柔和", cursor == Settings.CursorStyle.SOFT) { setCursor(Settings.CursorStyle.SOFT) },
-        Seg("竖线", cursor == Settings.CursorStyle.BAR) { setCursor(Settings.CursorStyle.BAR) },
-        Seg("下划线", cursor == Settings.CursorStyle.UNDERLINE) { setCursor(Settings.CursorStyle.UNDERLINE) },
-    ))
+    fun shape(label: String, caption: String, v: Settings.CursorStyle) =
+        OptCard(label, caption, cursor == v, CursorPreview.Look.Shape(v)) { setCursor(v) }
+    optionCards(body, "光标样式", listOf(
+        shape("自动", "跟程序", Settings.CursorStyle.AUTO),
+        shape("块", "实心", Settings.CursorStyle.BLOCK),
+        shape("柔和", "半透明", Settings.CursorStyle.SOFT),
+        shape("竖线", "细线", Settings.CursorStyle.BAR),
+        shape("下划线", "底线", Settings.CursorStyle.UNDERLINE),
+    ), top = 0)
     note(body, when (cursor) {
         Settings.CursorStyle.AUTO -> "由终端程序决定形状：没设过时是块，Vim 插入模式等会换成竖线。"
         Settings.CursorStyle.SOFT -> "半透明的块，加一圈细边，块里的字照常看得见。"
@@ -170,6 +182,157 @@ internal fun SettingsActivity.buildAppearance(body: LinearLayout) {
             updateSettings { it.copy(terminal = it.terminal.copy(cursorBlink = on)) }
         })
     }
+    if (s.terminal.cursorBlink) {
+        // 往右越快：滑条值 0..26 对应周期 3.0..0.4 秒，步长 0.1 秒
+        val period = s.terminal.cursorBlinkPeriodMs
+        val preview = CursorPreview(this, CursorPreview.Look.Blink(cursor, period.toLong()))
+        fun toPeriod(p: Int) = Settings.BLINK_PERIOD_MAX - p * 100
+        slider(body, "闪烁速度", BLINK_SAVE, (Settings.BLINK_PERIOD_MAX - period) / 100,
+            max = (Settings.BLINK_PERIOD_MAX - Settings.BLINK_PERIOD_MIN) / 100,
+            unit = "秒一次", leading = preview,
+            show = { "%.1f 秒".format(java.util.Locale.ROOT, toPeriod(it) / 1000f) },
+            live = { preview.blinkPeriodMs = toPeriod(it).toLong() },
+        ) { p -> updateSettings { it.copy(terminal = it.terminal.copy(cursorBlinkPeriodMs = toPeriod(p))) } }
+    }
+    val animated = s.terminal.cursorAnimation
+    group(body).let { g ->
+        (g.layoutParams as LinearLayout.LayoutParams).topMargin = dp(8)
+        addRow(g, toggleRow("移动动画", "平滑滑到新位置，关掉则直接跳", animated) { on ->
+            updateSettings { it.copy(terminal = it.terminal.copy(cursorAnimation = on)) }
+        })
+        // 拖尾依赖移动动画：动画关着时不可用（读屏读成「不可用」）
+        addRow(g, toggleRow("拖尾", if (animated) "前导角快、拖尾角慢，光标被拉长" else "要先打开移动动画",
+            s.terminal.cursorTrail && animated) { on ->
+            updateSettings { it.copy(terminal = it.terminal.copy(cursorTrail = on)) }
+        }.apply {
+            if (!animated) {
+                isEnabled = false
+                alpha = 0.5f
+                isFocusable = false
+                contentDescription = "拖尾，不可用，要先打开移动动画"
+            }
+        })
+    }
+    if (animated && s.terminal.cursorTrail) {
+        percentSlider(body, "拖尾长度", TRAIL_LENGTH_SAVE, s.terminal.cursorTrailLength, { "$it%" }) { p ->
+            updateSettings { it.copy(terminal = it.terminal.copy(cursorTrailLength = p)) }
+        }
+    }
+    group(body).let { g ->
+        (g.layoutParams as LinearLayout.LayoutParams).topMargin = dp(8)
+        val c = currentColor("cursor")
+        val swatch = View(this).apply {
+            background = rounded(c, 6f, Palette.OUTLINE, strokeDp = 1f)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        val changed = "cursor" in s.appearance.colors
+        addRow(g, row("光标颜色", subtitle = if (changed) "改过的颜色" else "主题默认", value = Settings.formatHexColor(c),
+            valueMono = true, trailing = swatch, minHeightDp = 48, key = "row:光标颜色") { editColor("cursor") }.apply {
+            (getChildAt(childCount - 1).layoutParams as LinearLayout.LayoutParams).apply { width = dp(28); height = dp(28) }
+            contentDescription = "光标颜色 ${Settings.formatHexColor(c)}，" + (if (changed) "改过" else "主题默认") + "，点按修改"
+        })
+    }
+    val effect = s.terminal.cursorEffect
+    section(body, "光标特效")
+    fun fx(label: String, caption: String, v: Settings.CursorEffect) =
+        OptCard(label, caption, effect == v, CursorPreview.Look.Effect(cursor, v)) { setCursorEffect(v) }
+    optionCards(body, "光标特效", listOf(
+        fx("无", "光标本色", Settings.CursorEffect.NONE),
+        fx("彩虹", "色相轮转", Settings.CursorEffect.RAINBOW),
+        fx("脉冲", "亮度呼吸", Settings.CursorEffect.PULSE),
+    ), top = 0, showLabel = false)
+    // 光晕和特效分开调，默认关（0）
+    percentSlider(body, "光晕", GLOW_SAVE, s.terminal.cursorGlow, { if (it == 0) "关" else "$it%" }) { p ->
+        updateSettings { it.copy(terminal = it.terminal.copy(cursorGlow = p)) }
+    }
+    note(body, "光标外一圈柔和的光晕，移动时更亮。0 是关。")
+    note(body, "拖尾、移动动画和特效只在新引擎上有效；经典引擎只跟形状、闪烁和颜色。")
+}
+
+private const val TRAIL_LENGTH_SAVE = "cursorTrailLength"
+private const val GLOW_SAVE = "cursorGlow"
+private const val BLINK_SAVE = "cursorBlinkPeriodMs"
+
+
+private fun SettingsActivity.setCursorEffect(v: Settings.CursorEffect) =
+    updateSettings { it.copy(terminal = it.terminal.copy(cursorEffect = v)) }
+
+/** 0–100% 的滑条（拖尾长度、光晕）。 */
+private fun SettingsActivity.percentSlider(
+    body: LinearLayout,
+    label: String,
+    saveKey: String,
+    current: Int,
+    show: (Int) -> String,
+    save: (Int) -> Unit,
+) = slider(body, label, saveKey, current, max = 100, unit = "百分比", show = show, save = save)
+
+/**
+ * 0..[max] 的滑条，写法照字号滑条：拖动时松手才存，方向键 / 读屏一格一格调时停 400ms 再存。
+ * [saveKey] 是防抖用的键，[show] 把数值变成显示的文字，[live] 拖动中每一格都调（更新预览），[save] 写设置；
+ * [leading] 放在标题左边（比如闪烁预览）。
+ */
+private fun SettingsActivity.slider(
+    body: LinearLayout,
+    label: String,
+    saveKey: String,
+    current: Int,
+    max: Int,
+    unit: String,
+    show: (Int) -> String,
+    leading: View? = null,
+    live: (Int) -> Unit = {},
+    save: (Int) -> Unit,
+) {
+    val value = text(show(current), 14f, Palette.TEXT, mono = true).apply { gravity = Gravity.END }
+    var tracking = false
+    val tint = android.content.res.ColorStateList.valueOf(Palette.ACCENT_FG)
+    val bar = SeekBar(this).apply {
+        tag = "seek:$label"
+        min = 0
+        this.max = max
+        progress = current.coerceIn(0, max)
+        progressTintList = tint
+        thumbTintList = tint
+        progressBackgroundTintList = android.content.res.ColorStateList.valueOf(Palette.BAR_BORDER)
+        contentDescription = "$label，$unit"
+        setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar, p: Int, fromUser: Boolean) {
+                value.text = show(p)
+                live(p)
+                if (fromUser && !tracking) debounce(saveKey, 400) { save(p) }
+            }
+            override fun onStartTrackingTouch(sb: SeekBar) { tracking = true }
+            override fun onStopTrackingTouch(sb: SeekBar) {
+                tracking = false
+                cancelDebounced(saveKey)
+                save(sb.progress)
+                releaseRender()
+            }
+        })
+        setOnFocusChangeListener { _, has -> if (!has) { flushDebounced(saveKey); releaseRender() } }
+        accessibilityDelegate = object : View.AccessibilityDelegate() {
+            override fun sendAccessibilityEvent(host: View, eventType: Int) {
+                super.sendAccessibilityEvent(host, eventType)
+                if (eventType == AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUS_CLEARED) {
+                    host.post { flushDebounced(saveKey); releaseRender() }
+                }
+            }
+        }
+    }
+    // 拖动中或有焦点时挡住整页重建；和取色器等已经登记的挡板合在一起
+    val previous = holdRender
+    holdRender = { previous?.invoke() == true || tracking || bar.isFocused || bar.isAccessibilityFocused }
+    body.addView(LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        background = rounded(Palette.BAR, 12f, Palette.BAR_BORDER)
+        setPadding(dp(14), 0, dp(14), 0)
+        if (leading != null) addView(leading, lp(dp(44), dp(30), end = dp(10)))
+        addView(text(label, 14f, Palette.TEXT))
+        addView(bar, lp(0, dp(44), 1f, start = dp(8), end = dp(8)))
+        addView(value.apply { maxLines = 1 }, lp(dp(56), WRAP))
+    }, lp(top = dp(8)))
 }
 
 private fun SettingsActivity.setAccent(a: Settings.Accent) =
@@ -576,7 +739,7 @@ internal fun SettingsActivity.buildFont(body: LinearLayout) {
     if (current != Settings.FONT_BUILTIN && store.fontFile(current) == null) {
         note(body, "找不到配置文件里写的字体「$current」，终端用的是内置字体。")
     }
-    body.addView(button("+ 导入字体 (.ttf / .otf)", BtnStyle.DASHED) { pickFont() }, lp(top = dp(10)))
+    body.addView(button("+ 导入字体 (.ttf / .otf / .zip)", BtnStyle.DASHED) { pickFont() }, lp(top = dp(10)))
     note(body, "等宽字体效果最好；用 Nerd Font 可以显示提示符里的图标。")
 
     section(body, "字号")
@@ -682,46 +845,185 @@ private fun SettingsActivity.pickFont() {
 
 private class ImportError(message: String) : IOException(message)
 
-/** 导入字体：复制进 fonts/，校验能加载，成功后设为当前字体。IO 在后台线程。 */
+private data class ZipFontEntry(
+    val entryName: String,
+    val fileName: String,
+    val safeName: String,
+    val folder: String?,
+)
+
+/** 导入字体：支持单文件 .ttf/.otf 与包含多个字体的 .zip 压缩包。IO 在后台线程。 */
 internal fun SettingsActivity.importFont(uri: Uri) {
     ui.launch {
-        val result = withContext(Dispatchers.IO) { runCatching { copyFont(uri) } }
-        result.onSuccess { name ->
-            selectFont(name)
-            toast("已导入并使用 ${name.substringBeforeLast('.')}")
-        }.onFailure {
-            toast(if (it is ImportError) it.message.orEmpty() else "导入失败：${it.message ?: it.javaClass.simpleName}")
+        val display = withContext(Dispatchers.IO) { resolveDisplayName(uri) }
+        if (display.substringAfterLast('.', "").lowercase() == "zip") {
+            importFontZip(uri)
+            return@launch
         }
-        requestRender()
+        val result = withContext(Dispatchers.IO) { runCatching { copyFont(uri, display) } }
+        finishFontImport(result)
     }
 }
 
-private const val MAX_FONT_BYTES = 64L * 1024 * 1024
+private fun SettingsActivity.finishFontImport(result: Result<String>) {
+    result.onSuccess { name ->
+        selectFont(name)
+        toast("已导入并使用 ${name.substringBeforeLast('.')}")
+    }.onFailure {
+        toast(if (it is ImportError) it.message.orEmpty() else "导入失败：${it.message ?: it.javaClass.simpleName}")
+    }
+    requestRender()
+}
 
-private fun SettingsActivity.copyFont(uri: Uri): String {
-    val display = runCatching {
-        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-            if (c.moveToFirst()) c.getString(0) else null
-        }
-    }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/') ?: ""
-    val name = safeFontName(display) ?: throw ImportError("只支持 .ttf / .otf 字体文件")
-    val dir = store.fontsDir.apply { mkdirs() }
-    val tmp = File(dir, ".import.tmp")
-    try {
-        val input = contentResolver.openInputStream(uri) ?: throw ImportError("读不了这个文件")
-        input.use { ins ->
-            tmp.outputStream().use { out ->
-                val buf = ByteArray(64 * 1024)
-                var total = 0L
-                while (true) {
-                    val n = ins.read(buf)
-                    if (n < 0) break
-                    total += n
-                    if (total > MAX_FONT_BYTES) throw ImportError("字体文件太大（超过 64 MB）")
-                    out.write(buf, 0, n)
+private fun SettingsActivity.importFontZip(uri: Uri) {
+    ui.launch {
+        val tmpZip = File(cacheDir, "font-import-${System.nanoTime()}.zip.tmp")
+        val scan = withContext(Dispatchers.IO) {
+            runCatching {
+                val input = contentResolver.openInputStream(uri) ?: throw ImportError("读不了这个文件")
+                input.use { ins -> copyBounded(ins, tmpZip, MAX_ZIP_BYTES, "压缩包太大（超过 128 MB）") }
+                scanZipFonts(tmpZip).also {
+                    if (it.isEmpty()) throw ImportError("压缩包里没有 .ttf / .otf 字体文件")
                 }
             }
         }
+        scan.onFailure {
+            withContext(Dispatchers.IO) { tmpZip.delete() }
+            finishFontImport(Result.failure(it))
+            return@launch
+        }
+        val entries = scan.getOrThrow()
+        if (entries.size == 1) {
+            val result = withContext(Dispatchers.IO) {
+                try {
+                    runCatching { extractZipFont(tmpZip, entries.first()) }
+                } finally {
+                    tmpZip.delete()
+                }
+            }
+            finishFontImport(result)
+            return@launch
+        }
+        pickZipFont(tmpZip, entries)
+    }
+}
+
+private fun SettingsActivity.pickZipFont(tmpZip: File, entries: List<ZipFontEntry>) {
+    var picked = false
+    val sheet = Sheet(this, bottom = true)
+        .title("选择要导入的字体")
+        .message("压缩包里有 ${entries.size} 个字体，选一个导入并使用（终端推荐带 Regular / Mono 的常规字重）。")
+        .onCancel { ui.launch(Dispatchers.IO) { tmpZip.delete() } }
+    val list = column()
+    entries.forEachIndexed { i, entry ->
+        val sub = listOfNotNull(entry.folder, entry.safeName.substringAfterLast('.').uppercase()).joinToString(" · ")
+        list.addView(row(entry.fileName.substringBeforeLast('.'), sub, minHeightDp = 48) {
+            picked = true
+            sheet.dismiss()
+            ui.launch {
+                val result = withContext(Dispatchers.IO) {
+                    try {
+                        runCatching { extractZipFont(tmpZip, entry) }
+                    } finally {
+                        tmpZip.delete()
+                    }
+                }
+                finishFontImport(result)
+            }
+        }, lp(top = if (i > 0) dp(2) else 0))
+    }
+    sheet.content.addView(list, lp())
+    sheet.buttons(Triple("取消", BtnStyle.OUTLINE) {
+        if (!picked) ui.launch(Dispatchers.IO) { tmpZip.delete() }
+    })
+    sheet.show()
+}
+
+private const val MAX_FONT_BYTES = 64L * 1024 * 1024
+private const val MAX_ZIP_BYTES = 128L * 1024 * 1024
+private const val MAX_ZIP_ENTRIES = 500
+
+private fun SettingsActivity.resolveDisplayName(uri: Uri): String = runCatching {
+    contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+        if (c.moveToFirst()) c.getString(0) else null
+    }
+}.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/') ?: ""
+
+private fun scanZipFonts(zipFile: File): List<ZipFontEntry> =
+    ZipFile(zipFile).use { zip ->
+        val out = mutableListOf<ZipFontEntry>()
+        val enum = zip.entries()
+        var scanned = 0
+        while (enum.hasMoreElements() && scanned < MAX_ZIP_ENTRIES) {
+            val e = enum.nextElement()
+            scanned++
+            if (e.isDirectory) continue
+            val name = e.name
+            if (name.startsWith("__MACOSX/") || name.contains("/__MACOSX/")) continue
+            val base = name.substringAfterLast('/')
+            if (base.startsWith("._")) continue
+            val safe = safeFontName(base) ?: continue
+            if (e.size > MAX_FONT_BYTES) continue
+            val folder = name.substringBeforeLast('/', "").takeIf { it.isNotEmpty() }
+            out.add(ZipFontEntry(name, base, safe, folder))
+        }
+        out.sortedWith(compareBy<ZipFontEntry>({ fontWeightScore(it.fileName) }, { it.fileName.lowercase() }, { it.entryName.lowercase() }))
+    }
+
+/** 终端偏好：Mono + Regular 最前，其次 Regular（非斜体），其次 Mono，其余按字母序。 */
+private fun fontWeightScore(fileName: String): Int {
+    val lower = fileName.lowercase()
+    val isRegular = "regular" in lower
+    val isMono = "mono" in lower
+    val isItalic = "italic" in lower || "oblique" in lower
+    return when {
+        isMono && isRegular && !isItalic -> 0
+        isRegular && !isItalic -> 1
+        isMono && !isItalic -> 2
+        !isItalic -> 3
+        else -> 4
+    }
+}
+
+private fun SettingsActivity.extractZipFont(zipFile: File, entry: ZipFontEntry): String {
+    val dir = store.fontsDir.apply { mkdirs() }
+    return validateAndSaveFont(dir, entry.safeName) { tmp ->
+        ZipFile(zipFile).use { zip ->
+            val ze = zip.getEntry(entry.entryName) ?: throw ImportError("压缩包里找不到这个字体")
+            zip.getInputStream(ze).use { ins ->
+                copyBounded(ins, tmp, MAX_FONT_BYTES, "字体文件太大（超过 64 MB）")
+            }
+        }
+    }
+}
+
+private fun SettingsActivity.copyFont(uri: Uri, display: String): String {
+    val name = safeFontName(display) ?: throw ImportError("只支持 .ttf / .otf / .zip 文件")
+    val dir = store.fontsDir.apply { mkdirs() }
+    return validateAndSaveFont(dir, name) { tmp ->
+        val input = contentResolver.openInputStream(uri) ?: throw ImportError("读不了这个文件")
+        input.use { ins -> copyBounded(ins, tmp, MAX_FONT_BYTES, "字体文件太大（超过 64 MB）") }
+    }
+}
+
+private fun copyBounded(ins: InputStream, dst: File, maxBytes: Long, tooLargeMsg: String) {
+    dst.outputStream().use { out ->
+        val buf = ByteArray(64 * 1024)
+        var total = 0L
+        while (true) {
+            val n = ins.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > maxBytes) throw ImportError(tooLargeMsg)
+            out.write(buf, 0, n)
+        }
+    }
+}
+
+private fun validateAndSaveFont(dir: File, name: String, writeTo: (File) -> Unit): String {
+    val tmp = File(dir, ".import.tmp")
+    try {
+        writeTo(tmp)
         // 先用平台的字体解析器严格检查一遍，再按终端的方式加载
         runCatching { Font.Builder(tmp).build() }.getOrElse { throw ImportError("这个文件不是能用的字体") }
         val target = uniqueFile(dir, name)

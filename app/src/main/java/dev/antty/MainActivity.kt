@@ -283,7 +283,7 @@ class MainActivity : Activity() {
                 if (current?.isNewEngine == true && pinchDp != null) sizeChip.show(cols, rows)
             }
             onSelectionChanged = { bounds -> selectionOverlay.refresh(bounds) }
-            onImeText = { text -> current?.writeText(text) }
+            onImeText = { text -> engineView.poke(); current?.writeText(text) }
         }
         frame.addView(engineView, FrameLayout.LayoutParams(MATCH, MATCH))
         selectionOverlay = SelectionOverlay(context, engineView) { text -> copyToClipboard(text) }
@@ -388,6 +388,7 @@ class MainActivity : Activity() {
         if (text.isEmpty()) return
         val entry = current ?: return
         if (entry.isNewEngine) {
+            engineView.poke()
             entry.withEngineHandle { h ->
                 if ('\n' in text) NativeEngine.sessionPaste(h, text)
                 else NativeEngine.sessionWrite(h, text.toByteArray())
@@ -821,8 +822,14 @@ class MainActivity : Activity() {
         // 经典引擎：自绘光标；新引擎：GPU 弹簧光标（形状与 DECSCUSR 同步）
         cursorView.style = t.cursorStyle
         cursorView.blink = t.cursorBlink
-        if (old == null || old.cursorStyle != t.cursorStyle) {
-            engineView.setCursor(t.cursorStyle, animate = true)
+        cursorView.blinkPeriodMs = t.cursorBlinkPeriodMs.toLong()
+        // 新引擎：任何光标相关设置变了都整体同步（形状、闪烁、速度、移动动画、拖尾、特效）
+        if (old == null || old.cursorStyle != t.cursorStyle || old.cursorBlink != t.cursorBlink ||
+            old.cursorBlinkPeriodMs != t.cursorBlinkPeriodMs || old.cursorAnimation != t.cursorAnimation ||
+            old.cursorTrail != t.cursorTrail || old.cursorTrailLength != t.cursorTrailLength ||
+            old.cursorEffect != t.cursorEffect || old.cursorGlow != t.cursorGlow
+        ) {
+            engineView.setCursor(t)
         }
     }
 
@@ -882,6 +889,7 @@ class MainActivity : Activity() {
     private fun sendEngineKey(keyCode: Int, meta: Int, down: Boolean, repeat: Boolean): Boolean {
         val entry = current?.takeIf { it.isNewEngine } ?: return false
         if (down && engineView.selecting) engineView.clearSelection()
+        if (down) engineView.poke()
         val action = if (down) KeyEvent.ACTION_DOWN else KeyEvent.ACTION_UP
         val e = KeyEvent(0, 0, action, keyCode, 0, meta)
         val noMods = meta and (KeyEvent.META_CTRL_MASK or KeyEvent.META_ALT_MASK or KeyEvent.META_META_MASK).inv()
@@ -964,6 +972,7 @@ class MainActivity : Activity() {
             val text = clip.getItemAt(0)?.coerceToText(this@MainActivity)?.toString() ?: return
             val entry = current ?: return
             if (entry.isNewEngine) {
+                engineView.poke()
                 entry.withEngineHandle { NativeEngine.sessionPaste(it, text) }
             } else {
                 terminal.mEmulator?.paste(text)

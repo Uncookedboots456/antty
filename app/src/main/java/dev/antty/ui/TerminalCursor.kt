@@ -39,6 +39,10 @@ class TerminalCursor(context: Context, private val terminal: TerminalView) : Vie
     var blink: Boolean = true
         set(v) { if (field != v) { field = v; touch() } }
 
+    /** 闪烁一个完整周期的毫秒数（设置里的闪烁速度）。 */
+    var blinkPeriodMs: Long = CursorBlink.PERIOD_MS
+        set(v) { if (field != v) { field = v; touch() } }
+
     /** 主屏在前台时才闪；不在前台停在常亮，不再定时重画。 */
     var active: Boolean = false
         set(v) { if (field != v) { field = v; touch() } }
@@ -214,7 +218,7 @@ class TerminalCursor(context: Context, private val terminal: TerminalView) : Vie
         }
         val animate = blink && active
         val since = SystemClock.uptimeMillis() - lastActivity
-        val a = if (animate) CursorBlink.alpha(since) else 1f
+        val a = if (animate) CursorBlink.alpha(since, blinkPeriodMs) else 1f
         if (a > 0f) when (s.kind) {
             Kind.BLOCK -> {
                 fill.color = withAlpha(s.color, a)
@@ -239,7 +243,7 @@ class TerminalCursor(context: Context, private val terminal: TerminalView) : Vie
             }
         }
         if (!animate) return
-        when (val d = CursorBlink.nextFrameDelay(since)) {
+        when (val d = CursorBlink.nextFrameDelay(since, blinkPeriodMs)) {
             0L -> postOnAnimation(tick)
             -1L -> Unit
             else -> postDelayed(tick, d)
