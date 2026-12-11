@@ -1,0 +1,62 @@
+Fix link2symlink on arm64 (and other architectures without the legacy
+symlink(2) syscall) by translating link/linkat to symlinkat(AT_FDCWD, ...)
+when PR_symlink is unavailable.  Also compute the intermediate path
+when link() is called on a regular (non-.l2s.) symlink instead of
+leaving intermediate/final uninitialized.
+
+--- a/src/extension/link2symlink/link2symlink.c
++++ b/src/extension/link2symlink/link2symlink.c
+@@ -7,6 +7,7 @@
+ #include <sys/stat.h>  /* lstat(2), */
+ #include <errno.h>     /* E*, */
+ #include <limits.h>    /* PATH_MAX, */
++#include <fcntl.h>     /* AT_FDCWD, */
+ 
+ #include "extension/extension.h"
+ #include "tracee/tracee.h"
+@@ -87,7 +88,8 @@
+ 
+ 		if (strncmp(name, PREFIX, strlen(PREFIX)) == 0)
+ 			first_link = 0;
+-	} else {
++	}
++	if (first_link) {
+ 		/* compute new name */
+ 		if (strlen(PREFIX) + strlen(original) + 5 >= PATH_MAX)
+ 			return -ENAMETOOLONG;
+@@ -510,7 +512,13 @@
+ 			if (status < 0)
+ 				return status;
+ 
+-			set_sysnum(tracee, PR_symlink);
++			if (detranslate_sysnum(get_abi(tracee), PR_symlink) == SYSCALL_AVOIDER) {
++				poke_reg(tracee, SYSARG_3, peek_reg(tracee, CURRENT, SYSARG_2));
++				poke_reg(tracee, SYSARG_2, (word_t) AT_FDCWD);
++				set_sysnum(tracee, PR_symlinkat);
++			} else {
++				set_sysnum(tracee, PR_symlink);
++			}
+ 			break;
+ 
+ 		case PR_linkat:
+@@ -534,11 +542,17 @@
+ 			if (status < 0)
+ 				return status;
+ 
+-			poke_reg(tracee, SYSARG_1, peek_reg(tracee, CURRENT, SYSARG_2));
+-			poke_reg(tracee, SYSARG_2, peek_reg(tracee, CURRENT, SYSARG_4));
+-
+-			set_sysnum(tracee, PR_symlink);
++			if (detranslate_sysnum(get_abi(tracee), PR_symlink) == SYSCALL_AVOIDER) {
++				poke_reg(tracee, SYSARG_1, peek_reg(tracee, CURRENT, SYSARG_2));
++				poke_reg(tracee, SYSARG_2, (word_t) AT_FDCWD);
++				poke_reg(tracee, SYSARG_3, peek_reg(tracee, CURRENT, SYSARG_4));
++				set_sysnum(tracee, PR_symlinkat);
++			} else {
++				poke_reg(tracee, SYSARG_1, peek_reg(tracee, CURRENT, SYSARG_2));
++				poke_reg(tracee, SYSARG_2, peek_reg(tracee, CURRENT, SYSARG_4));
++				set_sysnum(tracee, PR_symlink);
++			}
+ 			break;
+ 
+ 		default:
