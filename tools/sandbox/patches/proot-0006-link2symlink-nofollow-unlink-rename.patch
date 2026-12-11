@@ -1,0 +1,322 @@
+link2symlink: keep fake hard links consistent for dpkg on arm64.
+
+* The TRANSLATED_PATH hook replaced every path that is a fake hard
+  link with the shared content file, even when the syscall does not
+  follow the final component.  dpkg backs up its database with
+  unlink("status-old") + link("status", "status-old"): the unlink
+  then deleted the content shared with "status", leaving it dangling,
+  and the next link() failed.  Pass deref_final to the extensions and
+  skip the substitution for unlink/unlinkat/rename/renameat/renameat2/
+  link/linkat when it is false.
+
+* rmdir(2) is unlinkat(AT_REMOVEDIR) on arm64.  dpkg tries rmdir()
+  before unlink() when removing "*.dpkg-tmp": the link count was
+  decremented (and the content deleted) although rmdir fails with
+  ENOTDIR.  Ignore unlinkat(AT_REMOVEDIR).
+
+* Don't decrement the target's link count when the rename source does
+  not exist (the rename fails), nor for renameat2 with flags
+  (RENAME_NOREPLACE never replaces, RENAME_EXCHANGE removes nothing).
+  renameat2 was not handled at all.
+
+* A dangling fake link (content already gone) is reported as the
+  plain symlink it is by the stat family (it used to fail with ENOENT)
+  and can be unlinked, so dpkg can clean up after the bugs above.
+
+* statx(2) results were overwritten with a 'struct stat', whose layout
+  differs (stx_nlink got st_mode, stx_mode got garbage).  Only patch
+  stx_nlink: the path already resolves to the final file.
+
+* Return -errno instead of -1 (which reads as EPERM) when a libc call
+  fails inside the extension.
+
+--- a/src/path/path.c
++++ b/src/path/path.c
+@@ -385,7 +385,7 @@
+ 	VERBOSE(tracee, 2, "vpid %" PRIu64 ":          -> \"%s\"",
+ 		tracee != NULL ? tracee->vpid : 0, result);
+ 
+-	status = notify_extensions(tracee, TRANSLATED_PATH, (intptr_t) result, 0);
++	status = notify_extensions(tracee, TRANSLATED_PATH, (intptr_t) result, (intptr_t) deref_final);
+ 	if (status < 0)
+ 		return status;
+ 
+--- a/src/extension/link2symlink/link2symlink.c
++++ b/src/extension/link2symlink/link2symlink.c
+@@ -7,6 +7,8 @@
+ #include <errno.h>     /* E*, */
+ #include <limits.h>    /* PATH_MAX, */
+ #include <fcntl.h>     /* AT_FDCWD, */
++#include <stddef.h>    /* offsetof, */
++#include <stdint.h>    /* uint32_t, */
+ 
+ #include "extension/extension.h"
+ #include "tracee/tracee.h"
+@@ -30,7 +32,7 @@
+ 
+ 	size = readlink(symlink, value, PATH_MAX);
+ 	if (size < 0)
+-		return size;
++		return -errno;
+ 	if (size >= PATH_MAX)
+ 		return -ENAMETOOLONG;
+ 	value[size] = '\0';
+@@ -69,7 +71,7 @@
+ 	/* Sanity check: directories can't be linked.  */
+ 	status = lstat(original, &statl);
+ 	if (status < 0)
+-		return status;
++		return -errno;
+ 	if (S_ISDIR(statl.st_mode))
+ 		return -EPERM;
+ 
+@@ -118,17 +120,17 @@
+ 		strcat(final, ".0002");
+ 		status = rename(original, final);
+ 		if (status < 0)
+-			return status;
++			return -errno;
+ 
+ 		/* Symlink the intermediate to the final file.  */
+ 		status = symlink(final, intermediate);
+ 		if (status < 0)
+-			return status;
++			return -errno;
+ 
+ 		/* Symlink the original path to the intermediate one.  */
+ 			status = symlink(intermediate, original);
+ 			if (status < 0)
+-			return status;
++			return -errno;
+ 	} else {
+ 		/*Move the original content to new location, by incrementing count at end of path. */
+ 		size = my_readlink(intermediate, final);
+@@ -143,15 +145,15 @@
+ 
+ 		status = rename(final, new_final);
+ 		if (status < 0)
+-			return status;
++			return -errno;
+ 		strcpy(final, new_final);
+ 		/* Symlink the intermediate to the final file.  */
+ 		status = unlink(intermediate);
+ 		if (status < 0)
+-			return status;
++			return -errno;
+ 		status = symlink(final, intermediate);
+ 		if (status < 0)
+-			return status;
++			return -errno;
+ 	}
+ 
+ 	status = set_sysarg_path(tracee, intermediate, sysarg);
+@@ -162,6 +164,22 @@
+ }
+ 
+ 
++/* Whether the path in @tracee's @sysarg exists (without following
++ * it).  rename(2) of a missing source fails, so the link count of
++ * the target must not be touched.  */
++static bool path_exists(Tracee *tracee, Reg sysarg)
++{
++	char path[PATH_MAX];
++	struct stat statl;
++	ssize_t size;
++
++	size = read_string(tracee, path, peek_reg(tracee, CURRENT, sysarg), PATH_MAX);
++	if (size < 0 || size >= PATH_MAX)
++		return false;
++
++	return lstat(path, &statl) == 0;
++}
++
+ /* If path points a file that is a symlink to a file that begins
+  *   with PREFIX, let the file be deleted, but also delete the
+  *   symlink that was created and decremnt the count that is tacked
+@@ -208,9 +226,11 @@
+ 	if (strncmp(name, PREFIX, strlen(PREFIX)) != 0)
+ 		return 0;
+ 
++	/* A dangling fake link (its content is already gone):
++	 * nothing to count, let it be removed.  */
+ 	size = my_readlink(intermediate, final);
+ 	if (size < 0)
+-		return size;
++		return 0;
+ 
+ 	link_count = atoi(final + strlen(final) - 4);
+ 	link_count--;
+@@ -222,26 +242,26 @@
+ 
+ 		status = rename(final, new_final);
+ 		if (status < 0)
+-			return status;
++			return -errno;
+ 
+ 		strcpy(final, new_final);
+ 
+ 		/* Symlink the intermediate to the final file.  */
+ 		status = unlink(intermediate);
+ 		if (status < 0)
+-			return status;
++			return -errno;
+ 
+ 		status = symlink(final, intermediate);
+ 		if (status < 0)
+-			return status;
++			return -errno;
+ 	} else {
+ 		/* If it is the last, delete the intermediate and final */
+ 		status = unlink(intermediate);
+-		if (status < 0)
+-			return status;
++		if (status < 0 && errno != ENOENT)
++			return -errno;
+ 		status = unlink(final);
+-		if (status < 0)
+-			return status;
++		if (status < 0 && errno != ENOENT)
++			return -errno;
+ 	}
+ 
+ 	return 0;
+@@ -329,9 +349,13 @@
+ 		if (!S_ISLNK(statl.st_mode))
+ 			return 0;
+ 
++		/* Only the link count is faked here: when the fake
++		 * link is dangling (its content is gone), report it
++		 * as the plain symlink it is so that it can be
++		 * removed, instead of failing the call.  */
+ 		size = my_readlink(original, intermediate);
+ 		if (size < 0)
+-			return size;
++			return 0;
+ 
+ 		name = strrchr(intermediate, '/');
+ 		if (name == NULL)
+@@ -344,19 +368,30 @@
+ 
+ 		intermediate_proc: size = my_readlink(intermediate, final);
+ 		if (size < 0)
+-			return size;
++			return 0;
+ 
+ 		final_proc: status = lstat(final,&finalStat);
+ 		if (status < 0)
+-			return -errno;
++			return 0;
+ 
+ 		finalStat.st_nlink = atoi(final + strlen(final) - 4);
+ 
++		/* statx(2) doesn't use the 'stat' layout: the path
++		 * already resolves to the final file, so only the
++		 * link count has to be faked.  */
++		if (sysnum == PR_statx) {
++			uint32_t nlink = finalStat.st_nlink;
++			status = write_data(tracee,
++				peek_reg(tracee, ORIGINAL, SYSARG_5) + offsetof(struct statx, stx_nlink),
++				&nlink, sizeof(nlink));
++			if (status < 0)
++				return status;
++			return 0;
++		}
++
+ 		/* Get the address of the 'stat' structure.  */
+ 		if (sysnum == PR_fstatat64 || sysnum == PR_newfstatat)
+ 			sysarg_stat = SYSARG_3;
+-		else if (sysnum == PR_statx)
+-			sysarg_stat = SYSARG_5;
+ 		else
+ 			sysarg_stat = SYSARG_2;
+ 
+@@ -418,7 +453,7 @@
+  * occurred.  See ExtensionEvent for the meaning of @data1 and @data2.
+  */
+ int link2symlink_callback(Extension *extension, ExtensionEvent event,
+-			intptr_t data1, intptr_t data2 UNUSED)
++			intptr_t data1, intptr_t data2)
+ {
+ 	int status;
+ 
+@@ -441,6 +476,7 @@
+ 			{ PR_stat64,		FILTER_SYSEXIT },
+ 			{ PR_rename,		FILTER_SYSEXIT },
+ 			{ PR_renameat,		FILTER_SYSEXIT },
++			{ PR_renameat2,		FILTER_SYSEXIT },
+ 			FILTERED_SYSNUM_END,
+ 		};
+ 		extension->filtered_sysnums = filtered_sysnums;
+@@ -456,6 +492,9 @@
+ 			 *If newpath is a psuedo hard link decrement the link count.
+ 			 */
+ 
++			if (!path_exists(tracee, SYSARG_1))
++				break;
++
+ 			status = decrement_link_count(tracee, SYSARG_2);
+ 			if (status < 0)
+ 				return status;
+@@ -467,6 +506,23 @@
+ 			 *If newpath is a psuedo hard link decrement the link count.
+ 			 */
+ 
++			if (!path_exists(tracee, SYSARG_2))
++				break;
++
++			status = decrement_link_count(tracee, SYSARG_4);
++			if (status < 0)
++				return status;
++
++			break;
++
++		case PR_renameat2:
++			/* Same as renameat(2).  With RENAME_NOREPLACE the
++			 * target is never replaced, and RENAME_EXCHANGE
++			 * removes nothing: link counts don't change.  */
++			if (peek_reg(tracee, ORIGINAL, SYSARG_5) != 0
++			    || !path_exists(tracee, SYSARG_2))
++				break;
++
+ 			status = decrement_link_count(tracee, SYSARG_4);
+ 			if (status < 0)
+ 				return status;
+@@ -491,7 +547,12 @@
+ 			 *   with PREFIX, let the file be deleted, but also delete the
+ 			 *   symlink that was created and decremnt the count that is tacked
+ 			 *   to end of original file.
++			 *
++			 * rmdir(2) is unlinkat(AT_REMOVEDIR) on arm64: it
++			 * fails on a fake link (ENOTDIR), nothing is removed.
+ 			 */
++			if ((peek_reg(tracee, ORIGINAL, SYSARG_3) & AT_REMOVEDIR) != 0)
++				break;
+ 
+ 			status = decrement_link_count(tracee, SYSARG_2);
+ 			if (status < 0)
+@@ -566,6 +627,25 @@
+ 	}
+ 
+ 	case TRANSLATED_PATH:
++		/* unlink, rename and link act on the fake hard link
++		 * itself (the final component is not dereferenced):
++		 * substituting the shared content file here would make
++		 * unlink(2) delete the content of every other link and
++		 * rename(2) overwrite it in place.  */
++		if (!(bool) data2) {
++			switch (get_sysnum(TRACEE(extension), ORIGINAL)) {
++			case PR_unlink:
++			case PR_unlinkat:
++			case PR_rename:
++			case PR_renameat:
++			case PR_renameat2:
++			case PR_link:
++			case PR_linkat:
++				return 0;
++			default:
++				break;
++			}
++		}
+ 		translated_path((char *) data1);
+ 		return 0;
+ 
