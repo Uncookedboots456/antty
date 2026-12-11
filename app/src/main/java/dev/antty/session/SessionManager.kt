@@ -6,6 +6,7 @@ import com.termux.terminal.TerminalSessionClient
 import dev.antty.bridge.ApprovalCenter
 import dev.antty.bridge.BridgeServer
 import dev.antty.bridge.HostExecutor
+import dev.antty.engine.NativeEngine
 import dev.antty.sandbox.ProotCommand
 import dev.antty.sandbox.RootPath
 import dev.antty.sandbox.RootfsInstaller
@@ -24,7 +25,7 @@ import kotlinx.coroutines.launch
 import java.util.UUID
 
 /**
- * 进程内唯一的会话管理：设置、审批中心、桥接、所有终端会话。
+ * 进程内唯一的会话管理：设置、审批中心、桥接、所有终端会话（同时支持经典 Termux 与新引擎 libghostty-vt）。
  * 会话由 [SessionService] 托着，界面关掉后继续运行（画布 09 屏的守护进程雏形）。
  */
 class SessionManager private constructor(context: Context) {
@@ -88,15 +89,85 @@ class SessionManager private constructor(context: Context) {
     }
 
     /**
-     * 一个会话。[name] 是标签上显示的名字（打磨稿 01）：发行版名，第一个是「Debian」，
-     * 之后是「Debian 2」「Debian 3」…，见 [SessionNames.next]。
+     * 一个终端会话：经典引擎持有 [session]，新引擎持有受锁保护的 native 引用计数句柄。
+     * [name] 是标签上显示的名字（打磨稿 01）：发行版名，第一个是「Debian」，之后「Debian 2」「Debian 3」…。
      */
-    class Entry(val id: String, val session: TerminalSession, val name: String)
+    class Entry private constructor(
+        val id: String,
+        val name: String,
+        val session: TerminalSession?,
+        engineHandle: Long,
+    ) {
+        val isNewEngine: Boolean get() = session == null
+
+        private val handleLock = Any()
+        private var _engineHandle: Long = engineHandle
+        private var _engineExited: Boolean = false
+
+        /** 新引擎回调（都在 native 读线程触发；由当前前台 MainActivity 绑定，销毁时清空以防泄漏 Activity）。 */
+        @Volatile var onEngineOutput: (() -> Unit)? = null
+        @Volatile var onEngineExit: ((Int) -> Unit)? = null
+
+        /** 多拿一份新引擎引用（会话已释放时返回 0）；调用方用完须 [NativeEngine.sessionRelease]。 */
+        fun retainEngineHandle(): Long = synchronized(handleLock) {
+            if (_engineHandle == 0L || _engineExited) 0L else NativeEngine.sessionRetain(_engineHandle)
+        }
+
+        /** 在安全持有一份引用的前提下访问新引擎句柄。 */
+        inline fun <R> withEngineHandle(block: (Long) -> R): R? {
+            val h = retainEngineHandle()
+            if (h == 0L) return null
+            return try {
+                block(h)
+            } finally {
+                NativeEngine.sessionRelease(h)
+            }
+        }
+
+        /** 往终端写入一段纯文本（经典 / 新引擎统一入口）。 */
+        fun writeText(text: String) {
+            val classic = session
+            if (classic != null) {
+                classic.write(text)
+            } else {
+                withEngineHandle { NativeEngine.sessionWrite(it, text.toByteArray()) }
+            }
+        }
+
+        /** 登记初始句柄；若子进程在登记前就已经退出，立即释放并返回 false。 */
+        internal fun setInitialEngineHandle(h: Long): Boolean {
+            val alreadyExited = synchronized(handleLock) {
+                if (_engineExited) true
+                else {
+                    _engineHandle = h
+                    false
+                }
+            }
+            if (alreadyExited) NativeEngine.sessionRelease(h)
+            return !alreadyExited
+        }
+
+        /** 标记退出并释放 SessionManager 自己持有的那份引用（幂等）。 */
+        internal fun releaseOwnerHandle() {
+            val h = synchronized(handleLock) {
+                _engineExited = true
+                val cur = _engineHandle
+                _engineHandle = 0L
+                cur
+            }
+            if (h != 0L) NativeEngine.sessionRelease(h)
+        }
+
+        companion object {
+            fun classic(id: String, session: TerminalSession, name: String) = Entry(id, name, session, 0L)
+            fun engine(id: String, name: String) = Entry(id, name, null, 0L)
+        }
+    }
 
     private val _sessions = mutableListOf<Entry>()
     val sessions: List<Entry> get() = synchronized(_sessions) { _sessions.toList() }
 
-    /** [client] 是界面层的 TerminalSessionClient；会话结束时会收到 onSessionFinished。 */
+    /** 新建经典引擎会话。[client] 是界面层的 TerminalSessionClient；会话结束时会收到 onSessionFinished。 */
     fun create(client: TerminalSessionClient): Entry {
         val id = UUID.randomUUID().toString().take(8)
         val token = prepare(id)
@@ -111,8 +182,55 @@ class SessionManager private constructor(context: Context) {
         )
         val entry = synchronized(_sessions) {
             val name = SessionNames.next(RootfsInstaller.DISTRO_NAME, _sessions.map { it.name })
-            Entry(id, session, name).also { _sessions += it }
+            Entry.classic(id, session, name).also { _sessions += it }
         }
+        changed()
+        return entry
+    }
+
+    /**
+     * 新建新引擎会话（libghostty-vt + PTY），生命周期归 [SessionManager] 所有并由 [SessionService] 守护。
+     * 启动失败返回 null（原因见 Logcat 的 antty-engine）。
+     */
+    fun createEngine(): Entry? {
+        val id = UUID.randomUUID().toString().take(8)
+        val token = prepare(id)
+        val t = settings.settings.value.terminal
+        val entry = synchronized(_sessions) {
+            val name = SessionNames.next(RootfsInstaller.DISTRO_NAME, _sessions.map { it.name })
+            Entry.engine(id, name)
+        }
+        val h = NativeEngine.sessionStart(
+            dirs.proot.path,
+            ProotCommand.args(dirs),
+            ProotCommand.env(dirs, bridge.name, token, id, trueColor = t.trueColor),
+            appContext.filesDir.path,
+            80,
+            24,
+            t.scrollbackRows,
+            Palette.TERMINAL_FG,
+            Palette.TERMINAL_BG,
+            Palette.CURSOR,
+            Palette.ANSI,
+            object : NativeEngine.SessionListener {
+                override fun onOutput() {
+                    entry.onEngineOutput?.invoke()
+                }
+
+                override fun onExit(code: Int) {
+                    finishEngine(entry, code)
+                }
+            },
+        )
+        if (h == 0L) {
+            bridge.closeSession(id)
+            return null
+        }
+        if (!entry.setInitialEngineHandle(h)) {
+            bridge.closeSession(id)
+            return null
+        }
+        synchronized(_sessions) { _sessions += entry }
         changed()
         return entry
     }
@@ -130,18 +248,30 @@ class SessionManager private constructor(context: Context) {
         return token
     }
 
-    /** 新引擎（测试页）开会话：桥接令牌照样一会话一个，su / adb 仍然走 BridgeServer -> ApprovalCenter。 */
-    fun openEngineSession(): EngineLaunch {
-        val id = UUID.randomUUID().toString().take(8)
-        val token = prepare(id)
-        return EngineLaunch(
-            id, dirs.proot.path, ProotCommand.args(dirs),
-            ProotCommand.env(dirs, bridge.name, token, id, trueColor = settings.settings.value.terminal.trueColor),
-            appContext.filesDir.path,
-        )
+    /** 主动关闭一个新引擎会话：发 SIGHUP → 1 秒后 SIGKILL，随后在 onExit 清理并通知界面。 */
+    fun closeEngine(entry: Entry) {
+        val sent = entry.withEngineHandle { NativeEngine.sessionClose(it); true } ?: false
+        if (!sent) finishEngine(entry, -1)
     }
 
-    fun closeEngineSession(id: String) = bridge.closeSession(id)
+    private fun finishEngine(entry: Entry, code: Int) {
+        val removed = synchronized(_sessions) { _sessions.remove(entry) }
+        bridge.closeSession(entry.id)
+        entry.releaseOwnerHandle()
+        if (removed) changed()
+        entry.onEngineExit?.invoke(code)
+    }
+
+    /** 换主题时把最新调色板同步到所有运行中的新引擎会话。 */
+    fun applyThemeToEngineSessions() {
+        sessions.forEach { entry ->
+            if (entry.isNewEngine) {
+                entry.withEngineHandle { h ->
+                    NativeEngine.sessionSetTheme(h, Palette.TERMINAL_FG, Palette.TERMINAL_BG, Palette.CURSOR, Palette.ANSI)
+                }
+            }
+        }
+    }
 
     fun finished(session: TerminalSession) {
         val entry = synchronized(_sessions) {
@@ -155,7 +285,13 @@ class SessionManager private constructor(context: Context) {
     fun closeAll() {
         val all = synchronized(_sessions) { _sessions.toList().also { _sessions.clear() } }
         all.forEach {
-            runCatching { it.session.finishIfRunning() }
+            val classic = it.session
+            if (classic != null) {
+                runCatching { classic.finishIfRunning() }
+            } else {
+                it.withEngineHandle { h -> NativeEngine.sessionClose(h) }
+                it.releaseOwnerHandle()
+            }
             bridge.closeSession(it.id)
         }
         changed()
@@ -190,6 +326,3 @@ object SessionNames {
 
     private fun nameOf(base: String, n: Int) = if (n == 1) base else "$base $n"
 }
-
-/** 新引擎起会话要的启动参数（新引擎自己 fork proot，不经 Termux）。 */
-class EngineLaunch(val id: String, val program: String, val args: Array<String>, val env: Array<String>, val cwd: String)

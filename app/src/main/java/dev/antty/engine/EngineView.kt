@@ -4,21 +4,33 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Handler
 import android.os.HandlerThread
+import android.text.InputType
 import android.util.Log
 import android.view.Choreographer
+import android.view.GestureDetector
+import android.view.HapticFeedbackConstants
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.inputmethod.BaseInputConnection
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.widget.OverScroller
+import dev.antty.settings.Settings
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /**
- * 新引擎的终端视图：SurfaceView + 专用渲染线程。
+ * 新引擎的终端视图：SurfaceView + 专用渲染线程 + 触屏交互（点按、滚动与惯性飞滑、双指缩放、鼠标上报、长按选区）。
  *
- * 线程模型（CLAUDE.md「终端引擎」）：Surface 的创建 / 尺寸变化 / 销毁、会话接入、焦点都投递到渲染线程串行处理，
- * 只有渲染线程碰 EGL。出帧由渲染线程自己的 Choreographer 按 vsync 驱动：有新输出或动画没停才请求下一帧，
+ * 线程模型（CLAUDE.md「终端引擎」）：Surface 的创建 / 尺寸变化 / 销毁、会话接入、光栅器与光标切换都投递到渲染线程
+ * 串行处理，只有渲染线程碰 EGL。出帧由渲染线程自己的 Choreographer 按 vsync 驱动：有新输出或动画没停才请求下一帧，
  * 否则不请求，线程就闲着（0% GPU）。
  *
- * [rasterizer] 在 Surface 建好时取一次（字体、字号在那时生效）。
+ * 引用计数安全：视图在 UI 线程自己额外持有一份 [uiSession] 引用（[attach] 时 retain，切走或 [release] 时 release），
+ * 渲染器在渲染线程持有另一份引用，因此即使会话在后台线程退出并被 [SessionManager] 释放，UI 触摸也不会访问悬空指针。
  */
 @SuppressLint("ViewConstructor")
 class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer) : SurfaceView(context), SurfaceHolder.Callback {
@@ -34,19 +46,269 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
         if (renderer != 0L && hasSurface && NativeEngine.rendererFrame(renderer)) schedule()
     }
 
+    /** UI 线程持有的会话引用（与渲染器内部那份相互独立） */
+    private var uiSession = 0L
+
     /** 已经 [release]：之后不再往渲染线程投递这个视图的工作 */
     @Volatile private var released = false
 
     /** Surface 初始化失败的原因（在渲染线程上设，界面线程读） */
     @Volatile var error: String? = null
         private set
+
+    /** 渲染线程同步出来的网格几何参数，UI 线程换算触摸坐标时无锁读取 */
+    @Volatile var cellW = 1
+        private set
+    @Volatile var cellH = 1
+        private set
+    @Volatile var gridCols = 80
+        private set
+    @Volatile var gridRows = 24
+        private set
+    @Volatile var paddingPx = 8
+        private set
+
+    /** 设置里关掉「屏蔽系统输入法」时设为 true，让终端直接接受系统输入法文字 */
+    var allowSystemIme = false
+
+    /** 当前是否处于选区模式（UI 线程读写） */
+    var selecting = false
+        private set
+
+    /** 最近一次点按坐标，供内置键盘「复制」键定位起点 */
+    var lastTap: Pair<Float, Float>? = null
+        private set
+
     var onError: ((String) -> Unit)? = null
+    var onGridChanged: ((cols: Int, rows: Int) -> Unit)? = null
+    var onTap: ((MotionEvent) -> Unit)? = null
+    /** 双指缩放回调：传入累积比例，返回重置后的累积比例（和 TerminalViewClient.onScale 约定一致） */
+    var onScale: ((scale: Float) -> Float)? = null
+    /** 选区端点变化回调（null 表示已退出选区） */
+    var onSelectionChanged: ((IntArray?) -> Unit)? = null
+    /** 未屏蔽系统输入法时，系统输入法提交的文字 */
+    var onImeText: ((String) -> Unit)? = null
+
+    // ---------- 触屏手势与惯性飞滑（仅 UI 线程） ----------
+
+    private val scroller = OverScroller(context)
+    private var scrollRemainderPx = 0f
+    private var flingRemainderPx = 0f
+    private var lastFlingY = 0
+    private var flingX = 0f
+    private var flingY = 0f
+    private var pinchActive = false
+    private var scaleAccum = 1f
+
+    private val flingTick = object : Runnable {
+        override fun run() {
+            if (uiSession == 0L || !scroller.computeScrollOffset()) return
+            val y = scroller.currY
+            val dy = y - lastFlingY
+            lastFlingY = y
+            flingRemainderPx += dy
+            val step = cellH.coerceAtLeast(1).toFloat()
+            val rows = (flingRemainderPx / step).toInt()
+            if (rows != 0) {
+                flingRemainderPx -= rows * step
+                scrollRows(rows, flingX, flingY)
+            }
+            if (!scroller.isFinished) postOnAnimation(this)
+        }
+    }
+
+    private val scaleDetector = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+        override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+            pinchActive = true
+            scaleAccum = 1f
+            abortFling()
+            onScale?.invoke(1f)
+            return true
+        }
+
+        override fun onScale(detector: ScaleGestureDetector): Boolean {
+            scaleAccum *= detector.scaleFactor
+            scaleAccum = onScale?.invoke(scaleAccum) ?: 1f
+            return true
+        }
+
+        override fun onScaleEnd(detector: ScaleGestureDetector) {
+            scaleAccum = 1f
+        }
+    }).apply {
+        // 关掉双击后上下滑动缩放（quick scale），免得快速双击被误判成缩放
+        isQuickScaleEnabled = false
+    }
+
+    private val gestureDetector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
+        override fun onDown(e: MotionEvent): Boolean {
+            abortFling()
+            scrollRemainderPx = 0f
+            return true
+        }
+
+        override fun onSingleTapUp(e: MotionEvent): Boolean {
+            lastTap = e.x to e.y
+            if (selecting) {
+                clearSelection()
+                return true
+            }
+            requestFocus()
+            onTap?.invoke(e)
+            val h = uiSession
+            if (h != 0L && NativeEngine.sessionMouseTracking(h)) {
+                val pad = paddingPx
+                NativeEngine.sessionMouse(h, NativeEngine.MOUSE_PRESS, NativeEngine.MOUSE_BTN_LEFT, 0, e.x, e.y, false, width, height, cellW, cellH, pad)
+                NativeEngine.sessionMouse(h, NativeEngine.MOUSE_RELEASE, NativeEngine.MOUSE_BTN_LEFT, 0, e.x, e.y, false, width, height, cellW, cellH, pad)
+            }
+            return true
+        }
+
+        override fun onLongPress(e: MotionEvent) {
+            if (pinchActive || uiSession == 0L) return
+            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            lastTap = e.x to e.y
+            startSelectionAt(e.x, e.y)
+        }
+
+        override fun onScroll(e1: MotionEvent?, e2: MotionEvent, distanceX: Float, distanceY: Float): Boolean {
+            if (pinchActive || uiSession == 0L) return true
+            scrollRemainderPx += distanceY
+            val step = cellH.coerceAtLeast(1).toFloat()
+            val rows = (scrollRemainderPx / step).toInt()
+            if (rows != 0) {
+                scrollRemainderPx -= rows * step
+                scrollRows(rows, e2.x, e2.y)
+            }
+            return true
+        }
+
+        override fun onFling(e1: MotionEvent?, e2: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
+            if (pinchActive || uiSession == 0L) return false
+            abortFling()
+            lastFlingY = 0
+            flingRemainderPx = 0f
+            flingX = e2.x
+            flingY = e2.y
+            scroller.fling(0, 0, 0, (-velocityY).toInt(), 0, 0, -200_000, 200_000)
+            postOnAnimation(flingTick)
+            return true
+        }
+    })
 
     init {
         holder.addCallback(this)
         isFocusable = true
         isFocusableInTouchMode = true
         handler.post { renderer = NativeEngine.rendererNew() }
+    }
+
+    private fun abortFling() {
+        removeCallbacks(flingTick)
+        if (!scroller.isFinished) scroller.forceFinished(true)
+    }
+
+    /** 滚动指定行数（负向上看回滚，正向下），并同步选区手柄位置 */
+    fun scrollRows(rows: Int, x: Float, y: Float) {
+        val h = uiSession
+        if (h == 0L || rows == 0) return
+        NativeEngine.sessionScroll(h, rows, x, y, width, height, cellW, cellH, paddingPx)
+        if (selecting) notifySelectionBounds()
+    }
+
+    /** 像素坐标 → 视口网格 (col, row) */
+    fun pixelToCell(x: Float, y: Float): Pair<Int, Int> {
+        val col = ((x - paddingPx) / cellW.coerceAtLeast(1)).toInt().coerceIn(0, (gridCols - 1).coerceAtLeast(0))
+        val row = ((y - paddingPx) / cellH.coerceAtLeast(1)).toInt().coerceIn(0, (gridRows - 1).coerceAtLeast(0))
+        return col to row
+    }
+
+    /** 在视图像素坐标 (x, y) 处按词开启选区（长按或按内置键盘「复制」键调用） */
+    fun startSelectionAt(x: Float, y: Float): Boolean {
+        val h = uiSession
+        if (h == 0L) return false
+        val (col, row) = pixelToCell(x, y)
+        val ok = NativeEngine.sessionSelectWord(h, col, row)
+        selecting = ok
+        notifySelectionBounds()
+        requestFrame()
+        return ok
+    }
+
+    /** 拖动选区起止手柄到视口 (col, row)，返回起止端是否交叉互换 */
+    fun updateSelectionHandle(isStart: Boolean, col: Int, row: Int): Boolean {
+        val h = uiSession
+        if (h == 0L) return false
+        val swapped = NativeEngine.sessionUpdateSelection(h, isStart, col, row)
+        notifySelectionBounds()
+        requestFrame()
+        return swapped
+    }
+
+    fun selectAll() {
+        val h = uiSession
+        if (h == 0L) return
+        selecting = NativeEngine.sessionSelectAll(h)
+        notifySelectionBounds()
+        requestFrame()
+    }
+
+    fun selectedText(): String? {
+        val h = uiSession
+        if (h == 0L) return null
+        return NativeEngine.sessionSelectedText(h)
+    }
+
+    fun clearSelection() {
+        val h = uiSession
+        if (h != 0L) NativeEngine.sessionClearSelection(h)
+        if (selecting) {
+            selecting = false
+            onSelectionChanged?.invoke(null)
+        }
+        requestFrame()
+    }
+
+    private fun notifySelectionBounds() {
+        val h = uiSession
+        val bounds = if (h != 0L && selecting) NativeEngine.sessionSelectionBounds(h) else null
+        if (bounds == null) selecting = false
+        onSelectionChanged?.invoke(bounds)
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        scaleDetector.onTouchEvent(event)
+        if (event.pointerCount > 1) pinchActive = true
+        if (!scaleDetector.isInProgress && !pinchActive) {
+            gestureDetector.onTouchEvent(event)
+        }
+        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+            pinchActive = false
+            scaleAccum = 1f
+        }
+        return true
+    }
+
+    // ---------- 渲染线程通信 ----------
+
+    /** 在渲染线程上：同步格子与网格尺寸到 UI 可见字段 */
+    private fun syncMetricsOnRenderThread() {
+        if (renderer == 0L || !hasSurface) return
+        val m = NativeEngine.rendererMetrics(renderer) ?: return
+        if (m.size < 5) return
+        cellW = m[0].coerceAtLeast(1)
+        cellH = m[1].coerceAtLeast(1)
+        val prevCols = gridCols
+        val prevRows = gridRows
+        gridCols = m[2].coerceAtLeast(1)
+        gridRows = m[3].coerceAtLeast(1)
+        paddingPx = m[4].coerceAtLeast(0)
+        if (gridCols != prevCols || gridRows != prevRows) {
+            val c = gridCols
+            val r = gridRows
+            post { onGridChanged?.invoke(c, r) }
+        }
     }
 
     /** 在渲染线程上：还没排就排下一帧 */
@@ -59,17 +321,69 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
 
     /** 任何线程都能调：请求画一帧（会话有新输出时） */
     fun requestFrame() {
-        // 释放后会话还可能报一次输出（程序被结束时），渲染线程已经退出，不再投递
         if (!released) handler.post { schedule() }
     }
 
-    /** 把会话接上来（0 = 断开） */
+    /** 把会话接上来（0 = 断开）。[session] 应为调用方已 retain 的新引用，或直接由本方法独立 retain。 */
     fun attach(session: Long) {
-        // 渲染器自己持有一份会话引用：会话那边先释放也不会用到已释放的内存
-        val ref = NativeEngine.sessionRetain(session)
+        abortFling()
+        if (selecting) {
+            selecting = false
+            onSelectionChanged?.invoke(null)
+        }
+        val oldUi = uiSession
+        uiSession = if (session != 0L) NativeEngine.sessionRetain(session) else 0L
+        if (oldUi != 0L) NativeEngine.sessionRelease(oldUi)
+
+        val renderRef = if (session != 0L) NativeEngine.sessionRetain(session) else 0L
         handler.post {
-            if (renderer != 0L) NativeEngine.rendererAttach(renderer, ref) else NativeEngine.sessionRelease(ref)
+            if (renderer != 0L) {
+                NativeEngine.rendererAttach(renderer, renderRef)
+                syncMetricsOnRenderThread()
+            } else if (renderRef != 0L) {
+                NativeEngine.sessionRelease(renderRef)
+            }
             schedule()
+        }
+    }
+
+    /** 字体或字号变化时热更新光栅器与网格尺寸 */
+    fun setRasterizer(raster: GlyphRasterizer) {
+        if (released) return
+        handler.post {
+            if (renderer != 0L && hasSurface && NativeEngine.rendererSetRasterizer(renderer, raster)) {
+                syncMetricsOnRenderThread()
+                schedule()
+            }
+        }
+    }
+
+    /** 同步光标样式与动画开关 */
+    fun setCursor(style: Settings.CursorStyle, animate: Boolean) {
+        if (released) return
+        val code = when (style) {
+            Settings.CursorStyle.AUTO -> NativeEngine.CURSOR_AUTO
+            Settings.CursorStyle.BLOCK -> NativeEngine.CURSOR_BLOCK
+            Settings.CursorStyle.SOFT -> NativeEngine.CURSOR_SOFT
+            Settings.CursorStyle.BAR -> NativeEngine.CURSOR_BAR
+            Settings.CursorStyle.UNDERLINE -> NativeEngine.CURSOR_UNDERLINE
+        }
+        handler.post {
+            if (renderer != 0L) {
+                NativeEngine.rendererSetCursor(renderer, code, animate)
+                schedule()
+            }
+        }
+    }
+
+    /** 设置选区高亮颜色（ARGB） */
+    fun setSelectionColor(argb: Int) {
+        if (released) return
+        handler.post {
+            if (renderer != 0L) {
+                NativeEngine.rendererSetSelectionColor(renderer, argb)
+                schedule()
+            }
         }
     }
 
@@ -83,6 +397,8 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
                 Log.e(TAG, "Surface 初始化失败：$err")
                 error = err
                 post { onError?.invoke(err) }
+            } else {
+                syncMetricsOnRenderThread()
             }
             schedule()
         }
@@ -90,56 +406,83 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
         handler.post {
-            if (hasSurface) NativeEngine.rendererSurfaceChanged(renderer, width, height)
+            if (hasSurface) {
+                NativeEngine.rendererSurfaceChanged(renderer, width, height)
+                syncMetricsOnRenderThread()
+            }
             schedule()
         }
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
-        // 必须等渲染线程放掉 EGL 表面再返回，否则系统会回收窗口而渲染线程还在往上画
         val done = CountDownLatch(1)
         val posted = handler.post {
             hasSurface = false
             NativeEngine.rendererSurfaceDestroyed(renderer)
             done.countDown()
         }
-        // 投递失败（渲染线程不在了）就不等
         if (posted) done.await(2, TimeUnit.SECONDS)
     }
 
     override fun onFocusChanged(gainFocus: Boolean, direction: Int, previouslyFocusedRect: android.graphics.Rect?) {
         super.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
         handler.post {
-            NativeEngine.rendererFocus(renderer, gainFocus)
-            schedule()
+            if (renderer != 0L) {
+                NativeEngine.rendererFocus(renderer, gainFocus)
+                schedule()
+            }
         }
     }
 
-    /** 不再用这个视图时调用：断开会话、释放渲染器、结束渲染线程。[after] 在渲染线程上、渲染器放掉之后执行（这时放掉调用方自己的会话引用）。 */
+    /** 不再用这个视图时调用：断开会话、释放渲染器与 UI 侧引用。 */
     fun release(after: () -> Unit) {
         released = true
+        abortFling()
+        val oldUi = uiSession
+        uiSession = 0L
+        if (oldUi != 0L) NativeEngine.sessionRelease(oldUi)
         handler.post {
             if (renderer != 0L) {
                 NativeEngine.rendererAttach(renderer, 0)
                 NativeEngine.rendererFree(renderer)
                 renderer = 0L
             }
-            // 还排着的帧回调撤掉（它看到 renderer == 0 也会直接返回）
             Choreographer.getInstance().removeFrameCallback(frame)
             after()
         }
     }
 
-    // 新引擎自己处理按键，不接系统输入法
-    override fun onCheckIsTextEditor(): Boolean = false
+    // 默认屏蔽系统输入法；用户在设置里关掉「屏蔽系统输入法」后走最小 InputConnection
+    override fun onCheckIsTextEditor(): Boolean = allowSystemIme
+
+    override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
+        if (!allowSystemIme) return null
+        outAttrs.inputType = InputType.TYPE_NULL
+        outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN or EditorInfo.IME_FLAG_NO_EXTRACT_UI
+        return object : BaseInputConnection(this, false) {
+            override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
+                val s = text?.toString().orEmpty()
+                if (s.isNotEmpty()) onImeText?.invoke(s)
+                return true
+            }
+
+            override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
+                if (beforeLength > 0) {
+                    repeat(beforeLength) {
+                        sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL))
+                        sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DEL))
+                    }
+                }
+                return true
+            }
+        }
+    }
 
     companion object {
         private const val TAG = "antty-engine"
 
         /**
-         * 全进程共用一个渲染线程，一直留着：每个线程第一次用 Choreographer 时会建一个 vsync 接收器（一对 socket）
-         * 和 Looper 的 eventfd / epoll，线程退出后要等 GC 才回收，每开关一次界面就漏一组 fd。
-         * 以后多个会话、会话守护也都在这一个线程上画。
+         * 全进程共用一个渲染线程，一直留着：避免每个视图建退 Choreographer / Looper 泄漏 vsync socket 和 eventfd。
          */
         private val renderLooper by lazy { HandlerThread("antty-render").apply { start() }.looper }
     }

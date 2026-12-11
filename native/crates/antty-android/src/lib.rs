@@ -17,10 +17,13 @@ mod render;
 mod renderer_jni;
 mod session;
 
-use antty_term::{Rgb, SpawnSpec, Terminal, Theme, libghostty_version, xterm_palette};
+use antty_term::{
+    MouseAction, MouseButton, MouseSize, Rgb, SpawnSpec, Terminal, Theme, libghostty_version,
+    xterm_palette,
+};
 use jni_sys::{
-    JNI_VERSION_1_6, JNIEnv, JavaVM, jboolean, jbyteArray, jint, jintArray, jlong, jobject,
-    jobjectArray, jstring,
+    JNI_VERSION_1_6, JNIEnv, JavaVM, jboolean, jbyteArray, jfloat, jint, jintArray, jlong,
+    jobject, jobjectArray, jstring,
 };
 
 use jni_util::{from_byte_array, from_jstring, from_string_array, to_jstring};
@@ -116,6 +119,7 @@ pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_sessionStart(
     cwd: jstring,
     cols: jint,
     rows: jint,
+    scrollback_rows: jint,
     fg: jint,
     bg: jint,
     cursor: jint,
@@ -131,7 +135,8 @@ pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_sessionStart(
         };
         let theme = theme(env, fg, bg, cursor, ansi);
         let (cols, rows) = (cols.clamp(1, 1000) as u16, rows.clamp(1, 1000) as u16);
-        match session::start(&spec, cols, rows, &theme, listener) {
+        let scrollback = scrollback_rows.clamp(100, 50_000) as usize;
+        match session::start(&spec, cols, rows, scrollback, &theme, listener) {
             Ok(s) => session::into_handle(s),
             Err(e) => {
                 log::error!("新引擎会话启动失败：{e}");
@@ -275,4 +280,254 @@ pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_sessionRelease(
     h: jlong,
 ) {
     drop(unsafe { session::take(h) });
+}
+
+fn mouse_size(
+    screen_w: jint,
+    screen_h: jint,
+    cell_w: jint,
+    cell_h: jint,
+    padding: jint,
+) -> MouseSize {
+    let p = padding.max(0) as u32;
+    MouseSize {
+        screen_width: screen_w.max(1) as u32,
+        screen_height: screen_h.max(1) as u32,
+        cell_width: cell_w.max(1) as u32,
+        cell_height: cell_h.max(1) as u32,
+        padding_top: p,
+        padding_bottom: p,
+        padding_right: p,
+        padding_left: p,
+    }
+}
+
+/// `sessionScroll(h, rows, x, y, screenW, screenH, cellW, cellH, padding)`
+///
+/// # Safety
+/// 只由 JVM 调用；调用方持有 h 的一份引用。
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_sessionScroll(
+    _env: *mut JNIEnv,
+    _this: jobject,
+    h: jlong,
+    rows: jint,
+    x: jfloat,
+    y: jfloat,
+    screen_w: jint,
+    screen_h: jint,
+    cell_w: jint,
+    cell_h: jint,
+    padding: jint,
+) {
+    if let Some(s) = unsafe { session::borrow(h) } {
+        s.scroll(rows, x, y, mouse_size(screen_w, screen_h, cell_w, cell_h, padding));
+    }
+}
+
+/// `sessionMouse(h, action, button, meta, x, y, anyPressed, screenW, screenH, cellW, cellH, padding): Boolean`
+/// action: 0=Press, 1=Release, 2=Motion; button: 0=None, 1=Left, 2=Right, 3=Middle, 4=WheelUp, 5=WheelDown
+///
+/// # Safety
+/// 只由 JVM 调用；调用方持有 h 的一份引用。
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_sessionMouse(
+    _env: *mut JNIEnv,
+    _this: jobject,
+    h: jlong,
+    action: jint,
+    button: jint,
+    meta: jint,
+    x: jfloat,
+    y: jfloat,
+    any_pressed: jboolean,
+    screen_w: jint,
+    screen_h: jint,
+    cell_w: jint,
+    cell_h: jint,
+    padding: jint,
+) -> jboolean {
+    let Some(s) = (unsafe { session::borrow(h) }) else {
+        return false;
+    };
+    let act = match action {
+        1 => MouseAction::Release,
+        2 => MouseAction::Motion,
+        _ => MouseAction::Press,
+    };
+    let btn = match button {
+        1 => Some(MouseButton::Left),
+        2 => Some(MouseButton::Right),
+        3 => Some(MouseButton::Middle),
+        4 => Some(MouseButton::WheelUp),
+        5 => Some(MouseButton::WheelDown),
+        _ => None,
+    };
+    s.mouse(
+        act,
+        btn,
+        meta,
+        x,
+        y,
+        any_pressed,
+        mouse_size(screen_w, screen_h, cell_w, cell_h, padding),
+    )
+}
+
+/// `sessionMouseTracking(h): Boolean`
+///
+/// # Safety
+/// 只由 JVM 调用；调用方持有 h 的一份引用。
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_sessionMouseTracking(
+    _env: *mut JNIEnv,
+    _this: jobject,
+    h: jlong,
+) -> jboolean {
+    unsafe { session::borrow(h) }.is_some_and(|s| s.mouse_tracking())
+}
+
+/// `sessionGridSize(h): Long`：高 32 位是列、低 32 位是行
+///
+/// # Safety
+/// 只由 JVM 调用；调用方持有 h 的一份引用。
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_sessionGridSize(
+    _env: *mut JNIEnv,
+    _this: jobject,
+    h: jlong,
+) -> jlong {
+    let Some(s) = (unsafe { session::borrow(h) }) else {
+        return 0;
+    };
+    let (c, r) = s.grid_size();
+    ((c as i64) << 32) | r as i64
+}
+
+/// `sessionSelectWord(h, col, row): Boolean`
+///
+/// # Safety
+/// 只由 JVM 调用；调用方持有 h 的一份引用。
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_sessionSelectWord(
+    _env: *mut JNIEnv,
+    _this: jobject,
+    h: jlong,
+    col: jint,
+    row: jint,
+) -> jboolean {
+    unsafe { session::borrow(h) }
+        .is_some_and(|s| s.select_word(col.max(0) as u16, row.max(0) as u32))
+}
+
+/// `sessionSelectRange(h, startCol, startRow, endCol, endRow): Boolean`
+///
+/// # Safety
+/// 只由 JVM 调用；调用方持有 h 的一份引用。
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_sessionSelectRange(
+    _env: *mut JNIEnv,
+    _this: jobject,
+    h: jlong,
+    start_col: jint,
+    start_row: jint,
+    end_col: jint,
+    end_row: jint,
+) -> jboolean {
+    unsafe { session::borrow(h) }.is_some_and(|s| {
+        s.select_range(
+            start_col.max(0) as u16,
+            start_row.max(0) as u32,
+            end_col.max(0) as u16,
+            end_row.max(0) as u32,
+        )
+    })
+}
+
+/// `sessionSelectAll(h): Boolean`
+///
+/// # Safety
+/// 只由 JVM 调用；调用方持有 h 的一份引用。
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_sessionSelectAll(
+    _env: *mut JNIEnv,
+    _this: jobject,
+    h: jlong,
+) -> jboolean {
+    unsafe { session::borrow(h) }.is_some_and(|s| s.select_all())
+}
+
+/// `sessionUpdateSelection(h, isStart, col, row): Boolean`（返回起止手柄是否发生交叉互换）
+///
+/// # Safety
+/// 只由 JVM 调用；调用方持有 h 的一份引用。
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_sessionUpdateSelection(
+    _env: *mut JNIEnv,
+    _this: jobject,
+    h: jlong,
+    is_start: jboolean,
+    col: jint,
+    row: jint,
+) -> jboolean {
+    unsafe { session::borrow(h) }
+        .is_some_and(|s| s.update_selection(is_start, col.max(0) as u16, row.max(0) as u32))
+}
+
+/// `sessionClearSelection(h)`
+///
+/// # Safety
+/// 只由 JVM 调用；调用方持有 h 的一份引用。
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_sessionClearSelection(
+    _env: *mut JNIEnv,
+    _this: jobject,
+    h: jlong,
+) {
+    if let Some(s) = unsafe { session::borrow(h) } {
+        s.clear_selection();
+    }
+}
+
+/// `sessionSelectedText(h): String?`
+///
+/// # Safety
+/// 只由 JVM 调用；调用方持有 h 的一份引用。
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_sessionSelectedText(
+    env: *mut JNIEnv,
+    _this: jobject,
+    h: jlong,
+) -> jstring {
+    let Some(text) = unsafe { session::borrow(h) }.and_then(|s| s.selected_text()) else {
+        return std::ptr::null_mut();
+    };
+    unsafe { to_jstring(env, &text) }
+}
+
+/// `sessionSelectionBounds(h): IntArray?`：返回 `[startCol, startRow, endCol, endRow]`（滚出视口的端点为 -1, -1）；无选区返回 null
+///
+/// # Safety
+/// 只由 JVM 调用；调用方持有 h 的一份引用。
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_sessionSelectionBounds(
+    env: *mut JNIEnv,
+    _this: jobject,
+    h: jlong,
+) -> jintArray {
+    let Some(b) = unsafe { session::borrow(h) }.and_then(|s| s.selection_bounds()) else {
+        return std::ptr::null_mut();
+    };
+    let (sc, sr) = b.start.map_or((-1, -1), |(c, r)| (c as i32, r as i32));
+    let (ec, er) = b.end.map_or((-1, -1), |(c, r)| (c as i32, r as i32));
+    let vals = [sc, sr, ec, er];
+    unsafe {
+        let arr = ((**env).v1_1.NewIntArray)(env, 4);
+        if !arr.is_null() {
+            ((**env).v1_1.SetIntArrayRegion)(env, arr, 0, 4, vals.as_ptr());
+        }
+        arr
+    }
 }

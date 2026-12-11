@@ -8,7 +8,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 
-use antty_term::{KeyAction, KeyEncoder, Mods, Pty, PtyWriter, SpawnSpec, Terminal, Theme};
+use antty_term::{
+    Key, KeyAction, KeyEncoder, Mods, MouseAction, MouseButton, MouseEncoder, MouseSize, Pty,
+    PtyWriter, SelectionBounds, SpawnSpec, Terminal, Theme,
+};
 use jni_sys::{jmethodID, jobject, jvalue};
 
 use crate::jni_util::{self, GlobalRef};
@@ -18,6 +21,7 @@ pub struct Shared {
     pub term: Mutex<Terminal>,
     pub pty: Pty,
     encoder: Mutex<KeyEncoder>,
+    mouse_encoder: Mutex<MouseEncoder>,
     /// 交给写线程的字节；Shared 释放时发送端随之关闭，写线程退出
     writer: Mutex<Sender<Vec<u8>>>,
     /// 有新输出、渲染线程还没画：避免大量输出时每次 read 都通知 Kotlin
@@ -87,8 +91,9 @@ impl Shared {
                 .unwrap()
                 .encode(&t, action, key, mods, consumed, &text_s, unshifted);
             if down {
-                // 打字时视口回到底部
-                let _ = t.scroll_viewport_delta(isize::MAX / 2);
+                // 打字时视口回到底部并清掉选区
+                let _ = t.scroll_viewport_bottom();
+                let _ = t.clear_selection();
             }
             r
         };
@@ -109,12 +114,13 @@ impl Shared {
     }
 
     pub fn write(&self, bytes: &[u8]) {
-        let _ = self
-            .term
-            .lock()
-            .unwrap()
-            .scroll_viewport_delta(isize::MAX / 2);
+        {
+            let mut t = self.term.lock().unwrap();
+            let _ = t.scroll_viewport_bottom();
+            let _ = t.clear_selection();
+        }
         self.send(bytes.to_vec());
+        self.notify_output();
     }
 }
 
@@ -159,6 +165,7 @@ pub unsafe fn start(
     spec: &SpawnSpec,
     cols: u16,
     rows: u16,
+    scrollback_rows: usize,
     theme: &Theme,
     listener: jobject,
 ) -> Result<Arc<Shared>, String> {
@@ -170,6 +177,7 @@ pub unsafe fn start(
         )
     };
     let mut term = Terminal::new(cols, rows).map_err(|e| e.to_string())?;
+    let _ = term.set_scrollback_max_lines(scrollback_rows);
     term.set_theme(theme).map_err(|e| e.to_string())?;
     let pty = Pty::spawn(spec, cols, rows).map_err(|e| format!("起 {} 失败：{e}", spec.program))?;
     let pty_writer = pty.writer().map_err(|e| e.to_string())?;
@@ -182,6 +190,7 @@ pub unsafe fn start(
         term: Mutex::new(term),
         pty,
         encoder: Mutex::new(KeyEncoder::new().map_err(|e| e.to_string())?),
+        mouse_encoder: Mutex::new(MouseEncoder::new().map_err(|e| e.to_string())?),
         writer: Mutex::new(tx),
         pending: AtomicBool::new(false),
         // SAFETY: env 是当前线程的
@@ -218,11 +227,15 @@ impl Shared {
     pub fn paste(&self, text: &str) {
         let bytes = {
             let mut t = self.term.lock().unwrap();
-            let _ = t.scroll_viewport_delta(isize::MAX / 2);
+            let _ = t.scroll_viewport_bottom();
+            let _ = t.clear_selection();
             t.encode_paste(text)
         };
         match bytes {
-            Ok(b) => self.send(b),
+            Ok(b) => {
+                self.send(b);
+                self.notify_output();
+            }
             Err(e) => log::warn!("粘贴编码失败：{e}"),
         }
     }
@@ -233,6 +246,176 @@ impl Shared {
             log::warn!("设置主题失败：{e}");
         }
         self.notify_output();
+    }
+
+    /// 滚动：主屏滚视口；程序开了鼠标上报则发滚轮事件；备用屏且未开鼠标上报则发上下方向键（less / man / vim）
+    pub fn scroll(&self, rows: i32, x: f32, y: f32, size: MouseSize) {
+        if rows == 0 {
+            return;
+        }
+        let steps = rows.unsigned_abs().min(30);
+        let mut to_send = Vec::new();
+        let mut viewport_moved = false;
+        {
+            let mut t = self.term.lock().unwrap();
+            if t.mouse_tracking().unwrap_or(false) {
+                let btn = if rows < 0 {
+                    MouseButton::WheelUp
+                } else {
+                    MouseButton::WheelDown
+                };
+                let mut menc = self.mouse_encoder.lock().unwrap();
+                for _ in 0..steps {
+                    if let Ok(b) = menc.encode(
+                        &t,
+                        MouseAction::Press,
+                        Some(btn),
+                        Mods::default(),
+                        x,
+                        y,
+                        false,
+                        size,
+                    ) {
+                        to_send.extend_from_slice(&b);
+                    }
+                }
+            } else if t.is_alternate_screen().unwrap_or(false) {
+                let key = if rows < 0 {
+                    Key::GHOSTTY_KEY_ARROW_UP
+                } else {
+                    Key::GHOSTTY_KEY_ARROW_DOWN
+                };
+                let mut kenc = self.encoder.lock().unwrap();
+                for _ in 0..steps {
+                    if let Ok(b) = kenc.encode(
+                        &t,
+                        KeyAction::Press,
+                        key,
+                        Mods::default(),
+                        Mods::default(),
+                        "",
+                        None,
+                    ) {
+                        to_send.extend_from_slice(&b);
+                    }
+                }
+            } else {
+                let _ = t.scroll_viewport_delta(rows as isize);
+                viewport_moved = true;
+            }
+        }
+        if !to_send.is_empty() {
+            self.send(to_send);
+        }
+        if viewport_moved {
+            self.notify_output();
+        }
+    }
+
+    /// 鼠标事件上报；仅在程序开启鼠标追踪时发送并返回 true
+    #[allow(clippy::too_many_arguments)]
+    pub fn mouse(
+        &self,
+        action: MouseAction,
+        button: Option<MouseButton>,
+        meta: i32,
+        x: f32,
+        y: f32,
+        any_pressed: bool,
+        size: MouseSize,
+    ) -> bool {
+        let mods = Mods {
+            shift: meta & keymap::META_SHIFT_ON != 0,
+            ctrl: meta & keymap::META_CTRL_ON != 0,
+            alt: meta & keymap::META_ALT_ON != 0,
+            meta: meta & keymap::META_META_ON != 0,
+        };
+        let bytes = {
+            let t = self.term.lock().unwrap();
+            if !t.mouse_tracking().unwrap_or(false) {
+                return false;
+            }
+            self.mouse_encoder
+                .lock()
+                .unwrap()
+                .encode(&t, action, button, mods, x, y, any_pressed, size)
+                .ok()
+        };
+        if let Some(b) = bytes {
+            self.send(b);
+        }
+        true
+    }
+
+    pub fn mouse_tracking(&self) -> bool {
+        self.term.lock().unwrap().mouse_tracking().unwrap_or(false)
+    }
+
+    pub fn grid_size(&self) -> (u16, u16) {
+        self.term.lock().unwrap().size().unwrap_or((0, 0))
+    }
+
+    pub fn select_word(&self, col: u16, row: u32) -> bool {
+        let ok = self
+            .term
+            .lock()
+            .unwrap()
+            .select_word_at(col, row)
+            .unwrap_or(false);
+        if ok {
+            self.notify_output();
+        }
+        ok
+    }
+
+    pub fn select_range(&self, sc: u16, sr: u32, ec: u16, er: u32) -> bool {
+        let ok = self
+            .term
+            .lock()
+            .unwrap()
+            .select_range(sc, sr, ec, er)
+            .unwrap_or(false);
+        if ok {
+            self.notify_output();
+        }
+        ok
+    }
+
+    pub fn select_all(&self) -> bool {
+        let ok = self.term.lock().unwrap().select_all().unwrap_or(false);
+        if ok {
+            self.notify_output();
+        }
+        ok
+    }
+
+    pub fn update_selection(&self, is_start: bool, col: u16, row: u32) -> bool {
+        let swapped = self
+            .term
+            .lock()
+            .unwrap()
+            .update_selection_endpoint(is_start, col, row)
+            .unwrap_or(false);
+        self.notify_output();
+        swapped
+    }
+
+    pub fn clear_selection(&self) {
+        let _ = self.term.lock().unwrap().clear_selection();
+        self.notify_output();
+    }
+
+    pub fn selected_text(&self) -> Option<String> {
+        self.term.lock().unwrap().selected_text().ok().flatten()
+    }
+
+    pub fn selection_bounds(&self) -> Option<SelectionBounds> {
+        self.term
+            .lock()
+            .unwrap()
+            .selection_viewport_bounds()
+            .ok()
+            .flatten()
     }
 }
 

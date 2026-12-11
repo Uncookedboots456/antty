@@ -25,6 +25,7 @@ internal fun SettingsActivity.buildHome(body: LinearLayout) {
 
     section(body, "终端")
     group(body).let { g ->
+        addRow(g, row("终端引擎", icon = Icon.Kind.TERMINAL, value = engineLabel(s.terminal.engine), minHeightDp = 46) { pickEngine() })
         addRow(g, row("提示符样式", icon = Icon.Kind.PROMPT, todo = true, minHeightDp = 46))
         addRow(g, row("布局", icon = Icon.Kind.LAYOUT, value = "标签 / 分屏", todo = true, minHeightDp = 46))
         addRow(g, row("回滚行数", icon = Icon.Kind.SCROLLBACK, value = "${s.terminal.scrollbackRows} 行", minHeightDp = 46) { pickScrollback() })
@@ -70,6 +71,20 @@ internal fun SettingsActivity.pickScrollback() {
     }
 }
 
+private fun engineLabel(e: Settings.Engine): String = when (e) {
+    Settings.Engine.CLASSIC -> "经典"
+    Settings.Engine.NEW -> "新引擎"
+}
+
+internal fun SettingsActivity.pickEngine() {
+    val choices = listOf(Settings.Engine.CLASSIC, Settings.Engine.NEW)
+    val labels = listOf("经典（Termux）", "新引擎（libghostty）")
+    val cur = store.settings.value.terminal.engine
+    choose("终端引擎", "新开的会话生效，已经开着的会话不变。新引擎使用 libghostty-vt 内核与 GLES 3 渲染。", labels, choices.indexOf(cur)) { i ->
+        updateSettings { it.copy(terminal = it.terminal.copy(engine = choices[i])) }
+    }
+}
+
 /** 一条可搜索的设置项：[path] 是它在哪一页，点了执行 [action]。 */
 private class Entry(
     val title: String,
@@ -84,6 +99,7 @@ private fun go(screen: Screen, anchor: String? = null): SettingsActivity.() -> U
 
 /** 所有页面里的设置项（包括还没做的），文案和各页一致。 */
 private val ENTRIES = listOf(
+    Entry("终端引擎", "终端", "engine ghostty libghostty termux 渲染 经典 新") { pickEngine() },
     Entry("提示符样式", "终端", "prompt ps1", todo = true),
     Entry("布局", "终端", "标签 分屏 tab split", todo = true),
     Entry("回滚行数", "终端", "scrollback 历史 行数") { pickScrollback() },

@@ -17,7 +17,7 @@ pub struct Mods {
 }
 
 impl Mods {
-    fn bits(self) -> sys::GhosttyMods {
+    pub(crate) fn bits(self) -> sys::GhosttyMods {
         let mut m = 0u32;
         if self.shift {
             m |= sys::GHOSTTY_MODS_SHIFT;

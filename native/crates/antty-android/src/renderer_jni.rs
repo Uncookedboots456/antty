@@ -1,6 +1,8 @@
 //! 渲染器的 JNI 入口（只在 Android 上编）：句柄是 `Box<RenderCtx>` 的指针，只能在 Kotlin 的渲染线程上调。
 
-use jni_sys::{JNIEnv, jboolean, jint, jlong, jobject, jstring};
+use antty_render::CursorStyle;
+use antty_term::Rgb;
+use jni_sys::{JNIEnv, jboolean, jint, jintArray, jlong, jobject, jstring};
 
 use crate::jni_util::to_jstring;
 use crate::render::RenderCtx;
@@ -151,4 +153,80 @@ pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_rendererCellSiz
     unsafe { renderer(r) }
         .and_then(|ctx| ctx.cell_size())
         .map_or(0, |(w, h)| ((w as i64) << 32) | h as i64)
+}
+
+/// `rendererSetRasterizer(r, rasterizer): Boolean`：字体或字号变化后替换光栅器并重新算行列
+///
+/// # Safety
+/// 只由 JVM 在渲染线程上调用；r 有效，rasterizer 是 GlyphRasterizer。
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_rendererSetRasterizer(
+    _env: *mut JNIEnv,
+    _this: jobject,
+    r: jlong,
+    rasterizer: jobject,
+) -> jboolean {
+    unsafe { renderer(r) }.is_some_and(|ctx| unsafe { ctx.set_rasterizer(rasterizer) })
+}
+
+/// `rendererSetCursor(r, style, animate)`：style: 0=Auto, 1=Block, 2=Soft, 3=Bar, 4=Underline
+///
+/// # Safety
+/// 只由 JVM 在渲染线程上调用；r 有效。
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_rendererSetCursor(
+    _env: *mut JNIEnv,
+    _this: jobject,
+    r: jlong,
+    style: jint,
+    animate: jboolean,
+) {
+    if let Some(ctx) = unsafe { renderer(r) } {
+        let s = match style {
+            1 => CursorStyle::Block,
+            2 => CursorStyle::Soft,
+            3 => CursorStyle::Bar,
+            4 => CursorStyle::Underline,
+            _ => CursorStyle::Auto,
+        };
+        ctx.set_cursor(s, animate);
+    }
+}
+
+/// `rendererSetSelectionColor(r, argb)`：设置选区高亮颜色
+///
+/// # Safety
+/// 只由 JVM 在渲染线程上调用；r 有效。
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_rendererSetSelectionColor(
+    _env: *mut JNIEnv,
+    _this: jobject,
+    r: jlong,
+    argb: jint,
+) {
+    if let Some(ctx) = unsafe { renderer(r) } {
+        ctx.set_selection_color(Rgb::hex(argb as u32 & 0xFF_FFFF));
+    }
+}
+
+/// `rendererMetrics(r): IntArray?`：返回 `[cellW, cellH, cols, rows, padding]`，没有 Surface 时返回 null
+///
+/// # Safety
+/// 只由 JVM 在渲染线程上调用；r 有效。
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_rendererMetrics(
+    env: *mut JNIEnv,
+    _this: jobject,
+    r: jlong,
+) -> jintArray {
+    let Some(vals) = unsafe { renderer(r) }.and_then(|ctx| ctx.metrics()) else {
+        return std::ptr::null_mut();
+    };
+    unsafe {
+        let arr = ((**env).v1_1.NewIntArray)(env, 5);
+        if !arr.is_null() {
+            ((**env).v1_1.SetIntArrayRegion)(env, arr, 0, 5, vals.as_ptr());
+        }
+        arr
+    }
 }

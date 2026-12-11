@@ -397,7 +397,8 @@ impl App {
                 if code == KeyCode::KeyC {
                     o.cursor_style = match o.cursor_style {
                         CursorStyle::Auto => CursorStyle::Block,
-                        CursorStyle::Block => CursorStyle::Bar,
+                        CursorStyle::Block => CursorStyle::Soft,
+                        CursorStyle::Soft => CursorStyle::Bar,
                         CursorStyle::Bar => CursorStyle::Underline,
                         CursorStyle::Underline => CursorStyle::Auto,
                     };

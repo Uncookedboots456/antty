@@ -85,6 +85,8 @@ pub struct CellView<'a> {
     pub fg: Option<Rgb>,
     /// 解析好的背景色；None 用默认背景色
     pub bg: Option<Rgb>,
+    /// 该格是否在当前选区内
+    pub selected: bool,
 }
 
 impl CellView<'_> {
@@ -240,6 +242,16 @@ impl RenderState {
             ))?;
             let mut y = 0u16;
             while sys::ghostty_render_state_row_iterator_next(self.rows) {
+                let mut row_sel = sized!(sys::GhosttyRenderStateRowSelection);
+                let sel_range = match sys::ghostty_render_state_row_get(
+                    self.rows,
+                    sys::GhosttyRenderStateRowData::GHOSTTY_RENDER_STATE_ROW_DATA_SELECTION,
+                    &mut row_sel as *mut _ as *mut c_void,
+                ) {
+                    sys::GhosttyResult::GHOSTTY_SUCCESS => Some((row_sel.start_x, row_sel.end_x)),
+                    sys::GhosttyResult::GHOSTTY_NO_VALUE => None,
+                    r => return Err(Error(r.0)),
+                };
                 check(sys::ghostty_render_state_row_get(
                     self.rows,
                     sys::GhosttyRenderStateRowData::GHOSTTY_RENDER_STATE_ROW_DATA_CELLS,
@@ -321,6 +333,7 @@ impl RenderState {
                             wide,
                             fg,
                             bg,
+                            selected: sel_range.is_some_and(|(s, e)| x >= s && x <= e),
                         },
                     );
                     x += 1;

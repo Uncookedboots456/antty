@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use antty_render::{GlFlavor, RenderOptions, Renderer};
-use antty_term::RenderState;
+use antty_render::{CursorStyle, GlFlavor, RenderOptions, Renderer};
+use antty_term::{RenderState, Rgb};
 use glutin::config::{Api, ConfigTemplateBuilder};
 use glutin::context::{
     ContextApi, ContextAttributesBuilder, NotCurrentGlContext, PossiblyCurrentContext,
@@ -180,11 +180,60 @@ impl RenderCtx {
         }
     }
 
+    /// 换光栅器（字体或字号变化）：清空图集并重新算网格行列
+    ///
+    /// # Safety
+    /// 在渲染线程（挂在 JVM 上）调用；rasterizer 是 GlyphRasterizer
+    pub unsafe fn set_rasterizer(&mut self, rasterizer: jobject) -> bool {
+        let Some(gl) = &mut self.gl else {
+            return false;
+        };
+        let Some(raster) = (unsafe { JniRasterizer::new(rasterizer) }) else {
+            return false;
+        };
+        gl.renderer.set_rasterizer(Box::new(raster));
+        self.grid = (0, 0);
+        self.regrid();
+        true
+    }
+
+    /// 设光标形状与动画开关（即使 Surface 还没建好也会记下，建好后生效）
+    pub fn set_cursor(&mut self, style: CursorStyle, animate: bool) {
+        self.options.cursor_style = style;
+        self.options.cursor_animation = animate;
+        if let Some(gl) = &mut self.gl {
+            gl.renderer.set_options(self.options);
+        }
+    }
+
+    /// 设选区高亮颜色（随主题强调色变）
+    pub fn set_selection_color(&mut self, color: Rgb) {
+        self.options.selection_color = color;
+        if let Some(gl) = &mut self.gl {
+            gl.renderer.set_options(self.options);
+        }
+    }
+
     /// 当前格子尺寸（宽, 高），还没有 Surface 时为 None
     pub fn cell_size(&self) -> Option<(u32, u32)> {
         self.gl.as_ref().map(|g| {
             let m = g.renderer.metrics();
             (m.width, m.height)
+        })
+    }
+
+    /// 渲染几何参数 `[cellW, cellH, cols, rows, padding]`，还没有 Surface 时为 None
+    pub fn metrics(&self) -> Option<[i32; 5]> {
+        self.gl.as_ref().map(|g| {
+            let m = g.renderer.metrics();
+            let (cols, rows) = g.renderer.grid_size();
+            [
+                m.width as i32,
+                m.height as i32,
+                cols as i32,
+                rows as i32,
+                self.options.padding as i32,
+            ]
         })
     }
 

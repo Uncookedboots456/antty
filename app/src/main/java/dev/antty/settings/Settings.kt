@@ -40,7 +40,16 @@ data class Settings(
          * 关掉后程序会退回 256 色。只对新会话生效。
          */
         val trueColor: Boolean = true,
+        /** 终端引擎：`classic`（Termux）或 `new`（libghostty-vt + GLES 3）。只对新开的会话生效。 */
+        val engine: Engine = Engine.CLASSIC,
     )
+
+    /** 终端引擎（新旧并存期间由用户在设置里切换，新开的会话生效）。 */
+    @Serializable
+    enum class Engine {
+        @SerialName("classic") CLASSIC,
+        @SerialName("new") NEW,
+    }
 
     /**
      * 光标形状（参考 Tern 的 Shape 设置）。

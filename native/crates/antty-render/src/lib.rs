@@ -23,6 +23,7 @@ pub use shaders::GlFlavor;
 pub enum CursorStyle {
     Auto,
     Block,
+    Soft,
     Bar,
     Underline,
 }
@@ -35,6 +36,9 @@ pub struct RenderOptions {
     /// 光标动画；关掉时光标直接跳到位
     pub cursor_animation: bool,
     pub spring: SpringParams,
+    /// 选区高亮色（默认 Miku 强调色，半透明叠在背景之上、文字之下）
+    pub selection_color: Rgb,
+    pub selection_alpha: f32,
 }
 
 impl Default for RenderOptions {
@@ -44,6 +48,8 @@ impl Default for RenderOptions {
             cursor_style: CursorStyle::Auto,
             cursor_animation: true,
             spring: SpringParams::default(),
+            selection_color: Rgb::hex(0x39C5BB),
+            selection_alpha: 0.35,
         }
     }
 }
@@ -79,6 +85,7 @@ pub struct Renderer {
     height: u32,
     focused: bool,
     rects: Vec<f32>,
+    selections: Vec<f32>,
     lines: Vec<f32>,
     glyphs: Vec<f32>,
 }
@@ -130,6 +137,7 @@ impl Renderer {
             height: 1,
             focused: true,
             rects: Vec::new(),
+            selections: Vec::new(),
             lines: Vec::new(),
             glyphs: Vec::new(),
         })
@@ -197,9 +205,10 @@ impl Renderer {
         let m = self.metrics;
         let pad = self.options.padding as f32;
         let (cw, ch) = (m.width as f32, m.height as f32);
+        let soft = self.options.cursor_style == CursorStyle::Soft;
         let shape = match self.options.cursor_style {
             CursorStyle::Auto => cursor.shape,
-            CursorStyle::Block => CursorShape::Block,
+            CursorStyle::Block | CursorStyle::Soft => CursorShape::Block,
             CursorStyle::Bar => CursorShape::Bar,
             CursorStyle::Underline => CursorShape::Underline,
         };
@@ -239,7 +248,7 @@ impl Renderer {
         }
         let animating = self.spring.step(dt.as_secs_f32().min(0.1));
         let corners = self.spring.corners();
-        let filled_block = show_cursor && self.focused && matches!(shape, CursorShape::Block);
+        let filled_block = show_cursor && self.focused && !soft && matches!(shape, CursorShape::Block);
         let hollow = !self.focused || matches!(shape, CursorShape::BlockHollow);
         let cursor_rgb = cursor_color.unwrap_or(fg);
 
@@ -262,8 +271,9 @@ impl Renderer {
             gl.clear(glow::COLOR_BUFFER_BIT);
             gl.bind_vertex_array(Some(self.vao));
 
-            // 1. 背景色块
+            // 1. 背景色块与选区高亮
             draw_rects(gl, self.progs.rect, self.rect_vbo, &self.rects, w, h);
+            draw_rects(gl, self.progs.rect, self.rect_vbo, &self.selections, w, h);
 
             // 2. 光标（字之前画，块光标下的字在字形着色器里反色）
             let corner_data: Vec<f32> = corners.iter().flat_map(|c| [c.x, c.y]).collect();
@@ -289,17 +299,45 @@ impl Renderer {
                     maxx - minx + 4.0,
                     maxy - miny + 4.0,
                 );
-                let c = premul(cursor_rgb, 1.0);
-                gl.uniform_4_f32(
-                    gl.get_uniform_location(p, "u_color").as_ref(),
-                    c[0],
-                    c[1],
-                    c[2],
-                    c[3],
-                );
-                let hollow_w = if hollow { m.stroke.max(1) as f32 } else { 0.0 };
-                gl.uniform_1_f32(gl.get_uniform_location(p, "u_hollow").as_ref(), hollow_w);
-                gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+                if soft && self.focused {
+                    // 柔和块：半透明底 + 细描边，块里的字不反色
+                    let fill = premul(cursor_rgb, 0.30);
+                    gl.uniform_4_f32(
+                        gl.get_uniform_location(p, "u_color").as_ref(),
+                        fill[0],
+                        fill[1],
+                        fill[2],
+                        fill[3],
+                    );
+                    gl.uniform_1_f32(gl.get_uniform_location(p, "u_hollow").as_ref(), 0.0);
+                    gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+
+                    let edge = premul(cursor_rgb, 0.85);
+                    gl.uniform_4_f32(
+                        gl.get_uniform_location(p, "u_color").as_ref(),
+                        edge[0],
+                        edge[1],
+                        edge[2],
+                        edge[3],
+                    );
+                    gl.uniform_1_f32(
+                        gl.get_uniform_location(p, "u_hollow").as_ref(),
+                        m.stroke.max(1) as f32,
+                    );
+                    gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+                } else {
+                    let c = premul(cursor_rgb, 1.0);
+                    gl.uniform_4_f32(
+                        gl.get_uniform_location(p, "u_color").as_ref(),
+                        c[0],
+                        c[1],
+                        c[2],
+                        c[3],
+                    );
+                    let hollow_w = if hollow { m.stroke.max(1) as f32 } else { 0.0 };
+                    gl.uniform_1_f32(gl.get_uniform_location(p, "u_hollow").as_ref(), hollow_w);
+                    gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+                }
             }
 
             // 3. 字形
@@ -368,6 +406,7 @@ impl Renderer {
         cursor_pos: Option<(u16, u16)>,
     ) -> Result<bool, String> {
         self.rects.clear();
+        self.selections.clear();
         self.lines.clear();
         self.glyphs.clear();
         let m = self.metrics;
@@ -377,7 +416,10 @@ impl Renderer {
         let mut cursor_wide = false;
         // 同一行相邻、同色的背景合成一个色块：(行, 起始列, 结束列, 颜色)
         let mut run: Option<(u16, u16, u16, Rgb)> = None;
+        let mut sel_run: Option<(u16, u16, u16)> = None;
+        let sel_color = premul(self.options.selection_color, self.options.selection_alpha);
         let rects = &mut self.rects;
+        let selections = &mut self.selections;
         let flush = |rects: &mut Vec<f32>, run: Option<(u16, u16, u16, Rgb)>| {
             if let Some((row, c0, c1, color)) = run {
                 let c = premul(color, 1.0);
@@ -388,6 +430,17 @@ impl Renderer {
                     ch,
                 ]);
                 rects.extend_from_slice(&c);
+            }
+        };
+        let flush_sel = |selections: &mut Vec<f32>, sr: Option<(u16, u16, u16)>| {
+            if let Some((row, c0, c1)) = sr {
+                selections.extend_from_slice(&[
+                    pad + c0 as f32 * cw,
+                    pad + row as f32 * ch,
+                    (c1 - c0) as f32 * cw,
+                    ch,
+                ]);
+                selections.extend_from_slice(&sel_color);
             }
         };
         let gl = &self.gl;
@@ -422,6 +475,19 @@ impl Renderer {
                     run = Some((row, cell.col, cell.col + 1, c));
                 }
                 (None, _) => flush(rects, run.take()),
+            }
+
+            // 选区高亮（每行相邻选中的格合为一个色块）
+            if cell.selected {
+                match &mut sel_run {
+                    Some((r, _, end)) if *r == row && *end == cell.col => *end = cell.col + 1,
+                    _ => {
+                        flush_sel(selections, sel_run.take());
+                        sel_run = Some((row, cell.col, cell.col + 1));
+                    }
+                }
+            } else {
+                flush_sel(selections, sel_run.take());
             }
 
             if matches!(cell.wide, Wide::SpacerTail | Wide::SpacerHead) {
@@ -475,6 +541,7 @@ impl Renderer {
         })
         .map_err(|e| e.to_string())?;
         flush(rects, run.take());
+        flush_sel(selections, sel_run.take());
         Ok(cursor_wide)
     }
 }

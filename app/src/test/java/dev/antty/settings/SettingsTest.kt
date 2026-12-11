@@ -295,4 +295,15 @@ class SettingsTest {
         val defaults = Settings.encode(Settings())
         assertTrue(defaults, "trueColor" in defaults && "keyPreview" in defaults && "accentHistory" in defaults)
     }
+
+    @Test fun engineDefaultsToClassicAndRoundTrips() {
+        assertEquals(Settings.Engine.CLASSIC, Settings().terminal.engine)
+        assertEquals(Settings.Engine.NEW, parseOk("""{"terminal": {"engine": "new"}}""").terminal.engine)
+        assertEquals(Settings.Engine.CLASSIC, parseOk("""{"terminal": {"engine": "classic"}}""").terminal.engine)
+        assertEquals(Settings.Engine.CLASSIC, parseOk("""{"terminal": {"engine": "unknown"}}""").terminal.engine)
+        val encoded = Settings.encode(Settings(terminal = Settings.Terminal(engine = Settings.Engine.NEW)))
+        assertTrue(encoded, "\"new\"" in encoded)
+        assertFalse(encoded, "\"NEW\"" in encoded)
+        assertEquals(Settings.Engine.NEW, parseOk(encoded).terminal.engine)
+    }
 }

@@ -39,6 +39,10 @@ import com.termux.terminal.TerminalSessionClient
 import com.termux.view.TerminalView
 import com.termux.view.TerminalViewClient
 import dev.antty.bridge.ApprovalCenter
+import dev.antty.engine.EngineView
+import dev.antty.engine.GlyphRasterizer
+import dev.antty.engine.NativeEngine
+import dev.antty.engine.SelectionOverlay
 import dev.antty.sandbox.RootfsInstaller
 import dev.antty.session.SessionManager
 import dev.antty.settings.Settings
@@ -87,6 +91,8 @@ class MainActivity : Activity() {
     private lateinit var manager: SessionManager
     private lateinit var terminal: TerminalView
     private lateinit var cursorView: TerminalCursor
+    private lateinit var engineView: EngineView
+    private lateinit var selectionOverlay: SelectionOverlay
     private lateinit var installStatus: TextView
     private lateinit var tabs: LinearLayout
     private lateinit var tabScroller: HorizontalScrollView
@@ -121,8 +127,10 @@ class MainActivity : Activity() {
     private var lastTap: Pair<Float, Float>? = null
     /** 会话 id → 顶栏标签。会话增减时只增删对应的标签，不整排重建。 */
     private val tabViews = LinkedHashMap<String, SessionTab>()
-    /** 会话 → 标签（输出回调里按会话找标签，不复制会话列表）。 */
-    private val tabBySession = java.util.IdentityHashMap<TerminalSession, SessionTab>()
+    /** 新引擎输出通知到主线程的去重标记，避免高频输出时刷屏 post。 */
+    private val outputQueued = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    /** 本次主屏实例绑到新引擎会话上的回调，销毁时只清理自己绑的。 */
+    private val boundEngineEntries = java.util.IdentityHashMap<SessionManager.Entry, Pair<() -> Unit, (Int) -> Unit>>()
     /** 「运行中」动画的帧回调是否已经排上。 */
     private var tickerPosted = false
 
@@ -142,6 +150,8 @@ class MainActivity : Activity() {
 
         setContentView(buildLayout())
         applySystemBars()
+        engineView.setSelectionColor(Palette.ACCENT)
+        engineView.allowSystemIme = !blockIme
         // 字号、字体、光标
         applyTerminalSettings(settings.terminal)
         keyboard.haptics = settings.keyboard.haptics
@@ -213,8 +223,7 @@ class MainActivity : Activity() {
         root.addView(column, FrameLayout.LayoutParams(MATCH, MATCH))
 
         // 「+」：选单展开时盖住下面，所以和选单一起放在浮层里，顶栏里只留同样大的空位（见 topBar）
-        plusMenu = PlusMenu(this, "${RootfsInstaller.DISTRO_NAME} · proot", onNew = { newSession() }, onSsh = { notYet("SSH 主机") },
-            onEngine = { startActivity(Intent(this, dev.antty.engine.EngineActivity::class.java)) })
+        plusMenu = PlusMenu(this, "${RootfsInstaller.DISTRO_NAME} · proot", onNew = { newSession() }, onSsh = { notYet("SSH 主机") })
         root.addView(plusMenu, FrameLayout.LayoutParams(MATCH, MATCH))
         // 读屏顺序：标签 → + → 输出区（浮层在视图树最后，不排的话 + 会被读到最后）
         plusMenu.plus.id = View.generateViewId()
@@ -260,6 +269,26 @@ class MainActivity : Activity() {
         // 光标由这一层自己画（Termux 的不画），和终端一样大
         cursorView = TerminalCursor(context, terminal)
         frame.addView(cursorView, FrameLayout.LayoutParams(MATCH, MATCH))
+
+        // 新引擎视图（SurfaceView，与经典 TerminalView 并存，按当前会话切换显示）
+        engineView = EngineView(context) { newRasterizer() }.apply {
+            visibility = View.GONE
+            onError = { Toast.makeText(this@MainActivity, "新引擎初始化失败：$it", Toast.LENGTH_LONG).show() }
+            onTap = {
+                if (composeBar.visibility == View.VISIBLE) setCompose(false)
+                showSystemIme()
+            }
+            onScale = { scale -> handlePinchScale(scale) }
+            onGridChanged = { cols, rows ->
+                if (current?.isNewEngine == true && pinchDp != null) sizeChip.show(cols, rows)
+            }
+            onSelectionChanged = { bounds -> selectionOverlay.refresh(bounds) }
+            onImeText = { text -> current?.writeText(text) }
+        }
+        frame.addView(engineView, FrameLayout.LayoutParams(MATCH, MATCH))
+        selectionOverlay = SelectionOverlay(context, engineView) { text -> copyToClipboard(text) }
+        frame.addView(selectionOverlay, FrameLayout.LayoutParams(MATCH, MATCH))
+
         installStatus = TextView(context).apply {
             setTextColor(Palette.TERMINAL_FG)
             textSize = 13f
@@ -349,7 +378,7 @@ class MainActivity : Activity() {
             bottomBar.visibility = View.VISIBLE
             // 设置里关掉了「屏蔽系统输入法」时，终端本来就接系统输入法，不用加回去
             if (blockIme) window.addFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
-            terminal.requestFocus()
+            activeTerminalView().requestFocus()
         }
     }
 
@@ -357,10 +386,32 @@ class MainActivity : Activity() {
     private fun sendCompose() {
         val text = compose.text.toString()
         if (text.isEmpty()) return
-        val session = current?.session ?: return
-        if ('\n' in text) terminal.mEmulator?.paste(text) else session.write(text)
+        val entry = current ?: return
+        if (entry.isNewEngine) {
+            entry.withEngineHandle { h ->
+                if ('\n' in text) NativeEngine.sessionPaste(h, text)
+                else NativeEngine.sessionWrite(h, text.toByteArray())
+            }
+        } else {
+            val session = entry.session ?: return
+            if ('\n' in text) terminal.mEmulator?.paste(text) else session.write(text)
+        }
         compose.text.clear()
         setCompose(false)
+    }
+
+    private fun activeTerminalView(): View = if (current?.isNewEngine == true) engineView else terminal
+
+    private fun newRasterizer(): GlyphRasterizer {
+        val t = manager.settings.settings.value.terminal
+        val sizeDp = pinchDp ?: t.fontSize
+        val regular = Fonts.terminal(this, manager.settings, t.font)
+        val bold = if (t.font == Settings.FONT_BUILTIN) Fonts.monoBold(this) else Typeface.create(regular, Typeface.BOLD)
+        return GlyphRasterizer(regular, bold, dp(sizeDp).toFloat())
+    }
+
+    private fun copyToClipboard(text: String) {
+        getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("antty", text))
     }
 
     private fun iconButton(
@@ -406,13 +457,63 @@ class MainActivity : Activity() {
         }
         installStatus.visibility = View.GONE
         // 界面被系统销毁又重建时，会话还在服务里跑：把回调换成新界面的
-        manager.sessions.forEach { it.session.updateTerminalSessionClient(sessionClient) }
+        manager.sessions.forEach { bindSessionCallbacks(it) }
         envReady = true
         if (openConfigPending) {
             openConfig()
         } else {
             val sessions = manager.sessions
-            show(sessions.firstOrNull { it.id == restoreSessionId } ?: sessions.firstOrNull() ?: manager.create(sessionClient))
+            show(sessions.firstOrNull { it.id == restoreSessionId } ?: sessions.firstOrNull() ?: createSession())
+        }
+    }
+
+    /** 按设置的 terminal.engine 新建会话；新引擎启动失败时自动回退到经典引擎。 */
+    private fun createSession(): SessionManager.Entry {
+        if (manager.settings.settings.value.terminal.engine == Settings.Engine.NEW) {
+            val entry = manager.createEngine()
+            if (entry != null) {
+                bindSessionCallbacks(entry)
+                return entry
+            }
+            Toast.makeText(this, "新引擎会话启动失败，已回退到经典引擎", Toast.LENGTH_SHORT).show()
+        }
+        return manager.create(sessionClient)
+    }
+
+    private fun bindSessionCallbacks(entry: SessionManager.Entry) {
+        val classic = entry.session
+        if (classic != null) {
+            classic.updateTerminalSessionClient(sessionClient)
+            return
+        }
+        val onOut: () -> Unit = {
+            if (current === entry) engineView.requestFrame()
+            if (outputQueued.add(entry.id)) {
+                runOnUiThread {
+                    outputQueued.remove(entry.id)
+                    if (!isDestroyed) markOutputById(entry.id)
+                }
+            }
+        }
+        val onExit: (Int) -> Unit = {
+            runOnUiThread {
+                boundEngineEntries.remove(entry)
+                if (!isDestroyed) onSessionFinishedUi()
+            }
+        }
+        entry.onEngineOutput = onOut
+        entry.onEngineExit = onExit
+        boundEngineEntries[entry] = onOut to onExit
+    }
+
+    private fun onSessionFinishedUi() {
+        val next = manager.sessions.firstOrNull()
+        if (next == null) {
+            engineView.attach(0L)
+            finish()
+        } else {
+            if (current == null || manager.sessions.none { it === current }) show(next)
+            else refreshTabs()
         }
     }
 
@@ -430,11 +531,11 @@ class MainActivity : Activity() {
 
     private fun openConfig() {
         openConfigPending = false
-        val entry = manager.create(sessionClient)
+        val entry = createSession()
         show(entry)
         // shell 还没起来也没关系：写进去的字先排在队列里，shell 起来后照常读到
         // Debian slim 不带编辑器：没设 $EDITOR 时用装了的 vi 或 nano；都没有就照样跑 vi，由环境提示用 apt 装
-        entry.session.write("\${EDITOR:-\$(command -v vi || command -v nano || echo vi)} ${SettingsStore.ENV_CONFIG_PATH}\r")
+        entry.writeText("\${EDITOR:-\$(command -v vi || command -v nano || echo vi)} ${SettingsStore.ENV_CONFIG_PATH}\r")
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -452,13 +553,33 @@ class MainActivity : Activity() {
 
     private fun newSession() {
         if (installStatus.visibility == View.VISIBLE) return
-        show(manager.create(sessionClient))
+        show(createSession())
     }
 
     private fun show(entry: SessionManager.Entry) {
         current = entry
-        terminal.attachSession(entry.session)
-        terminal.requestFocus()
+        if (entry.isNewEngine) {
+            terminal.visibility = View.GONE
+            cursorView.visibility = View.GONE
+            engineView.visibility = View.VISIBLE
+            val h = entry.retainEngineHandle()
+            try {
+                engineView.attach(h)
+            } finally {
+                if (h != 0L) NativeEngine.sessionRelease(h)
+            }
+            engineView.requestFocus()
+        } else {
+            if (engineView.visibility == View.VISIBLE) {
+                engineView.attach(0L)
+                engineView.visibility = View.GONE
+                selectionOverlay.refresh(null)
+            }
+            terminal.visibility = View.VISIBLE
+            cursorView.visibility = View.VISIBLE
+            entry.session?.let { terminal.attachSession(it) }
+            terminal.requestFocus()
+        }
         refreshTabs()
     }
 
@@ -473,17 +594,12 @@ class MainActivity : Activity() {
         val ids = sessions.mapTo(HashSet()) { it.id }
         tabViews.entries.removeAll { (id, tab) ->
             (id !in ids).also { gone ->
-                if (gone) {
-                    tabs.removeView(tab)
-                    tabBySession.values.remove(tab)
-                }
+                if (gone) tabs.removeView(tab)
             }
         }
         sessions.forEachIndexed { i, entry ->
             val tab = tabViews.getOrPut(entry.id) {
-                SessionTab(this, entry.name, onSelect = { show(entry) }, onClose = { confirmClose(entry) }).also {
-                    tabBySession[entry.session] = it
-                }
+                SessionTab(this, entry.name, onSelect = { show(entry) }, onClose = { confirmClose(entry) })
             }
             // 顺序和会话列表一致（新会话排在最后）
             if (tabs.indexOfChild(tab) != i) {
@@ -511,9 +627,14 @@ class MainActivity : Activity() {
     }
 
     /** 有输出的会话进入「运行中」：标签上光标闪、底边流光，2 秒没输出就停。 */
-    private fun markOutput(session: TerminalSession) {
-        val tab = tabBySession[session] ?: return
+    private fun markOutputById(id: String) {
+        val tab = tabViews[id] ?: return
         if (tab.markOutput(SystemClock.uptimeMillis())) startTicker()
+    }
+
+    private fun markOutput(session: TerminalSession) {
+        val id = manager.sessions.firstOrNull { it.session === session }?.id ?: return
+        markOutputById(id)
     }
 
     /** 「运行中」动画按帧走，只在主屏看得见时走；没有运行中的标签就停。 */
@@ -586,18 +707,27 @@ class MainActivity : Activity() {
         dialog.window?.setLayout(minOf(resources.displayMetrics.widthPixels, dp(440)), WRAP)
     }
 
-    /** 结束会话的进程；之后 Termux 回调 onSessionFinished，由那里清理并切到下一个会话（没有了就退出主屏）。 */
+    /** 结束会话的进程；结束后切到下一个会话（没有了就退出主屏）。 */
     private fun closeSession(entry: SessionManager.Entry) {
         // 确认框开着时会话可能已经自己结束了（exit），那时已经切走，不要再结束一次
         if (manager.sessions.none { it === entry }) return
-        if (entry.session.isRunning) entry.session.finishIfRunning()
-        else sessionClient.onSessionFinished(entry.session)
+        val classic = entry.session
+        if (classic != null) {
+            if (classic.isRunning) classic.finishIfRunning()
+            else sessionClient.onSessionFinished(classic)
+        } else {
+            manager.closeEngine(entry)
+        }
     }
 
     /** 双指缩放时浮出「列×行」。 */
     private fun showSize() {
-        val e = terminal.mEmulator ?: return
-        sizeChip.show(e.mColumns, e.mRows)
+        if (current?.isNewEngine == true) {
+            sizeChip.show(engineView.gridCols, engineView.gridRows)
+        } else {
+            val e = terminal.mEmulator ?: return
+            sizeChip.show(e.mColumns, e.mRows)
+        }
     }
 
     /**
@@ -612,7 +742,8 @@ class MainActivity : Activity() {
             setProperty("foreground", hex(Palette.TERMINAL_FG))
             setProperty("cursor", hex(Palette.CURSOR))
         })
-        manager.sessions.forEach { it.session.emulator?.mColors?.reset() }
+        manager.sessions.forEach { it.session?.emulator?.mColors?.reset() }
+        manager.applyThemeToEngineSessions()
     }
 
     /** 状态栏 / 导航栏图标：深色主题用浅色图标，浅色主题用深色图标（insetsController 要在 setContentView 之后才有）。 */
@@ -671,32 +802,41 @@ class MainActivity : Activity() {
         }
     }
 
-    /** 终端设置实时生效，不重建界面。回滚行数只对新会话生效（SessionManager.create 里读）。 */
+    /** 终端设置实时生效，不重建界面。回滚行数和终端引擎只对新会话生效。 */
     private fun applyTerminalSettings(t: Settings.Terminal) {
         val old = appliedTerminal
         appliedTerminal = t
         // 先设字号：渲染器在 setTextSize 里才创建，字体要在它之后设
         val px = dp(pinchDp ?: t.fontSize)
-        if (old == null || px != fontPx) {
+        val sizeChanged = old == null || px != fontPx
+        val fontChanged = old == null || old.font != t.font
+        if (sizeChanged) {
             fontPx = px
             terminal.setTextSize(px)
         }
-        if (old == null || old.font != t.font) terminal.setTypeface(Fonts.terminal(this, manager.settings, t.font))
-        // 光标形状和闪烁都在自绘光标里（ui/TerminalCursor），不用 Termux 的闪烁计时器
+        if (fontChanged) terminal.setTypeface(Fonts.terminal(this, manager.settings, t.font))
+        if (old != null && (sizeChanged || fontChanged)) {
+            engineView.setRasterizer(newRasterizer())
+        }
+        // 经典引擎：自绘光标；新引擎：GPU 弹簧光标（形状与 DECSCUSR 同步）
         cursorView.style = t.cursorStyle
         cursorView.blink = t.cursorBlink
+        if (old == null || old.cursorStyle != t.cursorStyle) {
+            engineView.setCursor(t.cursorStyle, animate = true)
+        }
     }
 
     private fun applyKeyboardSettings(k: Settings.Keyboard) {
         keyboard.haptics = k.haptics
         keyboard.keyPreview = k.keyPreview
+        engineView.allowSystemIme = !k.blockSystemIme
         if (k.blockSystemIme == blockIme) return
         blockIme = k.blockSystemIme
         // 「插一句」开着时窗口本来就放开了系统输入法，收起时按新设置处理
         if (composeBar.visibility == View.VISIBLE) return
         if (blockIme) {
             // 已经弹出来的系统键盘先收起，再恢复屏蔽
-            getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(terminal.windowToken, 0)
+            getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(activeTerminalView().windowToken, 0)
             window.addFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
         } else {
             window.clearFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
@@ -706,25 +846,26 @@ class MainActivity : Activity() {
     /** 不屏蔽系统输入法时，点终端弹出系统键盘（内置键盘展开时不弹，免得两个键盘叠在一起）。 */
     private fun showSystemIme() {
         if (blockIme || keyboard.visibility == View.VISIBLE || composeBar.visibility == View.VISIBLE) return
-        getSystemService(InputMethodManager::class.java).showSoftInput(terminal, 0)
+        getSystemService(InputMethodManager::class.java).showSoftInput(activeTerminalView(), 0)
     }
 
     // ---------- 键盘 ----------
 
     private fun setKeyboard(open: Boolean) {
         // 展开内置键盘时收起系统键盘（不屏蔽系统输入法时可能开着）
-        if (open && !blockIme) getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(terminal.windowToken, 0)
+        if (open && !blockIme) getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(activeTerminalView().windowToken, 0)
         keyboard.visibility = if (open) View.VISIBLE else View.GONE
         bottomBar.visibility = if (open) View.GONE else View.VISIBLE
         // 打磨稿 01b：键盘直接接在输出区下面，中间没有分隔线
         bottomDivider.visibility = if (open) View.GONE else View.VISIBLE
-        terminal.requestFocus()
+        activeTerminalView().requestFocus()
     }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         if (plusMenu.isOpen) plusMenu.collapse()
         else if (tabViews.values.any { it.revealed }) tabViews.values.forEach { it.collapse() }
+        else if (engineView.selecting) engineView.clearSelection()
         else if (composeBar.visibility == View.VISIBLE) setCompose(false)
         else if (keyboard.visibility == View.VISIBLE) setKeyboard(false)
         // 关了「关闭界面后继续运行」：返回就是退出（Android 12 起默认只是退到后台），onDestroy 里结束会话
@@ -732,8 +873,65 @@ class MainActivity : Activity() {
         else @Suppress("DEPRECATION") super.onBackPressed()
     }
 
+    /** 新引擎按键编码：死键当作没有字符，一次性 CTRL/ALT 在按下时消费。 */
+    private fun plain(c: Int) = if ((c and KeyCharacterMap.COMBINING_ACCENT) != 0) 0 else c
+
+    private fun withOneShot(meta: Int): Int =
+        meta or (if (keyboard.consumeCtrl()) KeyEvent.META_CTRL_ON else 0) or (if (keyboard.consumeAlt()) KeyEvent.META_ALT_ON else 0)
+
+    private fun sendEngineKey(keyCode: Int, meta: Int, down: Boolean, repeat: Boolean): Boolean {
+        val entry = current?.takeIf { it.isNewEngine } ?: return false
+        if (down && engineView.selecting) engineView.clearSelection()
+        val action = if (down) KeyEvent.ACTION_DOWN else KeyEvent.ACTION_UP
+        val e = KeyEvent(0, 0, action, keyCode, 0, meta)
+        val noMods = meta and (KeyEvent.META_CTRL_MASK or KeyEvent.META_ALT_MASK or KeyEvent.META_META_MASK).inv()
+        val text = plain(e.getUnicodeChar(noMods))
+        val unshifted = plain(e.getUnicodeChar(0))
+        return entry.withEngineHandle { h ->
+            NativeEngine.sessionKey(h, keyCode, meta, text, unshifted, down, repeat)
+        } ?: false
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (current?.isNewEngine == true && composeBar.visibility != View.VISIBLE && !plusMenu.isOpen && engineView.hasFocus()) {
+            val k = event.keyCode
+            if (k != KeyEvent.KEYCODE_BACK && k != KeyEvent.KEYCODE_VOLUME_UP && k != KeyEvent.KEYCODE_VOLUME_DOWN &&
+                k != KeyEvent.KEYCODE_VOLUME_MUTE && k != KeyEvent.KEYCODE_POWER && k != KeyEvent.KEYCODE_HOME &&
+                k != KeyEvent.KEYCODE_APP_SWITCH && k != KeyEvent.KEYCODE_MENU
+            ) {
+                val down = event.action == KeyEvent.ACTION_DOWN
+                val meta = if (down) withOneShot(event.metaState) else event.metaState
+                if (sendEngineKey(k, meta, down, event.repeatCount > 0)) return true
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    /** 经典与新引擎共用的双指缩放调字号逻辑（每跨过 10% 改 ±1dp，停手后防抖落盘）。 */
+    private fun handlePinchScale(scale: Float): Float {
+        showSize()
+        if (scale in 0.9f..1.1f) return scale
+        val now = pinchDp ?: manager.settings.settings.value.terminal.fontSize
+        val next = (now + if (scale > 1f) 1 else -1).coerceIn(Settings.FONT_SIZE_MIN, Settings.FONT_SIZE_MAX)
+        if (next != now) {
+            pinchDp = next
+            fontPx = dp(next)
+            terminal.setTextSize(fontPx)
+            engineView.setRasterizer(newRasterizer())
+            savePinchLater()
+            showSize()
+        }
+        return 1.0f
+    }
+
     private inner class KeyboardListener : AnttyKeyboard.Listener {
         override fun onKey(keyCode: Int, meta: Int) {
+            if (current?.isNewEngine == true) {
+                val m = withOneShot(meta)
+                sendEngineKey(keyCode, m, down = true, repeat = false)
+                sendEngineKey(keyCode, m, down = false, repeat = false)
+                return
+            }
             // 和实体键盘一样，作为按键事件交给终端
             val now = SystemClock.uptimeMillis()
             for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
@@ -742,6 +940,17 @@ class MainActivity : Activity() {
         }
 
         override fun onCopy() {
+            if (current?.isNewEngine == true) {
+                if (engineView.selecting) {
+                    val text = engineView.selectedText()
+                    engineView.clearSelection()
+                    if (!text.isNullOrEmpty()) copyToClipboard(text)
+                } else {
+                    val (x, y) = engineView.lastTap ?: (engineView.width / 2f to engineView.height / 2f)
+                    engineView.startSelectionAt(x, y)
+                }
+                return
+            }
             if (terminal.isSelectingText) return // 选择模式下用浮出来的「复制」
             val (x, y) = lastTap ?: (terminal.width / 2f to terminal.height / 2f)
             val now = SystemClock.uptimeMillis()
@@ -753,7 +962,12 @@ class MainActivity : Activity() {
         override fun onPaste() {
             val clip = getSystemService(ClipboardManager::class.java).primaryClip ?: return
             val text = clip.getItemAt(0)?.coerceToText(this@MainActivity)?.toString() ?: return
-            terminal.mEmulator?.paste(text)
+            val entry = current ?: return
+            if (entry.isNewEngine) {
+                entry.withEngineHandle { NativeEngine.sessionPaste(it, text) }
+            } else {
+                terminal.mEmulator?.paste(text)
+            }
         }
 
         // 收起键盘在键盘工具行最后一个键（打磨稿 01b）
@@ -816,6 +1030,13 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         ui.cancel()
+        // 解绑新引擎会话上指向本界面的回调，避免会话后台继续运行时泄漏旧 Activity
+        boundEngineEntries.forEach { (entry, pair) ->
+            if (entry.onEngineOutput === pair.first) entry.onEngineOutput = null
+            if (entry.onEngineExit === pair.second) entry.onEngineExit = null
+        }
+        boundEngineEntries.clear()
+        if (::engineView.isInitialized) engineView.release {}
         // 会话守护（画布 09）：关了「关闭界面后继续运行」时，真正退出主屏就结束所有会话。
         // 换主题的 recreate、配置变化不算 finishing，不会误杀
         if (isFinishing && !manager.settings.settings.value.session.keepRunning) manager.closeAll()
@@ -833,11 +1054,10 @@ class MainActivity : Activity() {
         override fun onSessionFinished(finishedSession: TerminalSession) {
             manager.finished(finishedSession)
             if (isDestroyed) return
-            val next = manager.sessions.firstOrNull()
-            if (next == null) finish() else show(next)
+            onSessionFinishedUi()
         }
         override fun onCopyTextToClipboard(session: TerminalSession, text: String) {
-            getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("antty", text))
+            copyToClipboard(text)
         }
         override fun onPasteTextFromClipboard(session: TerminalSession) = KeyboardListener().onPaste()
         override fun onBell(session: TerminalSession) = Unit
@@ -858,25 +1078,7 @@ class MainActivity : Activity() {
     }
 
     private inner class ViewClient : TerminalViewClient {
-        /**
-         * 双指缩放调字号，和 Termux 一样每次跨过 10% 改一档（±1dp），并写回设置。
-         * 先在这里设好字号再写设置，设置变化回来时字号已经一样，不会再设一次。
-         */
-        override fun onScale(scale: Float): Float {
-            // 缩放一开始就浮出当前的列×行，停手 1 秒后淡出
-            showSize()
-            if (scale in 0.9f..1.1f) return scale
-            val now = pinchDp ?: manager.settings.settings.value.terminal.fontSize
-            val next = (now + if (scale > 1f) 1 else -1).coerceIn(Settings.FONT_SIZE_MIN, Settings.FONT_SIZE_MAX)
-            if (next != now) {
-                pinchDp = next
-                fontPx = dp(next)
-                terminal.setTextSize(fontPx)
-                savePinchLater()
-                showSize()
-            }
-            return 1.0f
-        }
+        override fun onScale(scale: Float): Float = handlePinchScale(scale)
         override fun onSingleTapUp(e: MotionEvent) {
             lastTap = e.x to e.y
             terminal.requestFocus()

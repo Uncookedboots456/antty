@@ -295,3 +295,134 @@ fn paste_follows_bracketed_mode_and_strips_controls() {
     assert!(!inner.windows(6).any(|w| w == b"\x1b[201~"), "{out:?}");
     assert!(t.encode_paste("").unwrap().len() <= 12);
 }
+
+#[test]
+fn mouse_encoding_and_screen_modes() {
+    let mut t = Terminal::new(40, 10).unwrap();
+    let mut enc = MouseEncoder::new().unwrap();
+    assert!(!t.is_alternate_screen().unwrap());
+    assert!(!t.mouse_tracking().unwrap());
+    let size = MouseSize {
+        screen_width: 400,
+        screen_height: 200,
+        cell_width: 10,
+        cell_height: 20,
+        padding_top: 0,
+        padding_bottom: 0,
+        padding_right: 0,
+        padding_left: 0,
+    };
+    // 没开鼠标上报：返回空
+    assert!(
+        enc.encode(
+            &t,
+            MouseAction::Press,
+            Some(MouseButton::Left),
+            Mods::default(),
+            15.0,
+            25.0,
+            false,
+            size
+        )
+        .unwrap()
+        .is_empty()
+    );
+    // 开备用屏 + 正常鼠标上报 + SGR 编码
+    t.write(b"\x1b[?1049h\x1b[?1000h\x1b[?1006h");
+    assert!(t.is_alternate_screen().unwrap());
+    assert!(t.mouse_tracking().unwrap());
+    let press = enc
+        .encode(
+            &t,
+            MouseAction::Press,
+            Some(MouseButton::Left),
+            Mods::default(),
+            15.0,
+            25.0,
+            false,
+            size,
+        )
+        .unwrap();
+    assert_eq!(press, b"\x1b[<0;2;2M");
+    let release = enc
+        .encode(
+            &t,
+            MouseAction::Release,
+            Some(MouseButton::Left),
+            Mods::default(),
+            15.0,
+            25.0,
+            false,
+            size,
+        )
+        .unwrap();
+    assert_eq!(release, b"\x1b[<0;2;2m");
+    let wheel_up = enc
+        .encode(
+            &t,
+            MouseAction::Press,
+            Some(MouseButton::WheelUp),
+            Mods::default(),
+            15.0,
+            25.0,
+            false,
+            size,
+        )
+        .unwrap();
+    assert_eq!(wheel_up, b"\x1b[<64;2;2M");
+    let wheel_down = enc
+        .encode(
+            &t,
+            MouseAction::Press,
+            Some(MouseButton::WheelDown),
+            Mods::default(),
+            15.0,
+            25.0,
+            false,
+            size,
+        )
+        .unwrap();
+    assert_eq!(wheel_down, b"\x1b[<65;2;2M");
+}
+
+#[test]
+fn selection_word_adjust_render_and_copy() {
+    let mut t = Terminal::new(30, 5).unwrap();
+    t.write(b"hello world\r\nsecond line");
+    // 选中 "world"（第 0 行第 7 列）
+    assert!(t.select_word_at(7, 0).unwrap());
+    assert_eq!(t.selected_text().unwrap().as_deref(), Some("world"));
+    let bounds = t.selection_viewport_bounds().unwrap().unwrap();
+    assert_eq!(bounds.start, Some((6, 0)));
+    assert_eq!(bounds.end, Some((10, 0)));
+
+    // 渲染快照反映每格选中态
+    let mut rs = RenderState::new().unwrap();
+    rs.update(&t).unwrap();
+    let mut selected_cols = Vec::new();
+    rs.for_each_cell(|y, c| {
+        if y == 0 && c.selected {
+            selected_cols.push(c.col);
+        }
+    })
+    .unwrap();
+    assert_eq!(selected_cols, vec![6, 7, 8, 9, 10]);
+
+    // 拖终点到第二行第 5 列 ("second")
+    assert!(!t.update_selection_endpoint(false, 5, 1).unwrap());
+    assert_eq!(
+        t.selected_text().unwrap().as_deref(),
+        Some("world\nsecond")
+    );
+
+    // 拖起点超过终点：自动交换并规范顺序
+    assert!(t.update_selection_endpoint(true, 10, 1).unwrap());
+    let b2 = t.selection_viewport_bounds().unwrap().unwrap();
+    assert_eq!(b2.start, Some((5, 1)));
+    assert_eq!(b2.end, Some((10, 1)));
+
+    // 清空选区
+    t.clear_selection().unwrap();
+    assert_eq!(t.selected_text().unwrap(), None);
+    assert_eq!(t.selection_viewport_bounds().unwrap(), None);
+}

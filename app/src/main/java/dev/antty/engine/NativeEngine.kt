@@ -14,6 +14,21 @@ object NativeEngine {
         System.loadLibrary("antty_engine")
     }
 
+    const val CURSOR_AUTO = 0
+    const val CURSOR_BLOCK = 1
+    const val CURSOR_SOFT = 2
+    const val CURSOR_BAR = 3
+    const val CURSOR_UNDERLINE = 4
+
+    const val MOUSE_PRESS = 0
+    const val MOUSE_RELEASE = 1
+    const val MOUSE_MOTION = 2
+
+    const val MOUSE_BTN_NONE = 0
+    const val MOUSE_BTN_LEFT = 1
+    const val MOUSE_BTN_RIGHT = 2
+    const val MOUSE_BTN_MIDDLE = 3
+
     /** 读线程回调：[onOutput] 表示有新输出该画了，[onExit] 表示程序结束了（都在 native 的读线程上调用）。 */
     interface SessionListener {
         fun onOutput()
@@ -29,7 +44,7 @@ object NativeEngine {
     /** 起一个会话。颜色是 ARGB，[ansi] 是 16 色。失败返回 0（原因在 Logcat 的 antty-engine 标签下）。 */
     external fun sessionStart(
         program: String, argv: Array<String>, env: Array<String>, cwd: String,
-        cols: Int, rows: Int, fg: Int, bg: Int, cursor: Int, ansi: IntArray,
+        cols: Int, rows: Int, scrollbackRows: Int, fg: Int, bg: Int, cursor: Int, ansi: IntArray,
         listener: SessionListener,
     ): Long
 
@@ -48,6 +63,30 @@ object NativeEngine {
     /** 放掉一份引用，之后不能再用这份 */
     external fun sessionRelease(h: Long)
 
+    /** 滚动：主屏滚回滚，鼠标模式发滚轮，备用屏发上下方向键 */
+    external fun sessionScroll(
+        h: Long, rows: Int, x: Float, y: Float,
+        screenW: Int, screenH: Int, cellW: Int, cellH: Int, padding: Int,
+    )
+    /** 鼠标上报：程序开了鼠标追踪时编码写入 PTY 并返回 true */
+    external fun sessionMouse(
+        h: Long, action: Int, button: Int, meta: Int, x: Float, y: Float, anyPressed: Boolean,
+        screenW: Int, screenH: Int, cellW: Int, cellH: Int, padding: Int,
+    ): Boolean
+    external fun sessionMouseTracking(h: Long): Boolean
+    /** 高 32 位列，低 32 位行 */
+    external fun sessionGridSize(h: Long): Long
+
+    /** 选区：按词选中 / 指定范围 / 全选 / 拖动起止端（返回是否发生交叉交换）/ 清空 / 取文本 / 取视口端点坐标 */
+    external fun sessionSelectWord(h: Long, col: Int, row: Int): Boolean
+    external fun sessionSelectRange(h: Long, startCol: Int, startRow: Int, endCol: Int, endRow: Int): Boolean
+    external fun sessionSelectAll(h: Long): Boolean
+    external fun sessionUpdateSelection(h: Long, isStart: Boolean, col: Int, row: Int): Boolean
+    external fun sessionClearSelection(h: Long)
+    external fun sessionSelectedText(h: Long): String?
+    /** `[startCol, startRow, endCol, endRow]`（滚出视口的端点为 -1）；无选区返回 null */
+    external fun sessionSelectionBounds(h: Long): IntArray?
+
     external fun rendererNew(): Long
     external fun rendererFree(r: Long)
     /** 成功返回 null，失败返回原因 */
@@ -61,4 +100,12 @@ object NativeEngine {
     external fun rendererFrame(r: Long): Boolean
     /** 高 32 位是格子宽、低 32 位是格子高（像素），还没有 Surface 时为 0 */
     external fun rendererCellSize(r: Long): Long
+    /** 字体或字号变化时替换光栅器并重算行列 */
+    external fun rendererSetRasterizer(r: Long, rasterizer: GlyphRasterizer): Boolean
+    /** 设置光标样式（[CURSOR_AUTO]..[CURSOR_UNDERLINE]）与弹簧动画开关 */
+    external fun rendererSetCursor(r: Long, style: Int, animate: Boolean)
+    /** 设置选区高亮色（ARGB） */
+    external fun rendererSetSelectionColor(r: Long, argb: Int)
+    /** 返回 `[cellW, cellH, cols, rows, padding]`，没有 Surface 时为 null */
+    external fun rendererMetrics(r: Long): IntArray?
 }
