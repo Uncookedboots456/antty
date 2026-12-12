@@ -172,9 +172,97 @@ impl CursorSpring {
     }
 }
 
+/// 光标圆角：半径取格宽的这个比例（块光标的角明显是圆的，竖线、下划线的半径受短边限制，变成两头圆的细条）
+pub const CORNER_RATIO: f32 = 0.25;
+
+/// 圆角四边形 = 把四边形每条边往里收 `radius`，再整体往外扩 `radius`（着色器里 SDF 减半径）。
+/// 返回往里收好的四个角和实际用的半径：半径不超过最短边的一半（略小一点，免得收成零面积），
+/// 所以细长的竖线、下划线自动变成两头圆。角的顺序同 [Rect::corners]（左上、右上、右下、左下，y 向下）。
+pub fn rounded_inset(corners: [Vec2; 4], radius: f32) -> ([Vec2; 4], f32) {
+    let min_edge = (0..4)
+        .map(|i| (corners[(i + 1) % 4] - corners[i]).length())
+        .fold(f32::MAX, f32::min);
+    let r = radius.min(min_edge * 0.49).max(0.0);
+    if r <= 0.0 {
+        return (corners, 0.0);
+    }
+    // 朝外的法线：这个顺序下边 e 的外法线是 (e.y, -e.x)，和着色器一致
+    let normal = |a: Vec2, b: Vec2| {
+        let e = b - a;
+        let len = e.length();
+        if len < 1e-6 {
+            Vec2::ZERO
+        } else {
+            Vec2::new(e.y, -e.x) / len
+        }
+    };
+    let mut out = corners;
+    for i in 0..4 {
+        let prev = corners[(i + 3) % 4];
+        let c = corners[i];
+        let next = corners[(i + 1) % 4];
+        let n0 = normal(prev, c);
+        let n1 = normal(c, next);
+        // 解 dot(x, n0) = -r、dot(x, n1) = -r：两条边各往里平移 r 后的交点
+        let det = n0.x * n1.y - n0.y * n1.x;
+        let x = if det.abs() < 1e-3 {
+            -r * if n1 == Vec2::ZERO { n0 } else { n1 }
+        } else {
+            Vec2::new(-r * (n1.y - n0.y) / det, -r * (n0.x - n1.x) / det)
+        };
+        out[i] = c + x;
+    }
+    (out, r)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rounded_inset_rect_corners_move_in_by_radius() {
+        let r = Rect { x: 10.0, y: 20.0, w: 30.0, h: 60.0 };
+        let (c, used) = rounded_inset(r.corners(), 6.0);
+        assert_eq!(used, 6.0);
+        let close = |a: Vec2, b: Vec2| (a - b).length() < 1e-4;
+        assert!(close(c[0], Vec2::new(16.0, 26.0)));
+        assert!(close(c[1], Vec2::new(34.0, 26.0)));
+        assert!(close(c[2], Vec2::new(34.0, 74.0)));
+        assert!(close(c[3], Vec2::new(16.0, 74.0)));
+    }
+
+    #[test]
+    fn rounded_inset_thin_bar_becomes_pill() {
+        // 4px 宽的竖线：半径被限制在不到 2px，收完还有一点宽度（不翻转）
+        let r = Rect { x: 0.0, y: 0.0, w: 4.0, h: 60.0 };
+        let (c, used) = rounded_inset(r.corners(), 8.0);
+        assert!(used < 2.0 && used > 1.9);
+        assert!(c[1].x > c[0].x);
+        assert!(c[3].y > c[0].y);
+    }
+
+    #[test]
+    fn rounded_inset_zero_radius_is_identity() {
+        let r = Rect { x: 1.0, y: 2.0, w: 3.0, h: 4.0 };
+        assert_eq!(rounded_inset(r.corners(), 0.0), (r.corners(), 0.0));
+    }
+
+    #[test]
+    fn rounded_inset_handles_stretched_trail() {
+        // 拖尾时的梯形：每个角都往形状里面收
+        let q = [
+            Vec2::new(0.0, 0.0),
+            Vec2::new(80.0, 10.0),
+            Vec2::new(80.0, 70.0),
+            Vec2::new(0.0, 60.0),
+        ];
+        let (c, used) = rounded_inset(q, 6.0);
+        assert_eq!(used, 6.0);
+        let center = q.iter().fold(Vec2::ZERO, |a, &b| a + b) / 4.0;
+        for i in 0..4 {
+            assert!((c[i] - center).length() < (q[i] - center).length());
+        }
+    }
 
     const CELL: Rect = Rect {
         x: 0.0,

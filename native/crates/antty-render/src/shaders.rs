@@ -33,21 +33,27 @@ vec4 to_clip(vec2 px) {
 }
 "#;
 
-/// 凸四边形的有向距离（内部为负），光标和「光标下的字反色」共用
+/// 圆角凸四边形的有向距离（内部为负，单位像素），光标和「光标下的字反色」共用。
+/// u_corners 是已经往里收了 u_radius 的四边形（cursor::rounded_inset）：先算到它的精确距离
+/// （外面取到四条边线段的最短距离，里面取半平面的最大值），再减去半径，角就是半径为 u_radius 的圆弧，边的位置不变。
 const CURSOR_SDF: &str = r#"
 uniform vec2 u_viewport_fs;
 uniform vec2 u_corners[4];
+uniform float u_radius;
 float cursor_sd(vec2 p) {
-    float d = -1e9;
+    float inside = -1e9;
+    float outside = 1e9;
     for (int i = 0; i < 4; i++) {
         vec2 a = u_corners[i];
-        vec2 b = u_corners[(i + 1) & 3];
-        vec2 e = b - a;
+        vec2 e = u_corners[(i + 1) & 3] - a;
+        vec2 pa = p - a;
         float len = max(length(e), 1e-4);
         vec2 n = vec2(e.y, -e.x) / len; // 左上→右上→右下→左下 的顺序下，这是朝外的法线
-        d = max(d, dot(p - a, n));
+        inside = max(inside, dot(pa, n));
+        float h = clamp(dot(pa, e) / max(dot(e, e), 1e-8), 0.0, 1.0);
+        outside = min(outside, length(pa - e * h));
     }
-    return d;
+    return (inside > 0.0 ? outside : inside) - u_radius;
 }
 vec2 frag_px() { return vec2(gl_FragCoord.x, u_viewport_fs.y - gl_FragCoord.y); }
 "#;
@@ -112,24 +118,12 @@ uniform vec4 u_color;   // 预乘
 uniform float u_hollow; // >0：空心框，值是线宽（像素）
 uniform float u_glow;   // >0：画光晕（特效），值是衰减半径（像素）；u_color 的 alpha 是光晕强度
 out vec4 o_color;
-// 到四边形边界的欧氏距离（光晕用，角上是圆的）
-float cursor_edge_dist(vec2 p) {
-    float d = 1e9;
-    for (int i = 0; i < 4; i++) {
-        vec2 a = u_corners[i];
-        vec2 ba = u_corners[(i + 1) & 3] - a;
-        vec2 pa = p - a;
-        float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0.0, 1.0);
-        d = min(d, length(pa - ba * h));
-    }
-    return d;
-}
 void main() {
     vec2 p = frag_px();
     float sd = cursor_sd(p);
     if (u_glow > 0.0) {
-        // 只画在光标外面；指数衰减，到覆盖范围（3 个半径）边上平滑归零
-        float dist = sd > 0.0 ? cursor_edge_dist(p) : 0.0;
+        // 只画在光标外面；指数衰减，到覆盖范围（3 个半径）边上平滑归零。sd 在外面就是到圆角形状的距离
+        float dist = max(sd, 0.0);
         float outside = clamp(0.5 + sd, 0.0, 1.0);
         float fall = exp(-dist / u_glow) * (1.0 - smoothstep(2.0 * u_glow, 3.0 * u_glow, dist));
         o_color = u_color * (fall * outside);

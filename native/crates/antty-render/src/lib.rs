@@ -93,6 +93,8 @@ impl FrameInfo {
     }
 }
 
+/// 柔和光标的不透明度（没有描边，比原来带边时的 0.30 稍实一点）
+const SOFT_ALPHA: f32 = 0.35;
 const RECT_FLOATS: usize = 8;
 const GLYPH_FLOATS: usize = 13;
 
@@ -269,11 +271,16 @@ impl Renderer {
         let pad = self.options.padding as f32;
         let (cw, ch) = (m.width as f32, m.height as f32);
         let soft = self.options.cursor_style == CursorStyle::Soft;
-        let shape = match self.options.cursor_style {
-            CursorStyle::Auto => cursor.shape,
-            CursorStyle::Block | CursorStyle::Soft => CursorShape::Block,
-            CursorStyle::Bar => CursorShape::Bar,
-            CursorStyle::Underline => CursorShape::Underline,
+        let shape = if !self.focused {
+            // 失焦一律是整格的空心框（和经典引擎一样），不管设置和程序要的是什么形状
+            CursorShape::Block
+        } else {
+            match self.options.cursor_style {
+                CursorStyle::Auto => cursor.shape,
+                CursorStyle::Block | CursorStyle::Soft => CursorShape::Block,
+                CursorStyle::Bar => CursorShape::Bar,
+                CursorStyle::Underline => CursorShape::Underline,
+            }
         };
         let show_cursor = cursor.visible && cursor.pos.is_some();
         if let Some((cx, cy)) = cursor.pos {
@@ -316,6 +323,8 @@ impl Renderer {
         }
         let moving = self.spring.step(dt.as_secs_f32().min(0.1));
         let corners = self.spring.corners();
+        // 圆角：着色器拿往里收过的四边形和半径（竖线、下划线的半径受短边限制，自动变成两头圆）
+        let (inset, radius) = cursor::rounded_inset(corners, cw * cursor::CORNER_RATIO);
         let filled_block =
             show_cursor && self.focused && !soft && matches!(shape, CursorShape::Block);
         let hollow = !self.focused || matches!(shape, CursorShape::BlockHollow);
@@ -400,7 +409,7 @@ impl Renderer {
             draw_rects(gl, self.progs.rect, self.rect_vbo, &self.selections, w, h);
 
             // 2. 光标（字之前画，块光标下的字在字形着色器里反色）
-            let corner_data: Vec<f32> = corners.iter().flat_map(|c| [c.x, c.y]).collect();
+            let corner_data: Vec<f32> = inset.iter().flat_map(|c| [c.x, c.y]).collect();
             if show_cursor {
                 let (minx, maxx) = corners
                     .iter()
@@ -416,6 +425,7 @@ impl Renderer {
                     gl.get_uniform_location(p, "u_corners").as_ref(),
                     &corner_data,
                 );
+                gl.uniform_1_f32(gl.get_uniform_location(p, "u_radius").as_ref(), radius);
                 let set_bounds = |margin: f32| {
                     gl.uniform_4_f32(
                         gl.get_uniform_location(p, "u_bounds").as_ref(),
@@ -450,13 +460,9 @@ impl Renderer {
 
                 // 2b. 光标本体（闪烁的不透明度预乘进颜色）
                 if soft && self.focused {
-                    // 柔和块：半透明底 + 细描边，块里的字不反色
-                    set_color(premul_f(cursor_rgb, 0.30 * alpha));
+                    // 柔和块：只有半透明的圆角底，不描边（边框只在失焦时画），块里的字不反色
+                    set_color(premul_f(cursor_rgb, SOFT_ALPHA * alpha));
                     gl.uniform_1_f32(u_hollow.as_ref(), 0.0);
-                    gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
-
-                    set_color(premul_f(cursor_rgb, 0.85 * alpha));
-                    gl.uniform_1_f32(u_hollow.as_ref(), m.stroke.max(1) as f32);
                     gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
                 } else {
                     set_color(premul_f(cursor_rgb, alpha));
@@ -476,6 +482,7 @@ impl Renderer {
                     gl.get_uniform_location(p, "u_corners").as_ref(),
                     &corner_data,
                 );
+                gl.uniform_1_f32(gl.get_uniform_location(p, "u_radius").as_ref(), radius);
                 let t = premul(bg, 1.0);
                 gl.uniform_4_f32(
                     gl.get_uniform_location(p, "u_cursor_text").as_ref(),
