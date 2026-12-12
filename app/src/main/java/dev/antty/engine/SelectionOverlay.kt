@@ -59,7 +59,7 @@ class SelectionOverlay(
         actionBar = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = context.rounded(Palette.MENU_BG, 12f, Palette.BAR_BORDER, strokeDp = 1f)
+            background = context.rounded(Palette.OVERLAY, 12f, dev.antty.ui.Themes.blend(Palette.OVERLAY, Palette.TEXT, 0.07f), strokeDp = 1f)
             elevation = dp(6).toFloat()
             setPadding(dp(4), dp(2), dp(4), dp(2))
             addView(barButton("复制", accent = true) {
@@ -92,7 +92,7 @@ class SelectionOverlay(
     }
 
     private fun barDivider(): View = View(context).apply {
-        setBackgroundColor(Palette.BAR_BORDER)
+        setBackgroundColor(Palette.FILL)
         layoutParams = LinearLayout.LayoutParams(dp(1), dp(18))
     }
 

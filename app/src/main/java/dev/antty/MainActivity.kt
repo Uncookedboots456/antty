@@ -46,7 +46,6 @@ import dev.antty.engine.SelectionOverlay
 import dev.antty.sandbox.RootfsInstaller
 import dev.antty.session.SessionManager
 import dev.antty.settings.Settings
-import dev.antty.settings.SettingsStore
 import dev.antty.ui.AnttyKeyboard
 import dev.antty.ui.Fonts
 import dev.antty.ui.ApprovalCard
@@ -119,8 +118,8 @@ class MainActivity : Activity() {
     private var appliedTerminal: Settings.Terminal? = null
     /** 环境装好、会话接上之后才为 true。 */
     private var envReady = false
-    /** 收到「在终端里打开配置文件」但环境还没装好：装好后再开。 */
-    private var openConfigPending = false
+    /** 设置页要求在新会话里跑的命令（打开配置文件、环境修复），环境还没装好时先记着，装好后再开。 */
+    private var pendingCommand: String? = null
     /** 界面重建前显示的会话，接上会话时优先回到它。 */
     private var restoreSessionId: String? = null
     /** 最近一次点在终端上的位置，「复制」键从这里开始选择。 */
@@ -161,7 +160,7 @@ class MainActivity : Activity() {
         restoreSessionId = savedInstanceState?.getString(STATE_SESSION)
         // 重建时 getIntent 还是原来那个，只在第一次创建时看它；没做完的「打开配置文件」从存档里接着做
         if (savedInstanceState == null) handleIntent(intent)
-        else openConfigPending = savedInstanceState.getBoolean(STATE_OPEN_CONFIG)
+        else pendingCommand = savedInstanceState.getString(STATE_PENDING_COMMAND)
 
         // 审批通知要通知权限（Android 13 起要运行时申请）；不给也能用，只是人不在 App 里时收不到提醒。
         // 只在第一次创建时问：换主题的 recreate 不再弹
@@ -173,6 +172,17 @@ class MainActivity : Activity() {
         ui.launch { prepareAndAttach() }
         ui.launch { manager.settings.settings.collect { applySettings(it) } }
         ui.launch { manager.approvals.pending.collect { showApprovals(it) } }
+        // 环境检查发现问题：这次启动提醒一次
+        ui.launch {
+            manager.envCheck.collect { c ->
+                // 只有残留文件不提醒（不影响使用），设置里照样列出来
+                if (c is SessionManager.EnvCheck.Done && c.report.damagedEnv && !c.report.busy &&
+                    manager.envIssueNotified.compareAndSet(false, true)
+                ) {
+                    Toast.makeText(this@MainActivity, "Linux 环境有旧版本留下的损坏，到「设置 › 环境检查与修复」处理", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
         // 批准卡片上的倒计时
         ui.launch {
             while (isActive) {
@@ -208,13 +218,14 @@ class MainActivity : Activity() {
         }
 
         val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        column.addView(topBar(), LinearLayout.LayoutParams(MATCH, dp(56)))
-        column.addView(divider())
+        // 界面 v1.0：顶栏、底栏和页面同一个底色，靠终端的深色分开，不画分隔线
+        column.addView(topBar(), LinearLayout.LayoutParams(MATCH, dp(52)))
         contentArea = content()
         column.addView(contentArea, LinearLayout.LayoutParams(MATCH, 0, 1f))
         bottomBar = bottomBar()
-        bottomDivider = divider()
-        column.addView(bottomDivider)
+        // 留着这个占位（键盘展开时和底栏一起藏），高 0 不显示
+        bottomDivider = View(this)
+        column.addView(bottomDivider, LinearLayout.LayoutParams(MATCH, 0))
         column.addView(bottomBar, LinearLayout.LayoutParams(MATCH, WRAP))
         composeBar = composeBar().apply { visibility = View.GONE }
         column.addView(composeBar, LinearLayout.LayoutParams(MATCH, WRAP))
@@ -223,7 +234,7 @@ class MainActivity : Activity() {
         root.addView(column, FrameLayout.LayoutParams(MATCH, MATCH))
 
         // 「+」：选单展开时盖住下面，所以和选单一起放在浮层里，顶栏里只留同样大的空位（见 topBar）
-        plusMenu = PlusMenu(this, "${RootfsInstaller.DISTRO_NAME} · proot", onNew = { newSession() }, onSsh = { notYet("SSH 主机") })
+        plusMenu = PlusMenu(this, RootfsInstaller.DISTRO_NAME, onNew = { newSession() }, onSsh = { notYet("SSH 主机") })
         root.addView(plusMenu, FrameLayout.LayoutParams(MATCH, MATCH))
         // 读屏顺序：标签 → + → 输出区（浮层在视图树最后，不排的话 + 会被读到最后）
         plusMenu.plus.id = View.generateViewId()
@@ -232,31 +243,31 @@ class MainActivity : Activity() {
         return root
     }
 
-    /** 顶栏：菜单、会话标签、新建会话（打磨稿 01）。 */
+    /** 顶栏（界面 v1.0，画布 01）：会话标签从左排起，右边「+」和设置（滑块图标）。 */
     private fun topBar(): View = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        setBackgroundColor(Palette.BAR)
-        setPadding(dp(8), 0, dp(8), 0)
-        addView(iconButton(Icon.Kind.MENU, "设置") { startActivity(Intent(context, SettingsActivity::class.java)) },
-            LinearLayout.LayoutParams(dp(44), dp(44)))
+        setBackgroundColor(Palette.SCREEN)
+        setPadding(dp(8), 0, dp(4), 0)
         tabs = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         tabScroller = HorizontalScrollView(context).apply {
             id = View.generateViewId()
             isHorizontalScrollBarEnabled = false
             addView(tabs)
         }
-        addView(tabScroller, LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginStart = dp(6); marginEnd = dp(6) })
-        // 「+」本体在浮层里（PlusMenu），位置和这个空位重合：顶栏右内边距 8、上下居中（56 - 44）/ 2 = 6
-        addView(Space(context), LinearLayout.LayoutParams(dp(PlusMenu.PLUS), dp(PlusMenu.PLUS)))
+        addView(tabScroller, LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginEnd = dp(4) })
+        // 「+」本体在浮层里（PlusMenu），位置和这个空位重合：上下居中（52 - 44）/ 2 = 4，右边让出设置按钮
+        addView(Space(context), LinearLayout.LayoutParams(dp(PlusMenu.PLUS), dp(PlusMenu.PLUS)).apply { marginEnd = dp(2) })
+        addView(iconButton(Icon.Kind.SLIDERS, "设置") { startActivity(Intent(context, SettingsActivity::class.java)) },
+            LinearLayout.LayoutParams(dp(44), dp(44)))
     }
 
-    /** 输出区：深色终端，圆角 8、四周留 8，键盘收起时占满；批准卡片浮在它上面，缩放时浮出尺寸。 */
+    /** 输出区：深色终端铺满（界面 v1.0 不再是卡片套卡片），键盘收起时占满；批准卡片浮在它上面，缩放时浮出尺寸。 */
     private fun content(): View = FrameLayout(this).apply {
+        setBackgroundColor(Palette.TERMINAL_BG)
         val frame = FrameLayout(context).apply {
-            background = context.rounded(Palette.TERMINAL_BG, 8f)
-            clipToOutline = true
-            setPadding(dp(10), dp(10), dp(10), dp(10))
+            setBackgroundColor(Palette.TERMINAL_BG)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
         }
         // 终端字号用 dp，不跟系统字体缩放走（否则一行只剩三十几列）；双指缩放可调，会写回设置
         terminal = TerminalView(context, null).apply {
@@ -296,36 +307,38 @@ class MainActivity : Activity() {
             text = getString(R.string.installing)
         }
         frame.addView(installStatus, FrameLayout.LayoutParams(MATCH, MATCH))
-        addView(frame, FrameLayout.LayoutParams(MATCH, MATCH).apply { setMargins(dp(8), dp(8), dp(8), dp(8)) })
+        addView(frame, FrameLayout.LayoutParams(MATCH, MATCH))
 
         // 列×行：双指缩放时在终端上方居中浮出一下
         sizeChip = SizeChip(context)
         addView(sizeChip, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(20) })
 
-        card = ApprovalCard(context, { manager.settings.bridge.value.allowGlobal }) { id, d ->
+        card = ApprovalCard(context, { manager.settings.bridge.value.allowGlobal },
+            sessionName = { id -> manager.sessions.firstOrNull { it.id == id }?.name }) { id, d ->
             Log.i(TAG, "approval #$id -> $d")
             manager.approvals.decide(id, d)
         }.apply { visibility = View.GONE }
-        addView(card, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM).apply { setMargins(dp(16), 0, dp(16), dp(16)) })
+        addView(card, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM).apply { setMargins(dp(12), 0, dp(12), dp(12)) })
     }
 
-    /** 键盘收起时的底栏：插一句 / 展开键盘（打磨稿 01：语音去掉，交给外置输入法）。 */
+    /** 键盘收起时的底栏：插一句 / 展开键盘（界面 v1.0：分组底色的输入框，键盘按钮是次要按钮，不用强调色）。 */
     private fun bottomBar(): View = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        setBackgroundColor(Palette.BAR)
-        setPadding(dp(8), dp(10), dp(8), dp(16))
+        setBackgroundColor(Palette.SCREEN)
+        setPadding(dp(12), dp(8), dp(12), dp(12))
         addView(TextView(context).apply {
             text = "给 Agent 插一句…"
-            textSize = 14f
-            setTextColor(Palette.TEXT_DIM)
+            textSize = 15f
+            setTextColor(Palette.TEXT_3)
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(14), 0, dp(14), 0)
-            background = context.rounded(Palette.BAR, 22f, Palette.OUTLINE)
+            background = android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(Palette.RIPPLE), context.rounded(Palette.RAISED, 12f), null)
             contentDescription = "给 Agent 插一句"
             setOnClickListener { setCompose(true) }
         }, LinearLayout.LayoutParams(0, dp(44), 1f))
-        addView(iconButton(Icon.Kind.KEYBOARD, "展开键盘", filled = true, round = true) { setKeyboard(true) },
+        addView(iconButton(Icon.Kind.KEYBOARD, "展开键盘", tonal = true) { setKeyboard(true) },
             LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginStart = dp(8) })
     }
 
@@ -336,18 +349,19 @@ class MainActivity : Activity() {
     private fun composeBar(): View = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        setBackgroundColor(Palette.BAR)
-        setPadding(dp(8), dp(10), dp(8), dp(10))
+        setBackgroundColor(Palette.SCREEN)
+        setPadding(dp(12), dp(10), dp(12), dp(10))
         compose = EditText(context).apply {
             hint = "给 Agent 插一句…"
-            textSize = 14f
+            textSize = 15f
             setTextColor(Palette.TEXT)
-            setHintTextColor(Palette.TEXT_DIM)
-            highlightColor = Palette.ACCENT_SOFT
+            setHintTextColor(Palette.TEXT_3)
+            highlightColor = Palette.accentTint()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 textCursorDrawable = context.rounded(Palette.ACCENT_FG, 0f).apply { setSize(dp(2), 0) }
             }
-            background = context.rounded(Palette.BAR, 22f, Palette.ACCENT_FG)
+            // 正在输入：分组底色加一圈 2dp 强调色（焦点）
+            background = context.rounded(Palette.RAISED, 12f, Palette.ACCENT_FG, strokeDp = 2f)
             setPadding(dp(14), dp(10), dp(14), dp(10))
             minHeight = dp(44)
             maxLines = 4
@@ -358,7 +372,7 @@ class MainActivity : Activity() {
             setOnFocusChangeListener { _, hasFocus -> if (!hasFocus) setCompose(false) }
         }
         addView(compose, LinearLayout.LayoutParams(0, WRAP, 1f))
-        addView(iconButton(Icon.Kind.ARROW_UP, "插入到光标处", filled = true, round = true) { sendCompose() },
+        addView(iconButton(Icon.Kind.ARROW_UP, "插入到光标处", filled = true) { sendCompose() },
             LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginStart = dp(8) })
     }
 
@@ -415,23 +429,26 @@ class MainActivity : Activity() {
         getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("antty", text))
     }
 
+    /** 图标按钮（44dp、圆角 12）：[filled] 是主按钮（强调色），[tonal] 是分组底色，都不是就透明。 */
     private fun iconButton(
         kind: Icon.Kind, label: String,
-        filled: Boolean = false, round: Boolean = false,
+        filled: Boolean = false, tonal: Boolean = false,
         onClick: () -> Unit,
     ) = ImageButton(this).apply {
-        setImageDrawable(Icon(kind, if (filled) Palette.ON_PRIMARY else Palette.TEXT, dp(22)))
+        setImageDrawable(Icon(kind, if (filled) Palette.ON_PRIMARY else Palette.TEXT, dp(22), if (filled) 2.2f else 1.9f))
         contentDescription = label
         scaleType = android.widget.ImageView.ScaleType.CENTER
-        val radius = if (round) 22f else 8f
-        background = if (filled) context.rounded(Palette.PRIMARY, radius) else context.rounded(0, radius)
+        val face = when {
+            filled -> context.rounded(Palette.PRIMARY, 12f)
+            tonal -> context.rounded(Palette.RAISED, 12f)
+            else -> null
+        }
+        background = android.graphics.drawable.RippleDrawable(
+            android.content.res.ColorStateList.valueOf(Palette.RIPPLE), face,
+            if (face == null) context.rounded(android.graphics.Color.WHITE, 12f) else null)
         setOnClickListener { onClick() }
     }
 
-    private fun divider() = View(this).apply {
-        setBackgroundColor(Palette.BAR_BORDER)
-        layoutParams = LinearLayout.LayoutParams(MATCH, dp(1.5f))
-    }
 
     // ---------- 会话 ----------
 
@@ -460,8 +477,10 @@ class MainActivity : Activity() {
         // 界面被系统销毁又重建时，会话还在服务里跑：把回调换成新界面的
         manager.sessions.forEach { bindSessionCallbacks(it) }
         envReady = true
-        if (openConfigPending) {
-            openConfig()
+        // 每次启动查一次环境有没有被旧版 PRoot 弄坏（后台只读），有问题提醒一次，到设置里修
+        manager.checkEnvOnce()
+        if (pendingCommand != null) {
+            runPendingCommand()
         } else {
             val sessions = manager.sessions
             show(sessions.firstOrNull { it.id == restoreSessionId } ?: sessions.firstOrNull() ?: createSession())
@@ -518,25 +537,27 @@ class MainActivity : Activity() {
         }
     }
 
-    /** 设置页「在终端里编辑配置文件」：等环境装好后开一个新会话，用 $EDITOR（默认 vi，没有 vi 用 nano）打开 settings.json。 */
+    /**
+     * 设置页要在新会话里跑命令（「在终端里编辑配置文件」用 $EDITOR 打开 settings.json、环境修复跑 dpkg / apt）：
+     * 等环境装好后开一个新会话，把命令打进去。
+     */
     private fun handleIntent(intent: Intent?) {
         if (intent?.action != ACTION_OPEN_CONFIG) return
         // 处理过就清掉，同一个 intent 不再处理第二次
         intent.action = null
-        // MainActivity 是导出的，别的 App 也能发这个 action：只认设置页在进程内先登记过的那一次。
+        // MainActivity 是导出的，别的 App 也能发这个 action：只认设置页在进程内先登记过的那一次，命令也只从那里拿。
         // 从最近任务里重新打开时系统会再给一次原来的 intent，那时许可已经用掉了，也不会再开
-        if (!manager.consumeOpenConfig()) return
-        openConfigPending = true
-        if (envReady) openConfig()
+        pendingCommand = manager.consumeCommand() ?: return
+        if (envReady) runPendingCommand()
     }
 
-    private fun openConfig() {
-        openConfigPending = false
+    private fun runPendingCommand() {
+        val command = pendingCommand ?: return
+        pendingCommand = null
         val entry = createSession()
         show(entry)
         // shell 还没起来也没关系：写进去的字先排在队列里，shell 起来后照常读到
-        // Debian slim 不带编辑器：没设 $EDITOR 时用装了的 vi 或 nano；都没有就照样跑 vi，由环境提示用 apt 装
-        entry.writeText("\${EDITOR:-\$(command -v vi || command -v nano || echo vi)} ${SettingsStore.ENV_CONFIG_PATH}\r")
+        entry.writeText("$command\r")
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -549,7 +570,7 @@ class MainActivity : Activity() {
         super.onSaveInstanceState(outState)
         current?.let { outState.putString(STATE_SESSION, it.id) }
         outState.putBoolean(STATE_KEYBOARD, keyboard.visibility == View.VISIBLE)
-        outState.putBoolean(STATE_OPEN_CONFIG, openConfigPending)
+        outState.putString(STATE_PENDING_COMMAND, pendingCommand)
     }
 
     private fun newSession() {
@@ -605,7 +626,7 @@ class MainActivity : Activity() {
             // 顺序和会话列表一致（新会话排在最后）
             if (tabs.indexOfChild(tab) != i) {
                 (tab.parent as? ViewGroup)?.removeView(tab)
-                tabs.addView(tab, i, LinearLayout.LayoutParams(WRAP, dp(40)))
+                tabs.addView(tab, i, LinearLayout.LayoutParams(WRAP, dp(36)).apply { if (i > 0) marginStart = dp(4) })
             }
             (tab.layoutParams as LinearLayout.LayoutParams).marginStart = if (i > 0) dp(4) else 0
             tab.active = entry === current
@@ -664,36 +685,36 @@ class MainActivity : Activity() {
         val dialog = android.app.Dialog(this, android.R.style.Theme_DeviceDefault_Dialog_NoActionBar)
         fun button(label: String, danger: Boolean, onClick: () -> Unit) = TextView(this).apply {
             text = label
-            textSize = 14f
+            textSize = 15f
             gravity = Gravity.CENTER
             minHeight = dp(44)
             setTextColor(if (danger) Palette.ON_DANGER else Palette.TEXT)
-            if (danger) setTypeface(typeface, Typeface.BOLD)
-            background = if (danger) rounded(Palette.DANGER, 10f) else rounded(Palette.BAR, 10f, Palette.OUTLINE)
+            typeface = if (danger) dev.antty.ui.UiType.SEMIBOLD else dev.antty.ui.UiType.MEDIUM
+            background = if (danger) rounded(Palette.DANGER, 12f) else rounded(Palette.FILL_2, 12f)
             setOnClickListener { dialog.dismiss(); onClick() }
         }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = rounded(Palette.BAR, 16f, Palette.BAR_BORDER)
-            setPadding(dp(16), dp(16), dp(16), dp(12))
+            background = rounded(Palette.OVERLAY, 20f)
+            setPadding(dp(24), dp(24), dp(24), dp(20))
             addView(TextView(context).apply {
-                text = "关闭会话 ${entry.name}？"
-                textSize = 16f
+                text = "关闭「${entry.name}」？"
+                textSize = 18f
                 setTextColor(Palette.TEXT)
-                setTypeface(typeface, Typeface.BOLD)
+                typeface = dev.antty.ui.UiType.SEMIBOLD
                 isAccessibilityHeading = true
             })
             addView(TextView(context).apply {
-                text = "会话里正在运行的程序（包括 Agent）会被结束，这个会话记住的授权也一起作废。"
-                textSize = 13f
+                text = "正在运行的程序（包括 Agent）会结束，本会话记住的授权作废。"
+                textSize = 14f
                 setTextColor(Palette.TEXT_DIM)
-                setLineSpacing(0f, 1.3f)
+                setLineSpacing(0f, 1.4f)
             }, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) })
             addView(LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 addView(button("取消", false) {}, LinearLayout.LayoutParams(0, WRAP, 1f))
-                addView(button("关闭", true) { closeSession(entry) }, LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginStart = dp(8) })
-            }, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(16) })
+                addView(button("关闭会话", true) { closeSession(entry) }, LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginStart = dp(8) })
+            }, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(20) })
         }
         dialog.setContentView(android.widget.FrameLayout(this).apply {
             setPadding(dp(24), dp(24), dp(24), dp(24))
@@ -702,7 +723,7 @@ class MainActivity : Activity() {
         dialog.setCanceledOnTouchOutside(true)
         dialog.window?.apply {
             setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
-            setDimAmount(0.5f)
+            setDimAmount(0.6f)
         }
         dialog.show()
         dialog.window?.setLayout(minOf(resources.displayMetrics.widthPixels, dp(440)), WRAP)
@@ -1121,14 +1142,14 @@ class MainActivity : Activity() {
     }
 
     companion object {
-        /** 设置页「在终端里编辑配置文件」：打开主屏，新开一个会话用编辑器打开 settings.json。 */
+        /** 设置页要在终端里跑命令（编辑配置文件、环境修复）：打开主屏，新开一个会话跑 [SessionManager.consumeCommand] 给的命令。 */
         const val ACTION_OPEN_CONFIG = "dev.antty.action.OPEN_CONFIG"
 
         private const val TAG = "antty"
         private const val PINCH_SAVE_MS = 500L
         private const val STATE_SESSION = "session"
         private const val STATE_KEYBOARD = "keyboard"
-        private const val STATE_OPEN_CONFIG = "open_config"
+        private const val STATE_PENDING_COMMAND = "pending_command"
         private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
         private const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
     }

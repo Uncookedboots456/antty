@@ -21,7 +21,7 @@ class SizeChip(context: Context) : TextView(context) {
         maxLines = 1
         gravity = Gravity.CENTER
         setTextColor(Palette.TEXT)
-        background = context.rounded(Themes.blend(Palette.TERMINAL_BG, Palette.BAR, 0.9f), 12f, Palette.BAR_BORDER, strokeDp = 1f)
+        background = context.rounded(Palette.OVERLAY, 12f, Themes.blend(Palette.OVERLAY, Palette.TEXT, 0.07f), strokeDp = 1f)
         setPadding(dp(10), dp(4), dp(10), dp(4))
         visibility = GONE
         alpha = 0f

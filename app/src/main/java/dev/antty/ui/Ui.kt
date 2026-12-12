@@ -118,6 +118,54 @@ object Palette {
 
     /** 「+」长按展开的选单底色（night #262B40）。 */
     val MENU_BG: Int get() = Themes.menuBg(theme)
+
+    // ---- 界面 v1.0（2026-12-12 重设计，画布「antty 界面重设计」的「00 设计规范」）----
+    // 层次靠明度、不靠描边：SCREEN → RAISED（分组）→ OVERLAY（浮层），终端是 TERMINAL_BG。
+    // 每个值都由主题字段推出，12 个主题通用。
+
+    private const val WHITE = 0xFFFFFFFF.toInt()
+
+    /** 分组、卡片、输入框：深色主题取页面和面板的中间（night 照设计稿 #1F2335），浅色主题面板往白里混一半。 */
+    val RAISED: Int get() = when {
+        theme == Themes.NIGHT -> 0xFF1F2335.toInt()
+        theme.dark -> Themes.blend(theme.screen, theme.bar, 0.5f)
+        else -> Themes.blend(theme.bar, WHITE, 0.5f)
+    }
+    /** 浮层：批准卡片、面板、选单、对话框。 */
+    val OVERLAY: Int get() = if (theme.dark) theme.bar else Themes.blend(theme.bar, WHITE, 0.8f)
+    /** 图标底、组内分隔线、标签底。 */
+    val FILL: Int get() = theme.divider
+    /** 次要按钮、滑条轨道、修饰键（night #353A50）。 */
+    val FILL_2: Int get() = Themes.blend(theme.bar, theme.text, if (theme.dark) 0.12f else 0.1f)
+    /** 只给没选中的复选框、单选框画圈。 */
+    val STROKE: Int get() = theme.barBorder
+    /** 注释、占位、「还没做」：次要文字往页面底色收一点，再保证在页面、分组、浮层上都 ≥ 4.5:1。 */
+    val TEXT_3: Int get() =
+        Themes.readable(Themes.blend(theme.textDim, theme.screen, 0.15f), listOf(theme.screen, RAISED, OVERLAY), 4.5, theme.dark)
+    /** 强调色的淡底（分组里的标签、图标底、选中的工具键）：画在 [base] 上。 */
+    fun accentTint(base: Int = RAISED): Int = Themes.blend(base, ACCENT, if (theme.dark) 0.16f else 0.2f)
+    /** 危险色的淡底（高风险标签、图标底、危险提示条）。 */
+    fun dangerTint(base: Int = RAISED, amount: Float = 0.14f): Int = Themes.blend(base, DANGER, amount)
+    /** 内置键盘的修饰键（⇧ ⌫ ⇥）：比字母键亮一档的中性色，只有 ↵ 用强调色。 */
+    val KEY_MOD: Int get() = Themes.blend(KEY_CAP, KEY_TEXT, if (theme.dark) 0.08f else 0.12f)
+    /** 按下时的水波纹颜色。 */
+    val RIPPLE: Int get() = Themes.blend(RAISED, theme.text, 0.14f)
+}
+
+/**
+ * 界面字体（设计规范 v1.0）：系统无衬线，只用 400 / 500 / 600 三个字重。
+ * 页面标题 600，分组标题和强调的标签 500，其余 400。
+ */
+object UiType {
+    @Volatile private var cache = HashMap<Int, Typeface>()
+
+    fun weight(w: Int): Typeface = cache[w] ?: Typeface.create(Typeface.DEFAULT, w, false).also {
+        cache = HashMap(cache).apply { put(w, it) }
+    }
+
+    val REGULAR: Typeface get() = weight(400)
+    val MEDIUM: Typeface get() = weight(500)
+    val SEMIBOLD: Typeface get() = weight(600)
 }
 
 /**

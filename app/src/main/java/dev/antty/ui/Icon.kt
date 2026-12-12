@@ -29,7 +29,9 @@ class Icon(
         MENU, PLUS, KEYBOARD, CHEVRON_DOWN, ARROW_UP,
         // 设置页（画布 08）：返回、搜索、进入下一级，以及首页每一项的图标
         BACK, SEARCH, CHEVRON_RIGHT, CHECK, CLOSE,
-        PROMPT, LAYOUT, SCROLLBACK, PALETTE, FONT, DAEMON, LAYERS, KEY, CODE, SHIELD, FILE,
+        PROMPT, LAYOUT, SCROLLBACK, PALETTE, FONT, DAEMON, LAYERS, KEY, CODE, SHIELD, FILE, PULSE,
+        // 界面 v1.0：设置入口（滑块）、终端引擎（芯片）、光标、警告、删除、手机（adb）、身份、电池、文件夹、虚拟机、图片、说明
+        SLIDERS, CHIP, CURSOR, ALERT, SHIELD_ALERT, TRASH, PHONE, USER, BATTERY, FOLDER, CUBE, IMAGE, INFO,
         // 会话标签（打磨稿 01）：圆角终端框 + `>` + 光标；光标那一笔可以单独画（见类注释）
         TERMINAL, TERMINAL_NO_CURSOR, TERMINAL_CURSOR,
         // 内置键盘（打磨稿 01b）：工具行的方向键、收起键盘，功能键 ⇧ ⌫ ⇥ ↵
@@ -152,6 +154,83 @@ class Icon(
                     lineTo(4f, 6f); close()
                 }, paint)
                 canvas.drawPath(Path().apply { moveTo(9f, 12f); lineTo(11f, 14f); lineTo(15f, 10f) }, paint)
+            }
+            // 环境检查与修复：心电图
+            Kind.PULSE -> canvas.drawPath(Path().apply {
+                moveTo(3f, 12f); lineTo(7f, 12f); lineTo(9.5f, 6f); lineTo(14f, 18f); lineTo(16.5f, 12f); lineTo(21f, 12f)
+            }, paint)
+            Kind.SLIDERS -> {
+                canvas.drawLine(4f, 7f, 13f, 7f, paint); canvas.drawLine(17f, 7f, 20f, 7f, paint)
+                canvas.drawLine(4f, 17f, 7f, 17f, paint); canvas.drawLine(11f, 17f, 20f, 17f, paint)
+                canvas.drawCircle(15f, 7f, 2f, paint); canvas.drawCircle(9f, 17f, 2f, paint)
+            }
+            Kind.CHIP -> {
+                canvas.drawRoundRect(RectF(6f, 6f, 18f, 18f), 2f, 2f, paint)
+                for (v in listOf(9.5f, 14.5f)) {
+                    canvas.drawLine(v, 3f, v, 6f, paint); canvas.drawLine(v, 18f, v, 21f, paint)
+                    canvas.drawLine(3f, v, 6f, v, paint); canvas.drawLine(18f, v, 21f, v, paint)
+                }
+            }
+            // 光标：一个块加一个 I 形竖线
+            Kind.CURSOR -> {
+                canvas.drawRoundRect(RectF(4.5f, 5f, 11.5f, 19f), 1.5f, 1.5f, paint)
+                canvas.drawLine(16.5f, 5f, 16.5f, 19f, paint)
+                canvas.drawLine(14.5f, 5f, 18.5f, 5f, paint); canvas.drawLine(14.5f, 19f, 18.5f, 19f, paint)
+            }
+            Kind.ALERT -> {
+                canvas.drawPath(Path().apply { moveTo(12f, 3.5f); lineTo(21.5f, 20f); lineTo(2.5f, 20f); close() }, paint)
+                canvas.drawLine(12f, 9.5f, 12f, 13.5f, paint)
+                canvas.drawPoint(12f, 17f, paint)
+            }
+            Kind.SHIELD_ALERT -> {
+                canvas.drawPath(Path().apply {
+                    moveTo(12f, 3f); lineTo(19.5f, 6f); lineTo(19.5f, 11.5f)
+                    cubicTo(19.5f, 16.1f, 16.3f, 19.5f, 12f, 21f)
+                    cubicTo(7.7f, 19.5f, 4.5f, 16.1f, 4.5f, 11.5f)
+                    lineTo(4.5f, 6f); close()
+                }, paint)
+                canvas.drawLine(12f, 8.5f, 12f, 12.5f, paint)
+                canvas.drawPoint(12f, 15.5f, paint)
+            }
+            Kind.TRASH -> {
+                canvas.drawLine(4f, 7f, 20f, 7f, paint)
+                canvas.drawPath(Path().apply { moveTo(9f, 7f); lineTo(9f, 4.5f); lineTo(15f, 4.5f); lineTo(15f, 7f) }, paint)
+                canvas.drawPath(Path().apply { moveTo(6.5f, 7f); lineTo(7.5f, 19.5f); lineTo(16.5f, 19.5f); lineTo(17.5f, 7f) }, paint)
+                canvas.drawLine(10f, 11f, 10f, 16f, paint); canvas.drawLine(14f, 11f, 14f, 16f, paint)
+            }
+            Kind.PHONE -> {
+                canvas.drawRoundRect(RectF(6.5f, 3f, 17.5f, 21f), 2.5f, 2.5f, paint)
+                canvas.drawLine(11f, 17.5f, 13f, 17.5f, paint)
+            }
+            Kind.USER -> {
+                canvas.drawCircle(12f, 8f, 3.5f, paint)
+                canvas.drawPath(Path().apply { arcTo(RectF(5f, 13f, 19f, 27f), 180f, 180f) }, paint)
+            }
+            Kind.BATTERY -> {
+                canvas.drawRoundRect(RectF(3f, 7f, 19f, 17f), 2.5f, 2.5f, paint)
+                canvas.drawLine(21f, 10.5f, 21f, 13.5f, paint)
+                canvas.drawLine(6.5f, 10f, 6.5f, 14f, paint)
+            }
+            Kind.FOLDER -> canvas.drawPath(Path().apply {
+                moveTo(3.5f, 6.5f); lineTo(9.5f, 6.5f); lineTo(11.5f, 8.5f); lineTo(20.5f, 8.5f)
+                lineTo(20.5f, 19f); lineTo(3.5f, 19f); close()
+            }, paint)
+            Kind.CUBE -> {
+                canvas.drawPath(Path().apply {
+                    moveTo(12f, 3f); lineTo(20f, 7.5f); lineTo(20f, 16.5f); lineTo(12f, 21f); lineTo(4f, 16.5f); lineTo(4f, 7.5f); close()
+                }, paint)
+                canvas.drawPath(Path().apply { moveTo(4f, 7.5f); lineTo(12f, 12f); lineTo(20f, 7.5f) }, paint)
+                canvas.drawLine(12f, 12f, 12f, 21f, paint)
+            }
+            Kind.IMAGE -> {
+                canvas.drawRoundRect(RectF(3.5f, 5f, 20.5f, 19f), 2.5f, 2.5f, paint)
+                canvas.drawCircle(9f, 10f, 1.6f, paint)
+                canvas.drawPath(Path().apply { moveTo(4f, 17f); lineTo(9f, 12.5f); lineTo(13f, 16f); lineTo(16f, 13.5f); lineTo(20.5f, 17f) }, paint)
+            }
+            Kind.INFO -> {
+                canvas.drawCircle(12f, 12f, 9f, paint)
+                canvas.drawLine(12f, 11f, 12f, 16f, paint)
+                canvas.drawPoint(12f, 8f, paint)
             }
             // 配置文件：折角的纸
             Kind.FILE -> {

@@ -2,7 +2,7 @@ package dev.antty.ui.settings
 
 import android.widget.LinearLayout
 import dev.antty.settings.Settings
-import dev.antty.settings.SettingsStore
+import dev.antty.sandbox.RootfsInstaller
 import dev.antty.ui.Icon
 import dev.antty.ui.Palette
 import dev.antty.ui.Themes
@@ -23,37 +23,50 @@ internal fun SettingsActivity.buildHome(body: LinearLayout) {
     }
     val s = store.settings.value
 
+    // 界面 v1.0：每组「还没做」的排在最后
     section(body, "终端")
     group(body).let { g ->
-        addRow(g, row("终端引擎", icon = Icon.Kind.TERMINAL, value = engineLabel(s.terminal.engine), minHeightDp = 46) { pickEngine() })
-        addRow(g, row("提示符样式", icon = Icon.Kind.PROMPT, todo = true, minHeightDp = 46))
-        addRow(g, row("布局", icon = Icon.Kind.LAYOUT, value = "标签 / 分屏", todo = true, minHeightDp = 46))
-        addRow(g, row("回滚行数", icon = Icon.Kind.SCROLLBACK, value = "${s.terminal.scrollbackRows} 行", minHeightDp = 46) { pickScrollback() })
+        addRow(g, row("终端引擎", icon = Icon.Kind.CHIP, value = engineLabel(s.terminal.engine)) { pickEngine() })
+        addRow(g, row("回滚行数", icon = Icon.Kind.SCROLLBACK, value = "${s.terminal.scrollbackRows} 行") { pickScrollback() })
+        addRow(g, row("提示符样式", icon = Icon.Kind.PROMPT, todo = true))
+        addRow(g, row("布局", icon = Icon.Kind.LAYOUT, todo = true))
     }
 
     section(body, "外观与输入")
     group(body).let { g ->
-        addRow(g, row("主题与配色", icon = Icon.Kind.PALETTE, value = Themes.byId(s.appearance.theme).name, minHeightDp = 46) { push(Screen.APPEARANCE) })
-        addRow(g, row("字体", icon = Icon.Kind.FONT, value = fontLabel(s), minHeightDp = 46) { push(Screen.FONT) })
-        addRow(g, row("键盘与输入", icon = Icon.Kind.KEYBOARD, value = "内置", minHeightDp = 46) { push(Screen.KEYBOARD) })
+        addRow(g, row("主题与配色", icon = Icon.Kind.PALETTE, value = Themes.byId(s.appearance.theme).name) { push(Screen.APPEARANCE) })
+        addRow(g, row("光标", icon = Icon.Kind.CURSOR, value = cursorLabel(s)) { push(Screen.CURSOR) })
+        addRow(g, row("字体", icon = Icon.Kind.FONT, value = fontLabel(s)) { push(Screen.FONT) })
+        addRow(g, row("键盘与输入", icon = Icon.Kind.KEYBOARD, value = "内置") { push(Screen.KEYBOARD) })
     }
 
     section(body, "会话")
     group(body).let { g ->
-        addRow(g, row("会话守护", icon = Icon.Kind.DAEMON, value = if (s.session.keepRunning) "开启" else "关闭", minHeightDp = 46) { push(Screen.DAEMON) })
-        addRow(g, row("环境与插件", icon = Icon.Kind.LAYERS, value = "Linux", minHeightDp = 46) { push(Screen.ENV) })
-        addRow(g, row("SSH 主机与密钥", icon = Icon.Kind.KEY, todo = true, minHeightDp = 46))
+        addRow(g, row("会话守护", icon = Icon.Kind.DAEMON, value = if (s.session.keepRunning) "开启" else "关闭") { push(Screen.DAEMON) })
+        addRow(g, row("环境与插件", icon = Icon.Kind.LAYERS, value = "${RootfsInstaller.DISTRO_NAME} 13") { push(Screen.ENV) })
         // 进会话守护页，直接滚到 CLI 那一节（run / split / capture / events 在那里各自标还没做）
-        addRow(g, row("自动化与 CLI", icon = Icon.Kind.CODE, minHeightDp = 46) { push(Screen.DAEMON, CLI_ANCHOR) })
+        addRow(g, row("自动化与 CLI", icon = Icon.Kind.CODE) { push(Screen.DAEMON, CLI_ANCHOR) })
+        addRow(g, row("SSH 主机与密钥", icon = Icon.Kind.KEY, todo = true))
     }
 
     section(body, "系统")
     group(body).let { g ->
-        addRow(g, row("权限与桥接", icon = Icon.Kind.SHIELD, value = "su", minHeightDp = 46) { push(Screen.BRIDGE) })
-        addRow(g, row("打开配置文件", icon = Icon.Kind.FILE, value = SettingsStore.CONFIG_NAME, valueMono = true, minHeightDp = 46) { openConfig() })
+        addRow(g, row("权限与桥接", icon = Icon.Kind.SHIELD, value = "su") { push(Screen.BRIDGE) })
+        addRow(g, row("环境检查与修复", icon = Icon.Kind.PULSE, trailing = repairStatusTag()) { push(Screen.REPAIR) })
+        addRow(g, row("打开配置文件", icon = Icon.Kind.FILE) { openConfig() })
     }
-    note(body, "终端、外观、键盘和会话守护的设置都写在 ${SettingsStore.ENV_CONFIG_PATH}，在终端里改完保存也会立即生效；" +
-        "权限与桥接只能在这里改。", top = 12)
+}
+
+/** 首页「光标」一行的值：「块 · 闪烁」。 */
+internal fun cursorLabel(s: Settings): String {
+    val shape = when (s.terminal.cursorStyle) {
+        Settings.CursorStyle.AUTO -> "自动"
+        Settings.CursorStyle.BLOCK -> "块"
+        Settings.CursorStyle.SOFT -> "柔和"
+        Settings.CursorStyle.BAR -> "竖线"
+        Settings.CursorStyle.UNDERLINE -> "下划线"
+    }
+    return if (s.terminal.cursorBlink) "$shape · 闪烁" else shape
 }
 
 /** 首页「字体」一行的值：「JetBrains Mono · 11」或导入的字体名。 */
@@ -65,7 +78,7 @@ internal fun SettingsActivity.fontLabel(s: Settings): String {
 
 internal fun SettingsActivity.pickScrollback() {
     val cur = store.settings.value.terminal.scrollbackRows
-    val note = "新开的会话生效，已经开着的会话不变。" + if (cur !in SCROLLBACK_CHOICES) "现在是 $cur 行（配置文件里写的）。" else ""
+    val note = "新会话生效" + if (cur !in SCROLLBACK_CHOICES) "，当前 $cur 行（配置文件）" else ""
     choose("回滚行数", note, SCROLLBACK_CHOICES.map { "$it 行" }, SCROLLBACK_CHOICES.indexOf(cur)) { i ->
         updateSettings { it.copy(terminal = it.terminal.copy(scrollbackRows = SCROLLBACK_CHOICES[i])) }
     }
@@ -80,7 +93,7 @@ internal fun SettingsActivity.pickEngine() {
     val choices = listOf(Settings.Engine.CLASSIC, Settings.Engine.NEW)
     val labels = listOf("经典（Termux）", "新引擎（libghostty）")
     val cur = store.settings.value.terminal.engine
-    choose("终端引擎", "新开的会话生效，已经开着的会话不变。新引擎使用 libghostty-vt 内核与 GLES 3 渲染。", labels, choices.indexOf(cur)) { i ->
+    choose("终端引擎", "新会话生效", labels, choices.indexOf(cur)) { i ->
         updateSettings { it.copy(terminal = it.terminal.copy(engine = choices[i])) }
     }
 }
@@ -113,9 +126,12 @@ private val ENTRIES = listOf(
         action = go(Screen.APPEARANCE, "section:颜色深度")),
     Entry("背景", "外观与输入 › 主题与配色", "纯色 图片 透明 background wallpaper", action = go(Screen.APPEARANCE, "section:背景")),
     Entry("不透明度", "外观与输入 › 主题与配色 › 背景", "背景 透明 opacity", todo = true),
-    Entry("光标样式", "外观与输入 › 主题与配色", "cursor 块 竖线 下划线 柔和", action = go(Screen.APPEARANCE, "section:光标")),
-    Entry("光标闪烁", "外观与输入 › 主题与配色", "cursor blink 闪烁速度", action = go(Screen.APPEARANCE, "section:光标")),
-    Entry("光标特效与光晕", "外观与输入 › 主题与配色", "cursor 拖尾 移动动画 特效 彩虹 脉冲 光晕 glow trail rainbow pulse", action = go(Screen.APPEARANCE, "section:光标特效")),
+    Entry("光标", "外观与输入", "cursor 光标", action = go(Screen.CURSOR)),
+    Entry("光标形状", "外观与输入 › 光标", "cursor 块 竖线 下划线 柔和 自动 decscusr", action = go(Screen.CURSOR)),
+    Entry("光标闪烁", "外观与输入 › 光标", "cursor blink 闪烁 周期 速度", action = go(Screen.CURSOR, "section:闪烁")),
+    Entry("移动动画与拖尾", "外观与输入 › 光标", "cursor 拖尾 移动动画 trail animation", action = go(Screen.CURSOR, "section:移动")),
+    Entry("光标特效与光晕", "外观与输入 › 光标", "cursor 特效 彩虹 脉冲 光晕 glow rainbow pulse", action = go(Screen.CURSOR, "section:特效")),
+    Entry("光标颜色", "外观与输入 › 光标", "cursor color 光标颜色", action = go(Screen.CURSOR, "section:颜色")),
     Entry("字体", "外观与输入", "font jetbrains mono nerd", action = go(Screen.FONT)),
     Entry("字号", "外观与输入 › 字体", "font size 大小 缩放", action = go(Screen.FONT)),
     Entry("导入字体", "外观与输入 › 字体", "ttf otf nerd font", action = go(Screen.FONT)),
@@ -151,6 +167,8 @@ private val ENTRIES = listOf(
     Entry("后台运行策略 · 电池优化", "系统 › 权限与桥接", "电池 battery 后台", action = go(Screen.BRIDGE)),
     Entry("存储", "系统 › 权限与桥接", "storage 文件 sdcard 共享存储", todo = true),
     Entry("打开配置文件", "系统", "settings.json config 配置") { openConfig() },
+    Entry("环境检查与修复", "系统", "dpkg apt 损坏 修复 检查 体检 status status-old dpkg-tmp 重装 reinstall configure doctor repair",
+        action = go(Screen.REPAIR)),
 )
 
 private fun SettingsActivity.buildSearchResults(body: LinearLayout) {

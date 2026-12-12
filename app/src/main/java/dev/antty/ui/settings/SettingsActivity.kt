@@ -46,10 +46,12 @@ internal enum class Screen(val title: String) {
     HOME("设置"),
     APPEARANCE("主题与配色"),
     FONT("字体"),
+    CURSOR("光标"),
     KEYBOARD("键盘与输入"),
     DAEMON("会话守护"),
     ENV("环境与插件"),
     BRIDGE("权限与桥接"),
+    REPAIR("环境检查与修复"),
 }
 
 /**
@@ -82,6 +84,8 @@ class SettingsActivity : Activity() {
     private lateinit var search: EditText
     private lateinit var scroll: ScrollView
     private lateinit var body: LinearLayout
+    /** 固定在页面底部的操作区，见 [pinFooter]。 */
+    private lateinit var footer: FrameLayout
     /** 整页的根视图：刚进来时由它拿焦点，搜索框不会自动聚焦、不弹输入法。 */
     private lateinit var pageRoot: View
     private var builtVersion = -1
@@ -105,6 +109,13 @@ class SettingsActivity : Activity() {
         private set
 
     private val dialogs = mutableSetOf<Dialog>()
+
+    /** 环境检查与修复页：用户取消勾选的修复项（默认全选）。 */
+    internal val repairUnchecked = mutableSetOf<dev.antty.sandbox.EnvDoctor.Fix>()
+    /** 正在修（按钮变灰，防止连点）。 */
+    internal var repairing = false
+    /** 主题页正在看深色还是浅色那一组；null = 跟当前主题。每次进主题页时重置。 */
+    internal var themeTabDark: Boolean? = null
 
     /** 字体页导入字体：选文件的请求码。 */
     internal val pickFontRequest = 41
@@ -132,6 +143,9 @@ class SettingsActivity : Activity() {
         ui.launch { store.error.collect { requestRender() } }
         ui.launch { manager.approvals.remembered.collect { requestRender() } }
         ui.launch { manager.count.collect { requestRender() } }
+        ui.launch { manager.envCheck.collect { requestRender() } }
+        // 主屏还没查过（比如直接从设置进来）就在这里查
+        manager.checkEnvOnce()
     }
 
     override fun onResume() {
@@ -184,8 +198,8 @@ class SettingsActivity : Activity() {
             }
             insets
         }
+        // 界面 v1.0：顶栏和页面同一个底色，不画分隔线
         root.addView(topBar(), lp(height = dp(56)))
-        root.addView(View(this).apply { setBackgroundColor(Palette.BAR_BORDER) }, lp(height = dp(1.5f)))
 
         header = column().apply { setPadding(dp(16), 0, dp(16), 0) }
         banner = FrameLayout(this)
@@ -200,6 +214,9 @@ class SettingsActivity : Activity() {
             addView(body)
         }
         root.addView(scroll, lp(height = 0, weight = 1f))
+        // 固定在底部的操作区（比如修复页的「修复所选」）：页面用 pinFooter 填，换页时清空
+        footer = FrameLayout(this).apply { visibility = View.GONE }
+        root.addView(footer, lp())
 
         // 一进来先让根视图拿焦点，搜索框不自动聚焦、不弹输入法
         root.isFocusableInTouchMode = true
@@ -218,36 +235,37 @@ class SettingsActivity : Activity() {
     private fun topBar(): View = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        setBackgroundColor(Palette.BAR)
+        setBackgroundColor(Palette.SCREEN)
         setPadding(dp(8), 0, dp(8), 0)
         addView(ImageButton(context).apply {
-            setImageDrawable(Icon(Icon.Kind.BACK, Palette.TEXT, dp(22)))
+            setImageDrawable(Icon(Icon.Kind.BACK, Palette.TEXT, dp(24)))
             scaleType = ImageView.ScaleType.CENTER
             contentDescription = "返回"
-            background = pressable(null, 22f)
+            background = pressable(null, 12f)
             setOnClickListener { back() }
         }, lp(dp(44), dp(44)))
-        titleView = text(null, 18f, Palette.TEXT, bold = true).apply { isAccessibilityHeading = true; maxLines = 1 }
+        titleView = text(null, 20f, Palette.TEXT, weight = 600).apply { isAccessibilityHeading = true; maxLines = 1 }
         addView(titleView, lp(0, WRAP, 1f, start = dp(4)))
     }
 
     private fun searchField(): EditText = EditText(this).apply {
         hint = "搜索设置"
-        textSize = 14f
+        textSize = 15f
         setTextColor(Palette.TEXT)
-        setHintTextColor(Palette.TEXT_DIM)
-        highlightColor = Palette.ACCENT_SOFT
+        setHintTextColor(Palette.TEXT_3)
+        highlightColor = Palette.accentTint()
         textCursorDrawable = rounded(Palette.ACCENT_FG, 0f).apply { setSize(dp(2), 0) }
-        background = rounded(Palette.BAR, 10f, Palette.OUTLINE)
-        setCompoundDrawablesRelativeWithIntrinsicBounds(Icon(Icon.Kind.SEARCH, Palette.TEXT_DIM, dp(18)), null, null, null)
-        compoundDrawablePadding = dp(8)
-        setPadding(dp(12), 0, dp(12), 0)
+        // 分组底色、不描边；有焦点时一圈 2dp 强调色
+        background = rounded(Palette.RAISED, 12f)
+        setCompoundDrawablesRelativeWithIntrinsicBounds(Icon(Icon.Kind.SEARCH, Palette.TEXT_3, dp(18)), null, null, null)
+        compoundDrawablePadding = dp(10)
+        setPadding(dp(14), 0, dp(14), 0)
         isSingleLine = true
         imeOptions = EditorInfo.IME_ACTION_SEARCH or EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN
         contentDescription = "搜索设置"
         setText(query)
         setOnFocusChangeListener { v, has ->
-            background = rounded(Palette.BAR, 10f, if (has) Palette.ACCENT_FG else Palette.OUTLINE)
+            background = if (has) rounded(Palette.RAISED, 12f, Palette.ACCENT_FG, strokeDp = 2f) else rounded(Palette.RAISED, 12f)
             if (!has) hideIme(v)
         }
         setOnEditorActionListener { v, _, _ -> hideIme(v); true }
@@ -332,14 +350,18 @@ class SettingsActivity : Activity() {
         holdRender = null
         renderDeferred = false
         body.removeAllViews()
+        footer.removeAllViews()
+        footer.visibility = View.GONE
         when (screen) {
             Screen.HOME -> buildHome(body)
             Screen.APPEARANCE -> buildAppearance(body)
             Screen.FONT -> buildFont(body)
+            Screen.CURSOR -> buildCursor(body)
             Screen.KEYBOARD -> buildKeyboard(body)
             Screen.DAEMON -> buildDaemon(body)
             Screen.ENV -> buildEnv(body)
             Screen.BRIDGE -> buildBridge(body)
+            Screen.REPAIR -> buildRepair(body)
         }
         scroll.scrollTo(0, scrollY)
         scroll.post { scroll.scrollTo(0, scrollY) }
@@ -383,20 +405,34 @@ class SettingsActivity : Activity() {
         }
     }
 
-    /** 配置文件格式错误时的危险色提示条（画布 08 顶部）。 */
+    /** 首页顶部的危险色提示条：配置文件格式错误（画布 08 顶部）、环境检查发现问题。 */
     private fun fillBanner() {
         banner.removeAllViews()
-        val error = store.error.value ?: return
-        val box = column().apply {
-            background = rounded(Themes.blend(Palette.SCREEN, Palette.DANGER, 0.14f), 10f, Palette.DANGER)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            addView(text("配置文件有错误", 14f, Palette.DANGER, bold = true))
-            addView(text(error, 12f, Palette.TEXT, mono = true), lp(top = dp(4)))
-            addView(text("现在用的是上一份能用的设置。改好 ${SettingsStore.ENV_CONFIG_PATH} 保存后自动重新读；在这里改任何一项，会用当前设置覆盖那个文件。",
-                12f, Palette.TEXT_DIM).apply { setLineSpacing(0f, 1.3f) }, lp(top = dp(4)))
-            addView(button("打开配置文件", BtnStyle.OUTLINE) { openConfig() }, lp(WRAP, WRAP, top = dp(8)))
+        // 两条可能同时有：上下排
+        val list = column()
+        store.error.value?.let { error ->
+            list.addView(callout(Tone.DANGER, "配置文件有错误",
+                error + "\n正在用上一份能用的设置。在这里改任一项会覆盖这个文件。",
+                action = "打开配置文件" to { openConfig() }), lp(top = dp(12)))
         }
-        banner.addView(box, FrameLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(12) })
+        val check = manager.envCheck.value
+        if (check is SessionManager.EnvCheck.Done && !check.report.ok && !check.report.busy) {
+            val r = check.report
+            val message = if (r.damagedEnv) issueSummary(r)
+                else "不影响使用" + (if (r.orphanBytes >= 1024) "，可省出 ${formatBytes(r.orphanBytes)}" else "")
+            list.addView(callout(if (r.damagedEnv) Tone.DANGER else Tone.NEUTRAL,
+                if (r.damagedEnv) "Linux 环境有损坏" else "Linux 环境有残留文件", message,
+                action = "查看并修复" to { push(Screen.REPAIR) }), lp(top = dp(12)))
+        }
+        if (list.childCount > 0) banner.addView(list, FrameLayout.LayoutParams(MATCH, WRAP))
+    }
+
+    /** 把 [view] 固定在页面底部（滚动区下面），换页或重画时自动清掉。 */
+    internal fun pinFooter(view: View) {
+        footer.removeAllViews()
+        footer.setBackgroundColor(Palette.SCREEN)
+        footer.addView(view, FrameLayout.LayoutParams(MATCH, WRAP))
+        footer.visibility = View.VISIBLE
     }
 
     // ---------- 导航 ----------
@@ -404,6 +440,7 @@ class SettingsActivity : Activity() {
     /** 进入子页；[anchor] 不为空时进去后滚到那一节（见 [section] 的 tag）。 */
     internal fun push(next: Screen, anchor: String? = null) {
         clearSearchFocus()
+        if (next == Screen.APPEARANCE) themeTabDark = null
         scrolls[scrolls.size - 1] = scroll.scrollY
         focuses[focuses.size - 1] = captureFocus()
         stack += next
@@ -464,11 +501,14 @@ class SettingsActivity : Activity() {
     internal fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
 
     /** 回到主屏，新开一个会话用编辑器打开 ~/.config/antty/settings.json。 */
-    internal fun openConfig() {
+    internal fun openConfig() = runInTerminal(SessionManager.OPEN_CONFIG_COMMAND)
+
+    /** 回到主屏，新开一个会话跑 [command]（人看得见输出，可以随时 Ctrl+C）。 */
+    internal fun runInTerminal(command: String) {
         // 连点两下只开一次：第一下已经在关了
         if (isFinishing) return
         // 主屏只认进程内先登记过的请求（外部 App 发同样的 action 不会开会话）
-        SessionManager.get(this).requestOpenConfig()
+        manager.requestCommand(command)
         startActivity(
             Intent(this, MainActivity::class.java)
                 .setAction(MainActivity.ACTION_OPEN_CONFIG)

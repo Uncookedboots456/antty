@@ -55,7 +55,8 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
     private enum class Act { COPY, PASTE, COLLAPSE }
 
     /** 键帽样式：工具行透明键、符号行暗色块、字母数字色块、强调色实底的功能键（⇧ ⌫ ⇥ ↵）。 */
-    private enum class Look { TOOL, SYMBOL, CAP, FN }
+    /** 键的样子：工具行（透明）、符号行、字母数字、修饰键（⇧ ⌫ ⇥，中性色）、回车（强调色，界面 v1.0 只有它用强调色）。 */
+    private enum class Look { TOOL, SYMBOL, CAP, MOD, FN }
 
     /** 键按下去做什么。 */
     private sealed interface Does {
@@ -289,21 +290,27 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
             val latch = (key.does as? Does.Modifier)?.let { latches.getValue(it.mod) } ?: Latch.OFF
             val on = latch != Latch.OFF && !down
             val (face, shade, ink) = when (key.look) {
-                // 工具行：透明；CTRL / ALT 亮着时强调色深底 + 强调色字（设计稿里的 CTRL）
+                // 工具行：透明；CTRL / ALT 亮着时强调色淡底 + 强调色字
                 Look.TOOL -> Triple(
-                    when { down -> Palette.KEY_PRESSED; on -> Palette.ACCENT_SOFT; else -> 0 },
+                    when { down -> Palette.KEY_PRESSED; on -> Palette.accentTint(Palette.KEYBOARD_PANEL); else -> 0 },
                     0,
                     when { on -> Palette.ACCENT_FG; key.strong -> Palette.TEXT; else -> Palette.KEY_TOOL_TEXT },
                 )
                 Look.SYMBOL -> Triple(if (down) Palette.KEY_PRESSED else Palette.KEY_SYMBOL, Palette.KEY_SHADOW, Palette.KEY_TEXT)
                 Look.CAP -> Triple(if (down) Palette.KEY_PRESSED else Palette.KEY_CAP, Palette.KEY_SHADOW,
                     if (key.hint) Palette.KEY_HINT else Palette.KEY_TEXT)
-                // 功能键是强调色实底；按下时把强调色压暗一点（灰色的 KEY_PRESSED 上深色图标看不清）
+                // 修饰键：比字母键亮一档的中性色；⇧ 亮着时和 CTRL 一样是强调色淡底 + 强调色图标
+                Look.MOD -> Triple(
+                    when { down -> Palette.KEY_PRESSED; on -> Palette.accentTint(Palette.KEYBOARD_PANEL); else -> Palette.KEY_MOD },
+                    Palette.KEY_SHADOW,
+                    if (on) Palette.ACCENT_FG else Palette.KEY_TEXT,
+                )
+                // 回车是强调色实底；按下时把强调色压暗一点（灰色的 KEY_PRESSED 上深色图标看不清）
                 Look.FN -> Triple(if (down) Themes.blend(Palette.ACCENT, 0xFF000000.toInt(), 0.22f) else Palette.ACCENT,
                     Palette.KEY_FN_SHADOW, Palette.ON_ACCENT_KEY)
             }
-            // ⇧ 锁定：键帽外加一圈正文色描边（配合下面实心箭头 + 底横），和「按一次」一眼分得开
-            val ring = if (key.look == Look.FN && latch == Latch.LOCKED) Palette.KEY_TEXT else null
+            // ⇧ 锁定：键帽外加一圈强调色描边（配合下面实心箭头 + 底横），和「按一次」一眼分得开
+            val ring = if (key.look == Look.MOD && latch == Latch.LOCKED) Palette.ACCENT_FG else null
             val faceDrawable = context.rounded(face, RADIUS, ring, strokeDp = 1.5f)
             background = if (shadow == 0) faceDrawable else LayerDrawable(arrayOf(context.rounded(shade, RADIUS), faceDrawable)).apply {
                 setLayerInset(0, 0, shadow, 0, 0)
@@ -478,11 +485,11 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
             Row("1234567890=".map { ch(it) }, height = 40, textDp = 16f),
             Row("qwertyuiop".map { ch(it) }, height = 44, textDp = 18f),
             Row("asdfghjkl".map { ch(it) } + pair('(', ')', Look.CAP), height = 44, textDp = 18f),
-            Row(listOf(Key(Does.Modifier(Mod.SHIFT), "", Look.FN, "Shift", weight = 1.5f)) + "zxcvbnm".map { ch(it) } +
-                Key(Does.Code(KeyEvent.KEYCODE_DEL, repeat = true), "", Look.FN, "退格", 1.5f, Icon.Kind.BACKSPACE),
+            Row(listOf(Key(Does.Modifier(Mod.SHIFT), "", Look.MOD, "Shift", weight = 1.5f)) + "zxcvbnm".map { ch(it) } +
+                Key(Does.Code(KeyEvent.KEYCODE_DEL, repeat = true), "", Look.MOD, "退格", 1.5f, Icon.Kind.BACKSPACE),
                 height = 44, textDp = 18f),
             Row(listOf(
-                Key(Does.Code(KeyEvent.KEYCODE_TAB), "", Look.FN, "Tab", 1.4f, Icon.Kind.TAB),
+                Key(Does.Code(KeyEvent.KEYCODE_TAB), "", Look.MOD, "Tab", 1.4f, Icon.Kind.TAB),
                 ch('_'), ch(':'),
                 Key(Does.Ch(' '), "空格", Look.CAP, "空格", 3.6f, hint = true),
                 ch(','), ch('.'),

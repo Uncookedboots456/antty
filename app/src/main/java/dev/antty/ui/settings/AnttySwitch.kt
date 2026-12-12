@@ -17,8 +17,8 @@ import dev.antty.ui.dp
 /**
  * 设置页的开关（.tg），自己画，不用平台 Switch 的轨道 / 圆点图片（那套按图片尺寸排版，圆点容易偏、贴边）。
  *
- * - 轨道 48×28dp 全圆角。关：深底 + 一圈描边；开：强调色实底。
- * - 圆点：关时 16dp、次要文字色；开时 22dp、强调色上的字色（Miku 上是 #1a1b26），里面一个小勾。
+ * - 轨道 48×28dp 全圆角。关：FILL_2 实底，不描边；开：强调色实底（界面 v1.0）。
+ * - 圆点：关时 20dp、次要文字色；开时 24dp、强调色上的字色（Miku 上是 #1a1b26），里面一个小勾。
  *   位置、大小、颜色一起过渡（180ms，标准缓动），按下时圆点外有一圈淡光。
  * - 不可用时整体变淡。读屏当成 Switch（读出开 / 关）。
  */
@@ -89,21 +89,12 @@ internal class AnttySwitch(context: Context) : CompoundButton(context) {
         val p = pos
         val dim = if (isEnabled) 1f else 0.4f
 
-        // 轨道：关 → 开 在两种底色间过渡；关时有描边
-        val offFill = Themes.blend(Palette.BAR, Palette.BAR_BORDER, 0.6f)
-        fill.color = alpha(Themes.blend(offFill, Palette.ACCENT, p), dim)
+        // 轨道：关 → 开 在两种底色间过渡
+        fill.color = alpha(Themes.blend(Palette.FILL_2, Palette.ACCENT, p), dim)
         canvas.drawRoundRect(rect, r, r, fill)
-        if (p < 1f) {
-            line.strokeWidth = 1.5f * d
-            line.color = alpha(Palette.OUTLINE, dim * (1f - p))
-            val inset = line.strokeWidth / 2
-            rect.inset(inset, inset)
-            canvas.drawRoundRect(rect, r - inset, r - inset, line)
-            rect.inset(-inset, -inset)
-        }
 
         // 圆点：大小、位置、颜色跟着 p 走
-        val knob = (16 + 6 * p) * d / 2
+        val knob = (20 + 4 * p) * d / 2
         val margin = r                         // 圆点中心离轨道端点一个半高
         val x = rect.left + margin + (rect.width() - 2 * margin) * p
         if (down && isEnabled) {

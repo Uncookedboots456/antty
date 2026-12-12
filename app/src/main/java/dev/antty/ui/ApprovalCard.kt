@@ -2,7 +2,6 @@ package dev.antty.ui
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.graphics.Typeface
 import android.graphics.drawable.InsetDrawable
 import android.text.SpannableString
 import android.text.Spanned
@@ -10,40 +9,52 @@ import android.text.style.ForegroundColorSpan
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import dev.antty.bridge.ApprovalCenter
 import dev.antty.bridge.ApprovalCenter.Decision
+import java.util.Locale
 
 /**
- * 批准卡片（画布 01 屏）：浮在输出区上，拒绝 / 允许并记住 / 允许一次。
+ * 批准卡片（界面 v1.0，画布 01 / 01e）：浮在终端上，拒绝 / 允许并记住 / 允许一次。
  *
- * - 记住范围默认「仅本会话」。「全局」是危险项：设置里没打开时是灰色虚线、点不了；
- *   打开后可以选，选中时用危险色描边提醒。每个新请求都重新从「仅本会话」开始。
- * - 高风险操作不能记住：不出现「允许并记住」，并写明原因。
- * - 底部倒计时，超时由 [ApprovalCenter] 自动拒绝，卡片随之消失。
+ * - 浮层底色、圆角 18、阴影，不描强调色边。每样东西有固定位置：
+ *   头部（图标格 + 标题 + 会话和编号，排队时右边「1 / 2」）、命令、风险或记住范围、三个按钮、倒计时。
+ * - 记住范围默认「仅本会话」。「全局」是危险项：设置里没打开时是灰字、点不了；
+ *   打开后可以选，选中时分段和「允许并记住」都变成危险色。每个新请求都重新从「仅本会话」开始。
+ * - 高风险操作不能记住：不出现「允许并记住」，图标格是危险色，写明「每次都要批准，不能记住」。
+ * - 底部倒计时（分:秒），超时由 [ApprovalCenter] 自动拒绝，卡片随之消失。
  */
 @SuppressLint("ViewConstructor", "SetTextI18n")
 class ApprovalCard(
     context: Context,
     /** 设置里「允许记住为全局」是否打开（审批设置只在 App 里，见 BridgeConfig）。 */
     private val allowGlobal: () -> Boolean,
+    /** 会话 id → 标签上的名字（「Debian 2」）；找不到返回 null。 */
+    private val sessionName: (String) -> String? = { null },
     private val onDecide: (Int, Decision) -> Unit,
 ) : LinearLayout(context) {
 
-    private val header = text(12f, Palette.TEXT_DIM)
-    private val title = text(14f, Palette.TEXT, bold = true)
-    private val command = text(12f, Palette.TEXT).apply {
+    private val iconTile = ImageView(context)
+    private val title = text(16f, Palette.TEXT, 600)
+    private val meta = text(13f, Palette.TEXT_DIM)
+    private val queue = text(12f, Palette.TEXT_DIM, 500).apply {
+        background = context.rounded(Palette.FILL, 6f)
+        setPadding(dp(8), dp(3), dp(8), dp(3))
+    }
+    private val command = text(13f, Palette.TEXT).apply {
         typeface = Fonts.mono(context)
-        background = context.rounded(Palette.CODE_BG, 8f)
-        setPadding(dp(10), dp(8), dp(10), dp(8))
+        background = context.rounded(Palette.CODE_BG, 10f)
+        setPadding(dp(12), dp(10), dp(12), dp(10))
+        setLineSpacing(0f, 1.25f)
         setTextIsSelectable(true)
     }
     private val scope = LinearLayout(context).apply { orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
     private val deny = button("拒绝", primary = false)
     private val remember = button("允许并记住", primary = false)
     private val once = button("允许一次", primary = true)
-    private val footer = text(11f, Palette.TEXT_DIM)
+    private val footer = text(12f, Palette.TEXT_3).apply { gravity = Gravity.CENTER }
 
     private var current: ApprovalCenter.Pending? = null
     /** 记住范围当前选的是不是「全局」。 */
@@ -53,15 +64,27 @@ class ApprovalCard(
 
     init {
         orientation = VERTICAL
-        background = context.rounded(Palette.BAR, 14f, Palette.ACCENT_FG, strokeDp = 2f)
-        elevation = dp(6).toFloat()
-        setPadding(dp(14), dp(14), dp(14), dp(14))
+        background = context.rounded(Palette.OVERLAY, 18f, Themes.blend(Palette.OVERLAY, Palette.TEXT, 0.07f), strokeDp = 1f)
+        elevation = dp(12).toFloat()
+        setPadding(dp(16), dp(16), dp(16), dp(12))
         // 卡片吃掉触摸，不漏到下面的终端
         isClickable = true
 
-        addView(header)
-        addView(title, gap(10))
-        addView(command, gap(10))
+        addView(LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(iconTile.apply {
+                scaleType = ImageView.ScaleType.CENTER
+                importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, LayoutParams(dp(40), dp(40)))
+            addView(LinearLayout(context).apply {
+                orientation = VERTICAL
+                addView(title)
+                addView(meta, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(1) })
+            }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(12) })
+            addView(queue, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply { marginStart = dp(8) })
+        })
+        addView(command, gap(14))
         addView(scope, gap(10))
         addView(LinearLayout(context).apply {
             orientation = HORIZONTAL
@@ -82,25 +105,37 @@ class ApprovalCard(
     fun bind(p: ApprovalCenter.Pending, total: Int, nowMs: Long) {
         val changed = current?.id != p.id
         current = p
-        // 状态点用强调色（设计稿 01 屏）
-        header.text = SpannableString("● 请求批准 · 1 / $total · #${p.id} · 会话 ${p.sessionId}").apply {
-            setSpan(ForegroundColorSpan(Palette.ACCENT_FG), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-        }
+        val risky = !p.assessment.rememberable
         title.text = when (p.target) {
-            "su" -> "通过 su 桥接以 root 身份执行"
-            "adb" -> "通过 ADB 桥接执行命令"
+            "su" -> "以 root 身份执行"
+            "adb" -> "通过 ADB 桥接执行"
             else -> "通过 ${p.target} 桥接执行"
         }
-        command.text = p.display
+        val session = sessionName(p.sessionId) ?: "会话 ${p.sessionId.take(8)}"
+        meta.text = "$session · ${p.target} 桥接 · 请求 #${p.id}"
+        queue.text = "1 / $total"
+        queue.visibility = if (total > 1) View.VISIBLE else View.GONE
+        queue.contentDescription = "第 1 个，共 $total 个"
+        val kind = when (p.target) {
+            "su" -> Icon.Kind.SHIELD_ALERT
+            "adb" -> Icon.Kind.PHONE
+            else -> Icon.Kind.TERMINAL
+        }
+        iconTile.setImageDrawable(Icon(kind, if (risky) Palette.DANGER else Palette.ACCENT_FG, dp(22), 1.75f))
+        iconTile.background = context.rounded(if (risky) Palette.dangerTint(Palette.OVERLAY) else Palette.accentTint(Palette.OVERLAY), 12f)
+        command.text = SpannableString("$ " + p.display).apply {
+            setSpan(ForegroundColorSpan(Palette.TEXT_3), 0, 2, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
         val global = allowGlobal()
         if (changed) scopeGlobal = false
         if (changed || global != shownAllowGlobal) {
             if (!global) scopeGlobal = false
             bindScope(p, global)
         }
-        remember.visibility = if (p.assessment.rememberable) View.VISIBLE else View.GONE
+        remember.visibility = if (risky) View.GONE else View.VISIBLE
         val left = (p.timeoutSec - (nowMs - p.createdAt) / 1000).coerceAtLeast(0)
-        footer.text = "$left 秒内不处理将自动拒绝，并告知调用方"
+        footer.text = String.format(Locale.ROOT, "%d:%02d 后自动拒绝", left / 60, left % 60)
+        footer.contentDescription = "${left / 60} 分 ${left % 60} 秒后自动拒绝"
     }
 
     private fun bindScope(p: ApprovalCenter.Pending, global: Boolean) {
@@ -108,33 +143,48 @@ class ApprovalCard(
         scope.removeAllViews()
         styleRemember(global = false)
         if (!p.assessment.rememberable) {
-            scope.addView(text(12f, Palette.DANGER).apply {
-                text = "高风险" + (p.assessment.reason?.let { "（$it）" } ?: "") + " · 不能记住，每次都要批准"
-                setTypeface(typeface, Typeface.BOLD)
-            })
+            // 高风险：一行危险色的说明，su 的原因标题里已经写了
+            scope.addView(ImageView(context).apply {
+                setImageDrawable(Icon(Icon.Kind.ALERT, Palette.DANGER, dp(16), 2f))
+                importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, LayoutParams(dp(16), dp(16)))
+            val why = p.assessment.reason?.takeIf { p.target != "su" }?.let { "：$it" } ?: ""
+            scope.addView(text(13f, Palette.DANGER, 500).apply { text = "高风险$why · 不能记住" },
+                LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(8) })
             return
         }
-        scope.addView(text(12f, Palette.TEXT_DIM).apply { text = "记住范围" })
-        val session = chip("仅本会话", Chip.ACTIVE)
-        val all = if (global) chip("全局", Chip.OFF) else chip("全局 · 未开启", Chip.DISABLED)
-        scope.addView(session, LayoutParams(LayoutParams.WRAP_CONTENT, dp(44)).apply { marginStart = dp(8) })
-        scope.addView(all, LayoutParams(LayoutParams.WRAP_CONTENT, dp(44)).apply { marginStart = dp(8) })
+        scope.addView(text(13f, Palette.TEXT_DIM).apply { text = "记住" })
+        // 分段：终端底色的槽里两格，选中的格 FILL_2（选了全局是危险色淡底）
+        val seg = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            background = InsetDrawable(context.rounded(Palette.CODE_BG, 10f), 0, dp(4), 0, dp(4))
+            setPadding(dp(2), 0, dp(2), 0)
+        }
+        val session = segment("仅本会话")
+        val all = segment(if (global) "全局" else "全局 · 未开启")
+        seg.addView(session, LayoutParams(0, dp(44), 1f))
+        seg.addView(all, LayoutParams(0, dp(44), 1f).apply { marginStart = dp(2) })
+        scope.addView(seg, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(12) })
+        fun select(g: Boolean) {
+            scopeGlobal = g
+            style(session, "仅本会话", if (g) Seg.OFF else Seg.ON)
+            style(all, if (global) "全局" else "全局 · 未开启", when {
+                !global -> Seg.DISABLED
+                g -> Seg.DANGER
+                else -> Seg.OFF
+            })
+            styleRemember(g)
+        }
+        select(scopeGlobal && global)
         if (global) {
-            fun select(g: Boolean) {
-                scopeGlobal = g
-                style(session, "仅本会话", if (g) Chip.OFF else Chip.ACTIVE)
-                style(all, "全局", if (g) Chip.DANGER else Chip.OFF)
-                styleRemember(g)
-            }
             session.setOnClickListener { select(false) }
             all.setOnClickListener { select(true) }
-            select(scopeGlobal)
         }
     }
 
-    /** 选了全局时，「允许并记住」也用危险色描边，按下去之前再提醒一次。 */
+    /** 选了全局时，「允许并记住」也变成危险色淡底，按下去之前再提醒一次。 */
     private fun styleRemember(global: Boolean) {
-        remember.background = context.rounded(Palette.BAR, 10f, if (global) Palette.DANGER else Palette.OUTLINE)
+        remember.background = context.rounded(if (global) Palette.dangerTint(Palette.OVERLAY) else Palette.FILL_2, 12f)
         remember.setTextColor(if (global) Palette.DANGER else Palette.TEXT)
         remember.contentDescription = if (global) "允许并记住到全局" else "允许并记住到本会话"
     }
@@ -145,68 +195,68 @@ class ApprovalCard(
         onDecide(p.id, d)
     }
 
-    /** 记住范围的选项：选中（强调色）、可选、选中「全局」（危险色）、不可用（灰色虚线）。 */
-    private enum class Chip { ACTIVE, OFF, DANGER, DISABLED }
+    /** 记住范围的一格：选中、可选、选中「全局」（危险色）、不可用（灰字）。 */
+    private enum class Seg { ON, OFF, DANGER, DISABLED }
 
-    private fun chip(label: String, state: Chip) = text(12f, Palette.TEXT).apply {
+    private fun segment(label: String) = text(13f, Palette.TEXT).apply {
+        text = label
         gravity = Gravity.CENTER
-        minWidth = dp(48)
         // 系统字号调大时也不换行
         maxLines = 1
         ellipsize = android.text.TextUtils.TruncateAt.END
-        style(this, label, state)
     }
 
-    /** 看得见的药丸只有 28dp 高，上下各留 8dp 透明边，触控目标凑够 44dp。 */
-    private fun style(v: TextView, label: String, state: Chip) {
+    /** 看得见的格子只有 32dp 高，上下各留 6dp 透明边，触控目标凑够 44dp。 */
+    private fun style(v: TextView, label: String, state: Seg) {
         v.text = label
         v.setTextColor(when (state) {
-            Chip.ACTIVE -> Palette.TEXT
-            Chip.DANGER -> Palette.DANGER
-            Chip.OFF, Chip.DISABLED -> Palette.TEXT_DIM
+            Seg.ON -> Palette.TEXT
+            Seg.DANGER -> Palette.DANGER
+            Seg.OFF -> Palette.TEXT_DIM
+            Seg.DISABLED -> Palette.TEXT_3
         })
-        v.setTypeface(Typeface.create(v.typeface, if (state == Chip.ACTIVE || state == Chip.DANGER) Typeface.BOLD else Typeface.NORMAL))
-        val pill = when (state) {
-            Chip.ACTIVE -> context.rounded(Palette.ACCENT_SOFT, 999f, Palette.ACCENT_FG)
-            Chip.DANGER -> context.rounded(Palette.BAR, 999f, Palette.DANGER)
-            Chip.OFF -> context.rounded(Palette.BAR, 999f, Palette.OUTLINE)
-            Chip.DISABLED -> context.rounded(Palette.BAR, 999f, Palette.OUTLINE, dashed = true)
+        v.typeface = if (state == Seg.ON || state == Seg.DANGER) UiType.MEDIUM else UiType.REGULAR
+        v.background = when (state) {
+            Seg.ON -> InsetDrawable(context.rounded(Palette.FILL_2, 8f), 0, dp(6), 0, dp(6))
+            Seg.DANGER -> InsetDrawable(context.rounded(Palette.dangerTint(Palette.CODE_BG, 0.2f), 8f), 0, dp(6), 0, dp(6))
+            Seg.OFF, Seg.DISABLED -> null
         }
-        v.background = InsetDrawable(pill, 0, dp(8), 0, dp(8))
-        // setBackground 会换成背景自带的内边距（左右是 0），字会贴着边：设完背景再设一次
-        v.setPadding(dp(12), 0, dp(12), 0)
-        v.isClickable = state != Chip.DISABLED
-        v.isEnabled = state != Chip.DISABLED
-        v.isSelected = state == Chip.ACTIVE || state == Chip.DANGER
+        v.setPadding(dp(8), 0, dp(8), 0)
+        v.isClickable = state != Seg.DISABLED
+        v.isEnabled = state != Seg.DISABLED
+        v.isSelected = state == Seg.ON || state == Seg.DANGER
         v.contentDescription = "记住范围：$label" + when (state) {
-            Chip.ACTIVE, Chip.DANGER -> "，已选"
-            Chip.DISABLED -> "，不可用，要在设置的「权限与桥接」里开启"
-            Chip.OFF -> ""
+            Seg.ON, Seg.DANGER -> "，已选"
+            Seg.DISABLED -> "，不可用，要在设置的「权限与桥接」里开启"
+            Seg.OFF -> ""
         }
     }
 
     private fun button(label: String, primary: Boolean) = Button(context).apply {
         text = label
         isAllCaps = false
-        textSize = 14f
+        textSize = 15f
         minWidth = 0
         minimumWidth = 0
+        minHeight = 0
+        minimumHeight = 0
         stateListAnimator = null
         setPadding(dp(4), 0, dp(4), 0)
         if (primary) {
             setTextColor(Palette.ON_PRIMARY)
-            setTypeface(typeface, Typeface.BOLD)
-            background = context.rounded(Palette.PRIMARY, 10f)
+            typeface = UiType.SEMIBOLD
+            background = context.rounded(Palette.PRIMARY, 12f)
         } else {
             setTextColor(Palette.TEXT)
-            background = context.rounded(Palette.BAR, 10f, Palette.OUTLINE)
+            typeface = UiType.MEDIUM
+            background = context.rounded(Palette.FILL_2, 12f)
         }
     }
 
-    private fun text(sizeSp: Float, color: Int, bold: Boolean = false) = TextView(context).apply {
+    private fun text(sizeSp: Float, color: Int, weight: Int = 400) = TextView(context).apply {
         textSize = sizeSp
         setTextColor(color)
-        if (bold) setTypeface(typeface, Typeface.BOLD)
+        typeface = UiType.weight(weight)
     }
 
     private fun gap(topDp: Int) = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(topDp) }

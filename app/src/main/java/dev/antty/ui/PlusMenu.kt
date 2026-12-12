@@ -1,8 +1,5 @@
 package dev.antty.ui
 
-import android.animation.Animator
-import android.animation.AnimatorListenerAdapter
-import android.animation.ValueAnimator
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Canvas
@@ -22,8 +19,6 @@ import android.view.ViewConfiguration
 import android.view.ViewOutlineProvider
 import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityNodeInfo
-import android.view.animation.LinearInterpolator
-import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
@@ -31,13 +26,14 @@ import android.widget.LinearLayout
 import android.widget.TextView
 
 /**
- * 顶栏右边的「+」和它长按展开的选单（打磨稿 01f，时间和曲线照稿里的交互演示）。
+ * 顶栏右边的「+」和它长按展开的选单。
  *
  * - 没有边框，只有一个 24dp 的加号（描边 2.2）。点按：直接新建默认环境 [onNew]。
- * - 按下 0–150 ms：强调色深底的圆 0.6→1 放大淡入，加号转 45° 变成 ×（减速曲线）。
- * - 按住 350 ms 判定长按，轻振一下；圆 → 圆角矩形选单（44×44 半径 22 → 220×148 半径 14），
- *   宽、高、圆角、底色同一条曲线，260 ms；选项不跟着形变，延迟 80 ms、120 ms 淡入。
- * - 收起 180 ms 原路返回（加速曲线），加号转回 0°。点加号、点选单外面、返回键都收起。
+ * - 按下：强调色淡底的圆角块 0.6→1 放大淡入，加号变强调色；加号**不转**（点按是新建，转成 × 会误导，
+ *   连按时来回转也乱）。
+ * - 按住 350 ms 判定长按，轻振一下；圆角块 → 选单，加号转 45° 成 ×。宽、高、圆角、底色、阴影、
+ *   加号转角、选项淡入全部从同一个形变进度算出来（[UiSpring]），所以转和展开一样快、同时停。
+ * - 收起原路返回。点加号、点选单外面、返回键都收起。中途再按会从当前位置和速度接着走，不跳。
  *
  * 这一层铺满主屏（主屏外层 FrameLayout 的浮层），加号也画在这一层里，顶栏只留一个同样大的空位：
  * 选单要盖住顶栏和输出区，加号又得在选单上面。没展开时，加号以外的地方不接触摸，照常传给下面。
@@ -65,13 +61,12 @@ class PlusMenu(
     private val boxW = dp(BOX_W)
     private val boxH = dp(BOX_PAD + ITEM_H * 2)
     private val small = dp(PLUS)
-    /** 形变进度：0 = 44 的圆，1 = 展开的选单。 */
+    /** 按下的底：0 = 没有，1 = 完全出来。 */
+    private var press = 0f
+    /** 形变进度：0 = 44 的圆角块，1 = 展开的选单。加号转角 = 45° × 它。 */
     private var morph = 0f
-    private var morphAnim: ValueAnimator? = null
-
-    private val dec = PathInterpolator(0.2f, 0f, 0f, 1f)
-    private val emph = PathInterpolator(0.05f, 0.7f, 0.1f, 1f)
-    private val acc = PathInterpolator(0.3f, 0f, 1f, 1f)
+    private val pressSpring = UiSpring { press = it; render() }
+    private val morphSpring = UiSpring { morph = it; render() }
 
     private val longPress = Runnable { open(fromTouch = true) }
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
@@ -82,13 +77,13 @@ class PlusMenu(
         // 选单：固定 220×148 的视图，靠轮廓（outline）裁出当前大小，右上角对齐加号
         box.apply {
             visibility = INVISIBLE
-            setBackgroundColor(Palette.ACCENT_SOFT)
+            setBackgroundColor(Palette.accentTint(Palette.SCREEN))
             clipToOutline = true
             outlineProvider = object : ViewOutlineProvider() {
                 override fun getOutline(view: View, outline: Outline) {
                     val w = lerp(small, boxW, morph)
                     val h = lerp(small, boxH, morph)
-                    val r = lerp(dp(22).toFloat(), dp(14).toFloat(), morph)
+                    val r = lerp(dp(12).toFloat(), dp(16).toFloat(), morph)
                     outline.setRoundRect(boxW - w, 0, boxW, h, r)
                 }
             }
@@ -104,23 +99,23 @@ class PlusMenu(
             alpha = 0f
             visibility = INVISIBLE
         }
-        firstItem = item(Icon(Icon.Kind.TERMINAL, Palette.ACCENT_FG, dp(18)), defaultLabel, Palette.TEXT, todo = false) {
+        firstItem = item(Icon.Kind.TERMINAL, defaultLabel, todo = false) {
             collapse(); onNew()
         }
-        items.addView(firstItem, LinearLayout.LayoutParams(dp(BOX_W), dp(44)))
-        items.addView(item(LinesIcon(Palette.TEXT_DIM, dp(18)), "SSH 主机…", Palette.TEXT_DIM, todo = true) {
+        items.addView(firstItem, LinearLayout.LayoutParams(dp(BOX_W), dp(ITEM_H)))
+        items.addView(item(Icon.Kind.KEY, "SSH 主机", todo = true) {
             collapse(); onSsh()
-        }, LinearLayout.LayoutParams(dp(BOX_W), dp(44)))
-        box.addView(items, LayoutParams(dp(BOX_W), LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply { topMargin = dp(52) })
-        addView(box, LayoutParams(boxW, boxH, Gravity.TOP or Gravity.END).apply { topMargin = dp(6); marginEnd = dp(8) })
+        }, LinearLayout.LayoutParams(dp(BOX_W), dp(ITEM_H)))
+        box.addView(items, LayoutParams(dp(BOX_W), LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply { topMargin = dp(48) })
+        addView(box, LayoutParams(boxW, boxH, Gravity.TOP or Gravity.END).apply { topMargin = dp(TOP); marginEnd = dp(END) })
 
         plus.apply {
             setImageDrawable(plusIcon)
             scaleType = ImageView.ScaleType.CENTER
             // 方向键焦点的反馈（手指按下的反馈是下面那个圆，不走水波纹：触摸由 onPlusTouch 自己处理）
             background = RippleDrawable(
-                ColorStateList.valueOf(Themes.blend(Palette.BAR, Palette.TEXT, 0.18f)), null,
-                GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.WHITE) },
+                ColorStateList.valueOf(Palette.RIPPLE), null,
+                GradientDrawable().apply { setColor(Color.WHITE); cornerRadius = dp(12).toFloat() },
             )
             // 选单有阴影（elevation），加号要画在它上面，自己不要阴影
             outlineProvider = null
@@ -142,7 +137,7 @@ class PlusMenu(
                 }
             }
         }
-        addView(plus, LayoutParams(small, small, Gravity.TOP or Gravity.END).apply { topMargin = dp(6); marginEnd = dp(8) })
+        addView(plus, LayoutParams(small, small, Gravity.TOP or Gravity.END).apply { topMargin = dp(TOP); marginEnd = dp(END) })
     }
 
     // ---------- 触摸 ----------
@@ -165,9 +160,9 @@ class PlusMenu(
             }
             MotionEvent.ACTION_UP -> {
                 if (!swallowGesture && phase == Phase.PRESS) {
-                    // 松手早于 350 ms = 点按：圆圈 120 ms 淡出，新建默认环境
+                    // 松手早于 350 ms = 点按：底色收回，新建默认环境
                     removeCallbacks(longPress)
-                    release(fadeMs = 120)
+                    release()
                     plus.performClick()
                 }
                 swallowGesture = false
@@ -191,53 +186,35 @@ class PlusMenu(
 
     // ---------- 动画 ----------
 
-    /** 按下：圆 0.6→1 放大淡入，加号转 45°。 */
+    /** 按下：底色 0.6→1 放大淡入，加号变强调色（不转）。 */
     private fun press() {
         phase = Phase.PRESS
-        morphAnim?.cancel()
-        setMorph(0f)
-        box.animate().cancel()
-        box.visibility = VISIBLE
-        box.alpha = 0f
-        box.scaleX = 0.6f
-        box.scaleY = 0.6f
-        box.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(150).setInterpolator(dec).setListener(null).start()
-        rotatePlus(open = true, 150, dec)
+        pressSpring.animateTo(1f, PRESS_OMEGA)
+        // 上一次收起还没走完时，形变接着往回收，不突然清零
+        morphSpring.animateTo(0f, CLOSE_OMEGA)
     }
 
     private fun cancelPress() {
         removeCallbacks(longPress)
-        release(fadeMs = 180)
+        release()
     }
 
-    /** 回到静止：圆淡出、缩回，加号转回。 */
-    private fun release(fadeMs: Long) {
+    /** 回到静止：底色缩回淡出。 */
+    private fun release() {
         phase = Phase.IDLE
-        box.animate().cancel()
-        box.animate().alpha(0f).scaleX(0.6f).scaleY(0.6f).setDuration(fadeMs).setInterpolator(acc)
-            .setListener(hideWhenDone()).start()
-        rotatePlus(open = false, 180, acc)
+        pressSpring.animateTo(0f, PRESS_OMEGA)
+        morphSpring.animateTo(0f, CLOSE_OMEGA)
     }
 
     /** 展开选单。[fromTouch] 是手指长按（轻振）；方向键 / 读屏时把焦点放到第一项。 */
     private fun open(fromTouch: Boolean) {
         if (phase == Phase.OPEN) return
-        if (phase == Phase.IDLE) {
-            // 方向键 / 读屏的长按没有按下阶段：直接从圆开始
-            box.animate().cancel()
-            box.visibility = VISIBLE
-            box.alpha = 1f
-            box.scaleX = 1f
-            box.scaleY = 1f
-            rotatePlus(open = true, 150, dec)
-        }
         phase = Phase.OPEN
         if (fromTouch) plus.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-        animateMorph(1f, 260, emph)
-        items.animate().cancel()
-        items.visibility = VISIBLE
-        items.animate().alpha(1f).setStartDelay(80).setDuration(120).setInterpolator(android.view.animation.DecelerateInterpolator())
-            .setListener(null).start()
+        // 方向键 / 读屏的长按没有按下阶段：底色和形变一起出来
+        pressSpring.animateTo(1f, PRESS_OMEGA)
+        morphSpring.animateTo(1f, OPEN_OMEGA)
+        render()
         plus.contentDescription = "收起选单"
         if (!fromTouch) post {
             firstItem.requestFocus()
@@ -248,126 +225,88 @@ class PlusMenu(
         }
     }
 
-    /** 收起：180 ms 原路返回。 */
+    /** 收起：原路返回，选单缩回圆角块的同时淡出，× 转回加号。 */
     fun collapse() {
         if (phase != Phase.OPEN) return
         phase = Phase.IDLE
         val focusInside = items.hasFocus()
         plus.contentDescription = "新建会话"
-        items.animate().cancel()
-        items.animate().alpha(0f).setStartDelay(0).setDuration(80).setInterpolator(LinearInterpolator())
-            .setListener(object : AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: Animator) { if (phase != Phase.OPEN) items.visibility = INVISIBLE }
-            }).start()
-        animateMorph(0f, 180, acc)
-        box.animate().cancel()
-        box.animate().alpha(0f).scaleX(0.6f).scaleY(0.6f).setDuration(180).setInterpolator(acc)
-            .setListener(hideWhenDone()).start()
-        rotatePlus(open = false, 180, acc)
+        pressSpring.animateTo(0f, CLOSE_OMEGA)
+        morphSpring.animateTo(0f, CLOSE_OMEGA)
         if (focusInside) plus.requestFocus()
+        render()
     }
 
-    private fun hideWhenDone() = object : AnimatorListenerAdapter() {
-        override fun onAnimationEnd(animation: Animator) {
-            if (phase == Phase.IDLE) {
-                box.visibility = INVISIBLE
-                setMorph(0f)
-            }
-        }
-    }
-
-    private fun rotatePlus(open: Boolean, ms: Long, curve: android.animation.TimeInterpolator) {
-        // 颜色直接切（稿里没有颜色过渡），转角走动画
-        plusIcon.color = if (open) Palette.ACCENT_FG else Palette.TEXT
-        plus.animate().cancel()
-        plus.animate().rotation(if (open) 45f else 0f).setDuration(ms).setInterpolator(curve).start()
-    }
-
-    private fun animateMorph(target: Float, ms: Long, curve: android.animation.TimeInterpolator) {
-        morphAnim?.cancel()
-        morphAnim = ValueAnimator.ofFloat(morph, target).apply {
-            duration = ms
-            interpolator = curve
-            addUpdateListener { setMorph(it.animatedValue as Float) }
-            start()
-        }
-    }
-
-    /** 宽、高、圆角、底色、阴影一起按同一个进度走。 */
-    private fun setMorph(p: Float) {
-        morph = p
-        box.setBackgroundColor(Themes.blend(Palette.ACCENT_SOFT, Palette.MENU_BG, p))
-        box.elevation = dp(8) * p
+    /**
+     * 按两个进度画出当前的样子（每帧调）：
+     * - 底的可见度 = max(按下, 形变)：收起时选单一边缩一边淡，缩回圆角块时正好消失；
+     * - 宽、高、圆角、底色、阴影、加号转角都只看形变进度，所以转和展开同速、同时停；
+     * - 选项在形变走过 45% 之后才淡入，收起时最先消失。
+     */
+    private fun render() {
+        val shown = maxOf(press, morph)
+        box.visibility = if (shown > 0.001f) VISIBLE else INVISIBLE
+        box.alpha = shown
+        val s = 0.6f + 0.4f * shown
+        box.scaleX = s
+        box.scaleY = s
+        box.setBackgroundColor(Themes.blend(Palette.accentTint(Palette.SCREEN), Palette.OVERLAY, morph))
+        box.elevation = dp(8) * morph
         box.invalidateOutline()
+        val itemsAlpha = ((morph - 0.45f) / 0.55f).coerceIn(0f, 1f)
+        items.alpha = itemsAlpha
+        // 方向键 / 读屏展开时一开始就要能把焦点放进去
+        items.visibility = if (phase == Phase.OPEN || itemsAlpha > 0f) VISIBLE else INVISIBLE
+        plus.rotation = 45f * morph
+        plusIcon.color = Themes.blend(Palette.TEXT, Palette.ACCENT_FG, shown)
     }
 
     // ---------- 选项 ----------
 
-    private fun item(icon: Drawable, text: String, color: Int, todo: Boolean, onClick: () -> Unit): View =
+    /** 一项：32dp 图标格（默认环境是强调色淡底）和名字，一行；还没做的整项变灰，右边「还没做」。 */
+    private fun item(kind: Icon.Kind, text: String, todo: Boolean, onClick: () -> Unit): View =
         LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(14), 0, dp(14), 0)
+            setPadding(dp(10), 0, dp(14), 0)
             background = RippleDrawable(
-                ColorStateList.valueOf(Themes.blend(Palette.MENU_BG, Palette.TEXT, 0.18f)), null,
-                GradientDrawable().apply { setColor(Color.WHITE) },
+                ColorStateList.valueOf(Palette.RIPPLE), null,
+                GradientDrawable().apply { setColor(Color.WHITE); cornerRadius = dp(12).toFloat() },
             )
             isFocusable = true
             contentDescription = if (todo) "$text，还没做" else text
             setOnClickListener { onClick() }
             addView(ImageView(context).apply {
-                setImageDrawable(icon)
+                setImageDrawable(Icon(kind, if (todo) Palette.TEXT_DIM else Palette.ACCENT_FG, dp(18), 1.75f))
                 scaleType = ImageView.ScaleType.CENTER
+                background = context.rounded(if (todo) Palette.FILL else Palette.accentTint(Palette.OVERLAY), 9f)
+                if (todo) alpha = 0.5f
                 importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-            }, LinearLayout.LayoutParams(dp(18), dp(18)))
+            }, LinearLayout.LayoutParams(dp(32), dp(32)))
             addView(TextView(context).apply {
                 this.text = text
-                textSize = 14f
+                textSize = 16f
                 maxLines = 1
-                setTextColor(color)
+                typeface = UiType.REGULAR
+                setTextColor(if (todo) Palette.TEXT_3 else Palette.TEXT)
                 importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-            }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(10) })
+            }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(12) })
             if (todo) addView(TextView(context).apply {
                 this.text = "还没做"
-                textSize = 11f
+                textSize = 12f
                 maxLines = 1
-                setTextColor(Palette.TEXT_DIM)
-                background = context.rounded(0, 999f, Palette.OUTLINE, strokeDp = 1f, dashed = true)
-                setPadding(dp(8), dp(2), dp(8), dp(2))
+                typeface = UiType.MEDIUM
+                setTextColor(Palette.TEXT_3)
                 importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
             })
         }
 
-    /** SSH 选项的图标：三行字（稿里的 M4 7h16 M4 12h16 M4 17h10）。 */
-    private class LinesIcon(private val color: Int, private val sizePx: Int) : Drawable() {
-        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeCap = Paint.Cap.ROUND
-            strokeWidth = 2f
-            this.color = color
-        }
-        override fun getIntrinsicWidth() = sizePx
-        override fun getIntrinsicHeight() = sizePx
-        override fun draw(canvas: Canvas) {
-            val b = bounds
-            val s = minOf(b.width(), b.height()) / 24f
-            canvas.save()
-            canvas.translate(b.exactCenterX() - 12 * s, b.exactCenterY() - 12 * s)
-            canvas.scale(s, s)
-            canvas.drawLine(4f, 7f, 20f, 7f, paint)
-            canvas.drawLine(4f, 12f, 20f, 12f, paint)
-            canvas.drawLine(4f, 17f, 14f, 17f, paint)
-            canvas.restore()
-        }
-        override fun setAlpha(alpha: Int) { paint.alpha = alpha }
-        override fun setColorFilter(colorFilter: ColorFilter?) { paint.colorFilter = colorFilter }
-        @Deprecated("Deprecated in Java")
-        override fun getOpacity() = PixelFormat.TRANSLUCENT
-    }
-
     override fun onDetachedFromWindow() {
         removeCallbacks(longPress)
-        morphAnim?.cancel()
+        // 离开窗口时直接落到静止，重新挂上时不会停在半路
+        phase = Phase.IDLE
+        pressSpring.snapTo(0f)
+        morphSpring.snapTo(0f)
         super.onDetachedFromWindow()
     }
 
@@ -376,10 +315,17 @@ class PlusMenu(
 
     companion object {
         const val PLUS = 44
-        const val BOX_W = 220
-        /** 选单高 = 52（顶部让出加号）+ 每项 44 + 底 8。 */
-        const val BOX_PAD = 60
-        const val ITEM_H = 44
+        /** 加号在顶栏里的位置：上下居中（52 - 44）/ 2，右边让出设置按钮（顶栏右内边距 4 + 设置 44 + 间距 2）。 */
+        const val TOP = 4
+        const val END = 50
+        const val BOX_W = 240
+        /** 选单高 = 48（顶部让出加号）+ 每项 52 + 底 8。 */
+        const val BOX_PAD = 56
+        const val ITEM_H = 52
         const val LONG_PRESS_MS = 350L
+        /** 弹簧的固有频率（见 [UiSpring]）：按下的底约 130 ms 到九成；展开约 160 ms、收起约 130 ms 到九成。 */
+        private const val PRESS_OMEGA = 30f
+        private const val OPEN_OMEGA = 24f
+        private const val CLOSE_OMEGA = 30f
     }
 }

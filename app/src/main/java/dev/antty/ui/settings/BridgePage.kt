@@ -6,6 +6,7 @@ import android.os.PowerManager
 import android.provider.Settings as SystemSettings
 import android.widget.LinearLayout
 import dev.antty.settings.BridgeConfig
+import dev.antty.ui.Icon
 import dev.antty.ui.Palette
 import dev.antty.ui.dp
 import java.text.SimpleDateFormat
@@ -23,34 +24,32 @@ internal fun SettingsActivity.buildBridge(body: LinearLayout) {
     val bridge = store.bridge.value
     val remembered = manager.approvals.remembered.value
 
-    section(body, "运行身份")
+    section(body, "运行身份", top = 12)
     group(body).let { g ->
-        addRow(g, row("环境里没有真 root", "proot 显示的 root 是假的，仍是 App 身份；以后的 chroot 模式进入后立即降权",
-            trailing = tag("强制")))
+        addRow(g, row("环境里没有真 root", icon = Icon.Kind.USER, trailing = tag("强制")))
     }
 
-    section(body, "桥接（所有 adb / su 调用都经过这里审批）")
+    section(body, "桥接")
     group(body).let { g ->
-        addRow(g, row("ADB 桥接", "内置 adb 客户端 + 无线调试配对，还没实现", todo = true))
-        addRow(g, row("Root 桥接", "su 请求转发到宿主，由 su 管理器授权", trailing = tag("每次批准")))
+        addRow(g, row("Root 桥接", icon = Icon.Kind.SHIELD, trailing = tag("每次批准")))
+        addRow(g, row("ADB 桥接", icon = Icon.Kind.PHONE, todo = true))
     }
-    note(body, "su 一律算高风险，每次都要批准，不能记住。", top = 6)
 
-    section(body, "已记住的授权（按完整命令；高风险操作不能记住）")
+    section(body, "已记住的授权")
     group(body).let { g ->
-        val time = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
+        val time = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
         var any = false
         remembered.global.sorted().forEach { key ->
             any = true
-            val at = bridge.globalGrants[key]?.let { "全局 · 记住于 " + time.format(Date(it)) } ?: "全局"
-            addRow(g, grantRow(key, at, "global") { manager.approvals.revoke(null, key) })
+            val at = bridge.globalGrants[key]?.let { "记住于 " + time.format(Date(it)) } ?: "记住时间不明"
+            addRow(g, grantRow(key, at, "global", global = true) { manager.approvals.revoke(null, key) })
         }
-        // 会话按主屏标签上的名字叫（「会话 Debian 2」），按主屏顺序排；已关闭的排最后
+        // 会话按主屏标签上的名字叫（「Debian 2」），按主屏顺序排；已关闭的排最后
         val openSessions = manager.sessions
         fun indexOf(session: String) = openSessions.indexOfFirst { it.id == session }.let { if (it < 0) Int.MAX_VALUE else it }
         remembered.sessions.entries.sortedWith(compareBy({ indexOf(it.key) }, { it.key })).forEach { (session, keys) ->
             val i = indexOf(session)
-            val name = if (i == Int.MAX_VALUE) "已关闭的会话" else "会话 ${openSessions[i].name}"
+            val name = if (i == Int.MAX_VALUE) "已关闭的会话" else openSessions[i].name
             keys.sorted().forEach { key ->
                 any = true
                 addRow(g, grantRow(key, "仅本会话 · $name", session, idNote = "会话编号 $session") {
@@ -58,48 +57,56 @@ internal fun SettingsActivity.buildBridge(body: LinearLayout) {
                 })
             }
         }
-        if (!any) addRow(g, row("暂无", "批准卡片上点「允许并记住」后会出现在这里"))
+        if (!any) addRow(g, row("暂无"))
     }
 
-    section(body, "等待批准超时")
+    section(body, "等待批准")
     group(body).let { g ->
         addRow(g, row("超时时间", value = formatTimeout(bridge.timeoutSec)) { pickTimeout() })
-        addRow(g, row("超时后", "拒绝，并把原因告诉 Agent", trailing = tag("固定")))
     }
 
-    section(body, "危险", Palette.DANGER)
-    group(body, stroke = Palette.DANGER, dashed = true, strokeDp = 2f).let { g ->
-        addRow(g, toggleRow("允许记住为「全局」", "开启后批准卡片才出现「全局」选项", bridge.allowGlobal) { on ->
+    section(body, "后台运行")
+    group(body).let { g ->
+        val ignoring = runCatching { getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName) }.getOrDefault(false)
+        addRow(g, row(
+            "电池优化",
+            if (ignoring) null else "后台会话可能被系统结束",
+            icon = Icon.Kind.BATTERY,
+            value = if (ignoring) "不受限" else "受限",
+        ) { openBatterySettings() })
+        addRow(g, row("存储", icon = Icon.Kind.FOLDER, todo = true))
+    }
+
+    // 危险操作：标题用危险色、图标是危险色淡底，不画虚线框
+    section(body, "危险操作", color = Palette.DANGER)
+    group(body).let { g ->
+        addRow(g, toggleRow("允许记住为「全局」", null, bridge.allowGlobal,
+            icon = Icon.Kind.ALERT, iconTone = Tone.DANGER) { on ->
             if (on) enableGlobal() else disableGlobal()
         })
     }
-
-    group(body).let { g ->
-        (g.layoutParams as LinearLayout.LayoutParams).topMargin = dp(12)
-        val ignoring = runCatching { getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName) }.getOrDefault(false)
-        addRow(g, row(
-            "后台运行策略 · 电池优化",
-            if (ignoring) "不受电池优化限制，后台会话不容易被系统结束" else "受电池优化限制：关掉界面后，系统可能结束后台会话",
-            value = if (ignoring) "不受限" else "受限",
-        ) { openBatterySettings() })
-        // 设计稿这一行是「后台运行策略 · 电池优化 · 存储」；存储还没做，单列一行
-        addRow(g, row("存储", "让环境访问手机的共享存储", todo = true))
-    }
-
-    note(body, "这些设置只能在这里改，不在配置文件里，环境里的 Agent 改不了。", top = 12)
+    note(body, "这一页不在配置文件里，Agent 改不了。")
 }
 
 /**
- * 一条已记住的授权。[owner] 是「global」或会话 id，和命令一起做 tag（同一条命令可能全局、几个会话都记了）。
- * [idNote] 只给读屏（比如会话的原始编号，界面上显示的是标签名「会话 Debian」）。
+ * 一条已记住的授权：等宽的命令，下面是范围（全局的带危险色标签）和记住时间，右边「撤销」。
+ * [owner] 是「global」或会话 id，和命令一起做 tag（同一条命令可能全局、几个会话都记了）。
+ * [idNote] 只给读屏（比如会话的原始编号，界面上显示的是标签名）。
  */
-private fun SettingsActivity.grantRow(command: String, scope: String, owner: String, idNote: String? = null, onRevoke: () -> Unit) =
-    row(command, scope, titleMono = true, key = "grant:$owner:$command",
-        trailing = button("撤销", BtnStyle.OUTLINE, 12f) { onRevoke() }.apply {
+private fun SettingsActivity.grantRow(command: String, scope: String, owner: String, idNote: String? = null, global: Boolean = false, onRevoke: () -> Unit) =
+    row(command, if (global) null else scope, titleMono = true, key = "grant:$owner:$command",
+        trailing = button("撤销", BtnStyle.GHOST) { onRevoke() }.apply {
             tag = "revoke:$owner:$command"
-            contentDescription = "撤销 $command（$scope）"
+            contentDescription = "撤销 $command（" + (if (global) "全局，" else "") + "$scope）"
         }).apply {
-        contentDescription = "$command，$scope" + if (idNote != null) "，$idNote" else ""
+        setPadding(paddingLeft, paddingTop, dp(4), paddingBottom)
+        if (global) (getChildAt(0) as LinearLayout).addView(LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            addView(tag("全局", Tone.DANGER), lp(WRAP, WRAP, end = dp(6)))
+            addView(text(scope, 13f, Palette.TEXT_DIM))
+        }, lp(top = dp(4)))
+        contentDescription = "$command，" + (if (global) "全局，" else "") + scope + if (idNote != null) "，$idNote" else ""
     }
 
 internal fun formatTimeout(sec: Int): String = when {
@@ -111,7 +118,7 @@ internal fun formatTimeout(sec: Int): String = when {
 private fun SettingsActivity.pickTimeout() {
     val cur = store.bridge.value.timeoutSec
     val choices = BridgeConfig.TIMEOUT_CHOICES
-    choose("等待批准超时", "超时一律拒绝，并把原因告诉调用方。只影响之后发出的请求。",
+    choose("等待批准超时", "超时即拒绝",
         choices.map { formatTimeout(it) }, choices.indexOf(cur)) { i ->
         store.updateBridge { it.copy(timeoutSec = choices[i]) }
     }
@@ -120,8 +127,7 @@ private fun SettingsActivity.pickTimeout() {
 private fun SettingsActivity.enableGlobal() {
     confirm(
         "允许记住为「全局」？",
-        "打开后，批准卡片上可以把一条命令记成「全局」：之后任何会话（包括 Agent）再执行这条完整命令都不再问你，重启后也有效。\n\n" +
-            "高风险操作（su、卸载、删除等）仍然每次都问。关掉这个开关会清除所有全局授权。",
+        "记成「全局」的命令，之后任何会话（包括 Agent）执行都不再问你，重启后仍有效。高风险操作仍然每次都问。",
         "仍然打开",
         danger = true,
         onCancel = { requestRender() },

@@ -8,12 +8,17 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.os.SystemClock
 import android.view.Gravity
+import android.graphics.drawable.GradientDrawable
 import android.view.View
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import dev.antty.settings.Settings
 import dev.antty.ui.CursorBlink
 import dev.antty.ui.Fonts
+import dev.antty.ui.Icon
 import dev.antty.ui.Palette
+import dev.antty.ui.TerminalCursor
 import dev.antty.ui.Themes
 import dev.antty.ui.dp
 import dev.antty.ui.rounded
@@ -23,8 +28,8 @@ import kotlin.math.cos
 
 /**
  * 带预览的选项卡片（设置页所有「多选一」：光标样式、特效、强调色、背景、键盘布局）：每个选项是一张小卡，
- * 上面一块预览（光标会闪、彩虹会转），下面是名称和一行说明。选中的卡用强调色描边、强调色深底；
- * [todo] 的卡虚线、变淡，说明写「还没做」，点了提示。
+ * 上面一块预览（光标会闪、彩虹会转），下面是名称和一行说明。选中的块有 2dp 强调色内环和右上角的勾；
+ * [todo] 的块预览半透明、名字变灰，说明写「还没做」，点了提示。
  *
  * 带 tag（`opt:描述:名称`），整页重建后能找回焦点；每张卡是一个可聚焦的按钮，读屏读「描述：名称，说明，已选」。
  */
@@ -45,45 +50,49 @@ internal fun SettingsActivity.optionCards(
     body: LinearLayout,
     description: String,
     cards: List<OptCard>,
-    top: Int = 8,
-    showLabel: Boolean = true,
+    top: Int = 0,
+    showLabel: Boolean = false,
 ) {
-    if (showLabel) body.addView(text(description, 12f, Palette.TEXT_DIM), lp(top = dp(top), start = dp(4)))
+    if (showLabel) body.addView(text(description, 12f, Palette.TEXT_3), lp(top = dp(top), start = dp(16)))
     val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
     cards.forEachIndexed { i, c ->
-        val card = column().apply {
-            tag = "opt:$description:${c.label}"
+        // 选项块（界面 v1.0）：分组底色、圆角 12、不描边；选中 = 2dp 强调色内环 + 右上角的勾；还没做 = 预览半透明、名字变灰
+        val tile = column().apply {
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(6), dp(8), dp(6), dp(8))
+            setPadding(dp(6), dp(8), dp(6), dp(10))
+            addView(c.preview(context).apply { if (c.todo) alpha = 0.45f }, lp(MATCH, dp(52)))
+            // 一排五张时卡很窄，系统字号又大的话放不下「下划线」：放不下就缩小字号，不截断
+            addView(text(c.label, 14f, if (c.todo) Palette.TEXT_3 else Palette.TEXT, weight = 500).apply {
+                gravity = Gravity.CENTER
+                maxLines = 1
+                setAutoSizeTextTypeUniformWithConfiguration(9, 14, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
+            }, lp(top = dp(8)))
+            // 说明可以空着（预览已经说清楚的就不写）
+            if (c.caption.isNotEmpty()) addView(text(c.caption, 12f, Palette.TEXT_3).apply {
+                gravity = Gravity.CENTER
+                maxLines = 1
+            }, lp(top = dp(2)))
+        }
+        val card = FrameLayout(this).apply {
+            tag = "opt:$description:${c.label}"
             isFocusable = true
             isClickable = true
             isSelected = c.selected
             background = pressable(
-                when {
-                    c.selected -> rounded(Palette.ACCENT_SOFT, 12f, Palette.ACCENT_FG, strokeDp = 1.5f)
-                    c.todo -> rounded(Palette.BAR, 12f, Palette.OUTLINE, strokeDp = 1f, dashed = true)
-                    else -> rounded(Palette.BAR, 12f, Palette.BAR_BORDER, strokeDp = 1f)
-                },
+                if (c.selected) rounded(Palette.RAISED, 12f, Palette.ACCENT, strokeDp = 2f) else rounded(Palette.RAISED, 12f),
                 12f,
             )
-            contentDescription = "$description：${c.label}，${c.caption}" + if (c.selected) "，已选" else ""
-            addView(c.preview(context).apply { if (c.todo) alpha = 0.45f }, lp(MATCH, dp(34)))
-            val labelColor = when {
-                c.selected -> Palette.ACCENT_FG
-                c.todo -> Palette.TEXT_DIM
-                else -> Palette.TEXT
-            }
-            addView(text(c.label, 13f, labelColor, bold = c.selected).apply {
-                gravity = Gravity.CENTER
-                maxLines = 1
-            }, lp(top = dp(6)))
-            addView(text(c.caption, 11f, Palette.TEXT_DIM).apply {
-                gravity = Gravity.CENTER
-                maxLines = 1
-            }, lp(top = dp(1)))
+            contentDescription = "$description：${c.label}" + (if (c.caption.isNotEmpty()) "，${c.caption}" else "") + if (c.selected) "，已选" else ""
+            addView(tile, FrameLayout.LayoutParams(MATCH, WRAP))
+            if (c.selected) addView(ImageView(context).apply {
+                setImageDrawable(Icon(Icon.Kind.CHECK, Palette.ON_PRIMARY, dp(12), strokeWidth = 3f))
+                scaleType = ImageView.ScaleType.CENTER
+                background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Palette.ACCENT) }
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, FrameLayout.LayoutParams(dp(18), dp(18), Gravity.TOP or Gravity.END).apply { topMargin = dp(3); marginEnd = dp(3) })
             setOnClickListener { if (c.todo) notYet(c.label) else if (!c.selected) c.onClick() }
         }
-        bar.addView(card, lp(0, WRAP, 1f, start = if (i > 0) dp(6) else 0))
+        bar.addView(card, lp(0, WRAP, 1f, start = if (i > 0) dp(8) else 0))
     }
     body.addView(bar, lp(top = dp(if (showLabel) 6 else top)))
 }
@@ -105,7 +114,6 @@ internal class CursorPreview(context: Context, private val look: Look) : View(co
     private val fg = Palette.TERMINAL_FG
     private val cursor = Palette.CURSOR
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val glyph = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = Fonts.mono(context)
         textSize = context.sp(14f).toFloat()
@@ -141,7 +149,7 @@ internal class CursorPreview(context: Context, private val look: Look) : View(co
         val d = resources.displayMetrics.density
         panel.set(0f, 0f, width.toFloat(), height.toFloat())
         fill.color = bg
-        canvas.drawRoundRect(panel, 6 * d, 6 * d, fill)
+        canvas.drawRoundRect(panel, 8 * d, 8 * d, fill)
 
         // 一格：A 的宽、字高的 1.25 倍；放在中间偏右，左边留一个提示符 $
         val fm = glyph.fontMetrics
@@ -189,27 +197,23 @@ internal class CursorPreview(context: Context, private val look: Look) : View(co
             }
         }
 
+        // 圆角和终端里一样（TerminalCursor.cornerRadius）；柔和只有半透明的块，不描边
         val textOnCursor = style == Settings.CursorStyle.BLOCK
         when (style) {
-            Settings.CursorStyle.BLOCK -> {
-                fill.color = withAlpha(color, alpha)
-                canvas.drawRoundRect(cell, 1.5f * d, 1.5f * d, fill)
-            }
-            Settings.CursorStyle.SOFT -> {
-                fill.color = withAlpha(color, 0.3f * alpha)
-                canvas.drawRoundRect(cell, 1.5f * d, 1.5f * d, fill)
-                stroke.color = withAlpha(color, 0.85f * alpha)
-                stroke.strokeWidth = d
-                r.set(cell); r.inset(d / 2, d / 2)
-                canvas.drawRoundRect(r, 1.5f * d, 1.5f * d, stroke)
+            Settings.CursorStyle.BLOCK, Settings.CursorStyle.SOFT -> {
+                val rad = TerminalCursor.cornerRadius(cw, cell.width(), cell.height())
+                fill.color = withAlpha(color, if (style == Settings.CursorStyle.SOFT) TerminalCursor.SOFT_FILL * alpha else alpha)
+                canvas.drawRoundRect(cell, rad, rad, fill)
             }
             Settings.CursorStyle.BAR -> {
                 fill.color = withAlpha(color, alpha)
-                canvas.drawRect(cell.left, cell.top, cell.left + 2 * d, cell.bottom, fill)
+                r.set(cell.left, cell.top, cell.left + 2 * d, cell.bottom)
+                canvas.drawRoundRect(r, d, d, fill)
             }
             Settings.CursorStyle.UNDERLINE, Settings.CursorStyle.AUTO -> {
                 fill.color = withAlpha(color, alpha)
-                canvas.drawRect(cell.left, cell.bottom - 2 * d, cell.right, cell.bottom, fill)
+                r.set(cell.left, cell.bottom - 2 * d, cell.right, cell.bottom)
+                canvas.drawRoundRect(r, d, d, fill)
             }
         }
         // 块光标下的字反色，光标淡出时字渐渐回到原色
@@ -254,7 +258,7 @@ internal class MiniPreview(context: Context, private val look: Look) : View(cont
         when (val l = look) {
             is Look.Accent -> {
                 fill.color = Palette.TERMINAL_BG
-                canvas.drawRoundRect(r, 6 * d, 6 * d, fill)
+                canvas.drawRoundRect(r, 8 * d, 8 * d, fill)
                 // 主按钮
                 val bh = 14 * d
                 r.set(w * 0.12f, (h - bh) / 2, w * 0.52f, (h + bh) / 2)
@@ -275,14 +279,14 @@ internal class MiniPreview(context: Context, private val look: Look) : View(cont
                 when (l.kind) {
                     Bg.SOLID -> {
                         fill.color = Palette.TERMINAL_BG
-                        canvas.drawRoundRect(r, 6 * d, 6 * d, fill)
+                        canvas.drawRoundRect(r, 8 * d, 8 * d, fill)
                     }
                     Bg.IMAGE -> {
                         fill.shader = android.graphics.LinearGradient(0f, 0f, w, h,
                             Themes.blend(Palette.TERMINAL_BG, Palette.ACCENT, 0.55f),
                             Themes.blend(Palette.TERMINAL_BG, 0xFFBB9AF7.toInt(), 0.6f),
                             android.graphics.Shader.TileMode.CLAMP)
-                        canvas.drawRoundRect(r, 6 * d, 6 * d, fill)
+                        canvas.drawRoundRect(r, 8 * d, 8 * d, fill)
                         fill.shader = null
                         // 远山
                         val path = android.graphics.Path().apply {
@@ -298,7 +302,7 @@ internal class MiniPreview(context: Context, private val look: Look) : View(cont
                     Bg.TRANSPARENT -> {
                         // 棋盘格表示透出底下的桌面
                         canvas.save()
-                        val clip = android.graphics.Path().apply { addRoundRect(r, 6 * d, 6 * d, android.graphics.Path.Direction.CW) }
+                        val clip = android.graphics.Path().apply { addRoundRect(r, 8 * d, 8 * d, android.graphics.Path.Direction.CW) }
                         canvas.clipPath(clip)
                         val c = 6 * d
                         var y = 0f; var row = 0
@@ -313,7 +317,7 @@ internal class MiniPreview(context: Context, private val look: Look) : View(cont
                         }
                         canvas.restore()
                         fill.color = (Palette.TERMINAL_BG and 0xFFFFFF) or (0x99 shl 24)
-                        canvas.drawRoundRect(r, 6 * d, 6 * d, fill)
+                        canvas.drawRoundRect(r, 8 * d, 8 * d, fill)
                     }
                 }
                 // 一行提示符，表示这是终端
@@ -327,7 +331,7 @@ internal class MiniPreview(context: Context, private val look: Look) : View(cont
             }
             is Look.Keyboard -> {
                 fill.color = Palette.KEYBOARD_PANEL
-                canvas.drawRoundRect(r, 6 * d, 6 * d, fill)
+                canvas.drawRoundRect(r, 8 * d, 8 * d, fill)
                 val pad = 4 * d
                 val gap = 1.5f * d
                 fun rowOf(top: Float, height: Float, weights: List<Float>, colors: List<Int>) {
@@ -348,18 +352,18 @@ internal class MiniPreview(context: Context, private val look: Look) : View(cont
                         val rows = 4
                         val kh = (h - 2 * pad - gap * (rows - 1)) / rows
                         var y = pad
-                        rowOf(y, kh, List(10) { 1f }, List(10) { Palette.KEY_SPECIAL }); y += kh + gap
+                        rowOf(y, kh, List(10) { 1f }, List(10) { Palette.KEY_SYMBOL }); y += kh + gap
                         rowOf(y, kh, List(10) { 1f }, List(10) { cap }); y += kh + gap
-                        rowOf(y, kh, listOf(1.5f) + List(7) { 1f } + 1.5f, listOf(fn) + List(7) { cap } + fn); y += kh + gap
-                        rowOf(y, kh, listOf(1.5f, 1f, 5f, 1f, 1.5f), listOf(Palette.KEY_SPECIAL, cap, cap, cap, fn))
+                        rowOf(y, kh, listOf(1.5f) + List(7) { 1f } + 1.5f, listOf(Palette.KEY_MOD) + List(7) { cap } + Palette.KEY_MOD); y += kh + gap
+                        rowOf(y, kh, listOf(1.5f, 1f, 5f, 1f, 1.5f), listOf(Palette.KEY_MOD, cap, cap, cap, fn))
                     }
                     Kb.COMPACT -> {
                         val rows = 3
                         val kh = (h - 2 * pad - gap * (rows - 1)) / rows
                         var y = pad
                         rowOf(y, kh, List(7) { 1f }, List(7) { cap }); y += kh + gap
-                        rowOf(y, kh, listOf(1.4f) + List(5) { 1f } + 1.4f, listOf(fn) + List(5) { cap } + fn); y += kh + gap
-                        rowOf(y, kh, listOf(1.4f, 4f, 1.4f), listOf(Palette.KEY_SPECIAL, cap, fn))
+                        rowOf(y, kh, listOf(1.4f) + List(5) { 1f } + 1.4f, listOf(Palette.KEY_MOD) + List(5) { cap } + Palette.KEY_MOD); y += kh + gap
+                        rowOf(y, kh, listOf(1.4f, 4f, 1.4f), listOf(Palette.KEY_MOD, cap, fn))
                     }
                     Kb.PHYSICAL -> {
                         // 一把实体键盘的轮廓，加一条连线

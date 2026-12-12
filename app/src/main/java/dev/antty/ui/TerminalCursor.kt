@@ -21,9 +21,10 @@ import kotlin.math.roundToInt
  *
  * Termux 自己只会画纯色方块 / 竖线 / 下划线，闪烁是硬切。这里让 Termux 不画：每次绘制前把模拟器的
  * 闪烁状态设成「暗」，渲染器就跳过光标；然后由这一层按设置画：
- * - 块：实心块，块里的字用和光标色反差大的颜色重画；柔和：半透明块加细描边，字照常可见；竖线；下划线。
+ * - 块：实心块，块里的字用和光标色反差大的颜色重画；柔和：只有半透明的块，不描边，字照常可见；竖线；下划线。
+ * - 都是圆角，规则和新引擎一样（[cornerRadius]）：半径取格宽的 1/4，不超过短边的一半，所以竖线、下划线是两头圆的细条。
  * - 自动：形状由终端程序定（DECSCUSR，模拟器记在 cursorStyle 里，没设过时是块）。
- * - 终端没有焦点时（「插一句」输入行、对话框在用）画空心框，不闪。
+ * - 终端没有焦点时（「插一句」输入行、对话框在用）画整格的圆角空心框，不闪。边框只在这时出现。
  * - 闪烁照 Tern 平滑渐隐（[CursorBlink]），按键和光标移动时重新计时，所以打字时常亮。
  * - 宽字符（中文）上光标占两格，和 Termux 的判断一样。
  * 颜色用模拟器当前的光标色：主题的光标色，程序用 OSC 12 改过就用改过的。
@@ -209,37 +210,33 @@ class TerminalCursor(context: Context, private val terminal: TerminalView) : Vie
         removeCallbacks(tick)
         val s = spot ?: return
         if (!s.focused) {
-            // 失焦：空心框，不闪
+            // 失焦：整格的圆角空心框，不闪。描边画在格子里面，内外圆角同心
             stroke.color = s.color
             stroke.strokeWidth = thin
             val h = thin / 2
-            canvas.drawRect(s.left + h, s.top + h, s.right - h, s.bottom - h, stroke)
+            val r = cornerRadius(s.fontWidth, s.right - s.left, s.bottom - s.top) - h
+            canvas.drawRoundRect(s.left + h, s.top + h, s.right - h, s.bottom - h, r, r, stroke)
             return
         }
         val animate = blink && active
         val since = SystemClock.uptimeMillis() - lastActivity
         val a = if (animate) CursorBlink.alpha(since, blinkPeriodMs) else 1f
         if (a > 0f) when (s.kind) {
-            Kind.BLOCK -> {
-                fill.color = withAlpha(s.color, a)
-                canvas.drawRect(s.left, s.top, s.right, s.bottom, fill)
-                drawGlyph(canvas, s, a)
-            }
-            Kind.SOFT -> {
-                fill.color = withAlpha(s.color, a * SOFT_FILL)
-                canvas.drawRect(s.left, s.top, s.right, s.bottom, fill)
-                stroke.color = withAlpha(s.color, a)
-                stroke.strokeWidth = thin
-                val h = thin / 2
-                canvas.drawRect(s.left + h, s.top + h, s.right - h, s.bottom - h, stroke)
+            Kind.BLOCK, Kind.SOFT -> {
+                val r = cornerRadius(s.fontWidth, s.right - s.left, s.bottom - s.top)
+                fill.color = withAlpha(s.color, if (s.kind == Kind.SOFT) a * SOFT_FILL else a)
+                canvas.drawRoundRect(s.left, s.top, s.right, s.bottom, r, r, fill)
+                if (s.kind == Kind.BLOCK) drawGlyph(canvas, s, a)
             }
             Kind.BAR -> {
+                val r = cornerRadius(s.fontWidth, thick, s.bottom - s.top)
                 fill.color = withAlpha(s.color, a)
-                canvas.drawRect(s.left, s.top, s.left + thick, s.bottom, fill)
+                canvas.drawRoundRect(s.left, s.top, s.left + thick, s.bottom, r, r, fill)
             }
             Kind.UNDERLINE -> {
+                val r = cornerRadius(s.fontWidth, s.right - s.left, thick)
                 fill.color = withAlpha(s.color, a)
-                canvas.drawRect(s.left, s.bottom - thick, s.right, s.bottom, fill)
+                canvas.drawRoundRect(s.left, s.bottom - thick, s.right, s.bottom, r, r, fill)
             }
         }
         if (!animate) return
@@ -274,8 +271,14 @@ class TerminalCursor(context: Context, private val terminal: TerminalView) : Vie
 
     private fun withAlpha(c: Int, a: Float): Int = ((a.coerceIn(0f, 1f) * 255).roundToInt() shl 24) or (c and 0xFFFFFF)
 
-    private companion object {
-        /** 柔和光标的填充不透明度。 */
-        const val SOFT_FILL = 0.3f
+    companion object {
+        /** 柔和光标的填充不透明度（没有描边，和新引擎一样）。 */
+        const val SOFT_FILL = 0.35f
+        /** 圆角半径占格宽的比例，和新引擎的 cursor::CORNER_RATIO 一致。 */
+        const val CORNER_RATIO = 0.25f
+
+        /** 光标圆角半径：格宽的 [CORNER_RATIO]，不超过 [w]×[h] 短边的一半（竖线、下划线变成两头圆）。 */
+        fun cornerRadius(cellWidth: Float, w: Float, h: Float): Float =
+            minOf(cellWidth * CORNER_RATIO, minOf(w, h) / 2f).coerceAtLeast(0f)
     }
 }

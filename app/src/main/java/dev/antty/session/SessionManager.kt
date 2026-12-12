@@ -7,6 +7,7 @@ import dev.antty.bridge.ApprovalCenter
 import dev.antty.bridge.BridgeServer
 import dev.antty.bridge.HostExecutor
 import dev.antty.engine.NativeEngine
+import dev.antty.sandbox.EnvDoctor
 import dev.antty.sandbox.ProotCommand
 import dev.antty.sandbox.RootPath
 import dev.antty.sandbox.RootfsInstaller
@@ -22,6 +23,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import java.util.UUID
 
 /**
@@ -75,13 +77,79 @@ class SessionManager private constructor(context: Context) {
     }
 
     /**
-     * 「打开配置文件」的一次性许可。MainActivity 是导出的，任何 App 都能给它发 ACTION_OPEN_CONFIG；
-     * 只有设置页先在进程内调用 [requestOpenConfig]，主屏收到 action 时 [consumeOpenConfig] 才返回 true，
-     * 而且只返回一次（连点两下也只开一个会话）。
+     * 「开个新会话跑一条命令」的一次性许可（打开配置文件、环境修复）。MainActivity 是导出的，任何 App 都能给它发
+     * ACTION_OPEN_CONFIG；只有设置页先在进程内调用 [requestCommand]，主屏收到 action 时 [consumeCommand] 才拿得到命令，
+     * 而且只拿一次（连点两下也只开一个会话）。命令只从这里来，intent 里带的任何东西都不用。
      */
-    private val openConfigRequested = java.util.concurrent.atomic.AtomicBoolean(false)
-    fun requestOpenConfig() = openConfigRequested.set(true)
-    fun consumeOpenConfig(): Boolean = openConfigRequested.getAndSet(false)
+    private val pendingCommand = java.util.concurrent.atomic.AtomicReference<String?>(null)
+    fun requestCommand(command: String) = pendingCommand.set(command)
+    fun requestOpenConfig() = requestCommand(OPEN_CONFIG_COMMAND)
+    fun consumeCommand(): String? = pendingCommand.getAndSet(null)
+
+    // ---------- 环境检查与修复 ----------
+
+    /** 环境检查的状态（设置 › 环境检查与修复）。 */
+    sealed interface EnvCheck {
+        /** 这次启动还没查过。 */
+        data object Idle : EnvCheck
+        data object Running : EnvCheck
+        data class Done(val report: EnvDoctor.Report, val at: Long) : EnvCheck
+        data class Failed(val message: String) : EnvCheck
+    }
+
+    private val _envCheck = MutableStateFlow<EnvCheck>(EnvCheck.Idle)
+    val envCheck: StateFlow<EnvCheck> = _envCheck.asStateFlow()
+    /** 这次启动是不是已经提醒过有问题（主屏只提醒一次）。 */
+    val envIssueNotified = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val doctorLock = kotlinx.coroutines.sync.Mutex()
+
+    private fun doctor(): EnvDoctor {
+        val rootfs = dirs.rootfs
+        // 旧版 PRoot 在假硬链接里写宿主上的绝对路径，同一个目录有好几种写法
+        val pkg = appContext.packageName
+        val user = android.os.Process.myUid() / 100000
+        val hostRoots = listOf(
+            rootfs.path,
+            runCatching { rootfs.canonicalPath }.getOrDefault(rootfs.path),
+            "/data/data/$pkg/files/sandbox/rootfs",
+            "/data/user/$user/$pkg/files/sandbox/rootfs",
+        )
+        return EnvDoctor(rootfs.toPath(), hostRoots)
+    }
+
+    /** 检查环境（后台线程，只读）。正在查或正在修时不重复起。环境没装好时什么也不做。 */
+    fun checkEnv() {
+        if (!RootfsInstaller(dirs).isInstalled()) return
+        if (_envCheck.value == EnvCheck.Running) return
+        _envCheck.value = EnvCheck.Running
+        scope.launch(Dispatchers.IO) {
+            _envCheck.value = doctorLock.withLock {
+                runCatching { EnvCheck.Done(doctor().scan(), System.currentTimeMillis()) }
+                    .getOrElse { EnvCheck.Failed(it.message ?: it.javaClass.simpleName) }
+            }
+        }
+    }
+
+    /** 每次启动自动查一次（主屏环境装好后、进设置页时调用）。 */
+    fun checkEnvOnce() {
+        if (_envCheck.value == EnvCheck.Idle) checkEnv()
+    }
+
+    /**
+     * 按 [fixes] 修 [report] 里的问题，修完重新检查。dpkg 正在运行时抛 [EnvDoctor.BusyException]。
+     * 要在环境里跑的命令由调用方交给终端。
+     */
+    suspend fun repairEnv(report: EnvDoctor.Report, fixes: Set<EnvDoctor.Fix>): EnvDoctor.Outcome =
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+            val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.ROOT).format(java.util.Date())
+            try {
+                doctorLock.withLock { doctor().repair(report, fixes, stamp) }
+            } finally {
+                // 修了一部分就出错也要重查，界面显示的是现在的样子
+                _envCheck.value = EnvCheck.Idle
+                checkEnv()
+            }
+        }
 
     /** 环境还没装好时跳过，开会话时会再写。 */
     private fun rewriteEnvDoc() {
@@ -305,6 +373,9 @@ class SessionManager private constructor(context: Context) {
 
     companion object {
         @Volatile private var instance: SessionManager? = null
+
+        /** Debian slim 不带编辑器：没设 EDITOR 时用装了的 vi 或 nano；都没有就照样跑 vi，由环境提示用 apt 装。 */
+        const val OPEN_CONFIG_COMMAND = "\${EDITOR:-\$(command -v vi || command -v nano || echo vi)} ${SettingsStore.ENV_CONFIG_PATH}"
 
         fun get(context: Context): SessionManager =
             instance ?: synchronized(this) { instance ?: SessionManager(context).also { instance = it } }
