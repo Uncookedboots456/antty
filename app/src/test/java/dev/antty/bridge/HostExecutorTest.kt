@@ -1,5 +1,6 @@
 package dev.antty.bridge
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -17,6 +18,7 @@ class HostExecutorTest {
         // 拼起来会变成 `ls ; reboot`，和批准卡片上看到的不是一回事
         assertNotNull(executor.validate("su", listOf("-c", "ls", "; reboot")))
         assertNotNull(executor.validate("su", listOf("-c")))
+        assertEquals("su_args", executor.validate("su", listOf("-c"))!!.code)
     }
 
     @Test fun suRejectsInteractiveAndOptions() {

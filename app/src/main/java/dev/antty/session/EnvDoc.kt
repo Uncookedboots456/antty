@@ -53,6 +53,7 @@ object EnvDoc {
         |Just run `su -c 'command'` or `adb ...` and it goes through the bridge; `antty su <command>` works too. `su` and `adb` resolve to `/.antty/bin`, which is first on PATH.
         |Do not call `/usr/bin/su` directly: it may be the distribution's own su, which only switches between fake users inside proot and gives no Android privileges.
         |`su -c` takes exactly one argument: quote the whole command.
+        |Standard input, output and error go straight to the host command: output streams as it is produced, binary-safe, with no size limit, so pipes and redirections work (`su -c 'logcat -d' | grep foo`). Interrupting antty (Ctrl-C, killing it) stops the host command.
         |
         |# When a request is held
         |
@@ -61,6 +62,8 @@ object EnvDoc {
         |- Approved: the command's output, and its own exit code
         |- Denied, or no answer within the timeout ($timeoutSec s): exit code 77
         |- Usage error: exit code 64, no approval request is made
+        |
+        |For a machine-readable result, run `antty --json su ...` or set `ANTTY_FORMAT=json`: the app's reply is printed as one JSON line on stdout, after the command's own output (fields: `status`, `exit`, `id`, `reason`, `risk`, `riskCode`, `timeoutSec`, `text`). Codes in `status`, `reason` and `riskCode` are stable.
         |
         |After a denial, do not retry the same action in another form: every call goes through the same bridge, so rewording changes nothing.
         |

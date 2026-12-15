@@ -55,7 +55,7 @@ pub struct Pty {
     reaped: std::sync::Mutex<Option<i32>>,
 }
 
-fn cstrings(v: &[String]) -> Result<Vec<CString>, NulError> {
+pub(crate) fn cstrings(v: &[String]) -> Result<Vec<CString>, NulError> {
     v.iter().map(|s| CString::new(s.as_str())).collect()
 }
 
@@ -68,7 +68,7 @@ fn winsize(cols: u16, rows: u16, px_w: u16, px_h: u16) -> libc::winsize {
     }
 }
 
-fn cvt(r: libc::c_int) -> io::Result<libc::c_int> {
+pub(crate) fn cvt(r: libc::c_int) -> io::Result<libc::c_int> {
     if r < 0 {
         Err(io::Error::last_os_error())
     } else {
@@ -298,17 +298,7 @@ unsafe fn child_after_fork(
             libc::close(slave);
         }
 
-        // 父进程（ART）屏蔽了一些信号，子进程要全部放开，并恢复默认处理
-        let mut set: libc::sigset_t = core::mem::zeroed();
-        libc::sigemptyset(&mut set);
-        libc::sigprocmask(libc::SIG_SETMASK, &set, ptr::null_mut());
-        let mut dfl: libc::sigaction = core::mem::zeroed();
-        dfl.sa_sigaction = libc::SIG_DFL;
-        for sig in 1..32 {
-            if sig != libc::SIGKILL && sig != libc::SIGSTOP {
-                libc::sigaction(sig, &dfl, ptr::null_mut());
-            }
-        }
+        reset_signals();
 
         // 关掉 0、1、2 以外继承来的 fd。不用 close_range：bionic 到 API 34 才有它，
         // Android 10–13 的应用 seccomp 过滤器会直接用 SIGSYS 杀掉子进程（而 SIGSYS 刚恢复成默认处理）
@@ -321,5 +311,23 @@ unsafe fn child_after_fork(
         }
         libc::execve(program.as_ptr(), argv, envp);
         libc::_exit(127);
+    }
+}
+
+/// fork 之后的子进程里调用：父进程（ART）屏蔽了一些信号，子进程要全部放开，并恢复默认处理。
+/// 只用异步信号安全的系统调用。
+pub(crate) unsafe fn reset_signals() {
+    // SAFETY: 都是异步信号安全的系统调用，参数是栈上的纯数据
+    unsafe {
+        let mut set: libc::sigset_t = core::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        libc::sigprocmask(libc::SIG_SETMASK, &set, ptr::null_mut());
+        let mut dfl: libc::sigaction = core::mem::zeroed();
+        dfl.sa_sigaction = libc::SIG_DFL;
+        for sig in 1..32 {
+            if sig != libc::SIGKILL && sig != libc::SIGSTOP {
+                libc::sigaction(sig, &dfl, ptr::null_mut());
+            }
+        }
     }
 }

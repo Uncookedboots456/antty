@@ -10,7 +10,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import java.io.Closeable
 import java.io.IOException
-import java.io.InputStream
 import java.security.SecureRandom
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
@@ -59,85 +58,108 @@ class BridgeServer(
 
     private fun serve(client: LocalSocket) {
         client.use { s ->
+            var stdio: Stdio? = null
             try {
                 if (s.peerCredentials.uid != Process.myUid()) return
-                val line = readLine(s.inputStream) ?: return
+                val (line, fds) = readRequest(s) ?: return
+                stdio = fds
+                val out = s.outputStream
+                val send = { r: Reply ->
+                    synchronized(out) {
+                        out.write((BridgeProtocol.encode(r) + "\n").toByteArray())
+                        out.flush()
+                    }
+                }
                 val reply = runBlocking {
-                    val work = async(Dispatchers.IO) { handle(line) }
+                    val work = async(Dispatchers.IO) { handle(line, fds) { runCatching { send(it) } } }
                     // 调用方只发一行就开始等回复。再读到 EOF 说明它走了（Ctrl-C、Agent 的工具超时）：
-                    // 取消等待，请求不会被消耗，之后还能 antty wait
+                    // 取消等待（请求不会被消耗，之后还能 antty wait）；命令已经在跑的话由 HostExecutor 结束它
                     thread(name = "antty-bridge-watch", isDaemon = true) {
                         val gone = runCatching { s.inputStream.read() < 0 }.getOrDefault(true)
                         if (gone) work.cancel()
                     }
                     try { work.await() } catch (e: CancellationException) { null }
                 } ?: return
-                s.outputStream.write((BridgeProtocol.encode(reply) + "\n").toByteArray())
-                s.outputStream.flush()
+                send(reply)
             } catch (e: Exception) {
                 // 工作线程里漏出来的异常会让整个 App 崩掉，一个请求出错只影响这个请求
                 Log.w(TAG, "bridge client failed", e)
+            } finally {
+                stdio?.close()
             }
         }
     }
 
-    /** 处理一行请求。拆出来便于单元测试。 */
-    internal suspend fun handle(line: String): Reply {
-        val req = BridgeProtocol.decode(line) ?: return Reply.error("bad_request")
-        val sessionId = tokens[req.token] ?: return Reply.error("bad_token")
+    /**
+     * 处理一行请求。[stdio] 是调用方随请求交来的 0 / 1 / 2（执行时用，执行后关掉）；
+     * [progress] 发中途的回复（status = waiting）。
+     */
+    internal suspend fun handle(line: String, stdio: Stdio?, progress: (Reply) -> Unit = {}): Reply {
+        val req = BridgeProtocol.decode(line) ?: return Replies.error("bad_request")
+        if (req.v != BridgeProtocol.VERSION) return Replies.error("bad_version")
+        val sessionId = tokens[req.token] ?: return Replies.error("bad_token")
         return when (req.method) {
-            "info" -> Reply(
-                status = "done", exit = 0,
-                stdout = "session=$sessionId\nbridges: su=needs approval adb=not implemented\ntimeout=${approvals.timeoutSec}s\n",
+            "info" -> Replies.info(
+                "session=$sessionId\nbridges: su=needs approval adb=not implemented\ntimeout=${approvals.timeoutSec}s\n",
             )
-            "run" -> run(sessionId, req)
+            "run" -> run(sessionId, req, stdio, progress)
             "wait" -> {
-                val id = req.id ?: return Reply.error("missing_id")
-                finish(id, approvals.claim(id, sessionId))
+                val id = req.id ?: return Replies.error("missing_id")
+                if (stdio == null) return Replies.error("no_stdio")
+                finish(id, approvals.claim(id, sessionId), stdio)
             }
-            else -> Reply.error("unknown_method")
+            else -> Replies.error("unknown_method")
         }
     }
 
-    private suspend fun run(sessionId: String, req: Request): Reply {
-        val target = req.target ?: return Reply.error("missing_target")
-        if (target !in setOf("su", "adb")) return Reply.error("unknown_target")
-        executor.validate(target, req.argv)?.let { return Reply.usage(it) }
+    private suspend fun run(sessionId: String, req: Request, stdio: Stdio?, progress: (Reply) -> Unit): Reply {
+        val target = req.target ?: return Replies.error("missing_target")
+        if (target !in setOf("su", "adb")) return Replies.error("unknown_target")
+        if (stdio == null) return Replies.error("no_stdio")
+        executor.validate(target, req.argv)?.let { return Replies.usage(it.code, it.message) }
         val pending = approvals.check(sessionId, target, req.argv)
-            ?: return execute(target, req.argv)
-        if (!req.wait) {
-            return Reply(
-                status = "pending", id = pending.id,
-                risk = pending.risk.name.lowercase(), riskReason = pending.assessment.reason,
-                timeoutSec = pending.timeoutSec,
-            )
+            ?: return execute(target, req.argv, stdio)
+        if (!req.wait) return Replies.pending(pending)
+        progress(Replies.waiting(pending))
+        return finish(pending.id, approvals.claim(pending.id, sessionId), stdio)
+    }
+
+    private suspend fun finish(id: Int, claim: ApprovalCenter.Claim, stdio: Stdio): Reply = when (claim) {
+        is ApprovalCenter.Claim.Run -> execute(claim.request.target, claim.request.argv, stdio).copy(id = id)
+        is ApprovalCenter.Claim.Denied -> Replies.denied(id, claim.reason)
+    }
+
+    private suspend fun execute(target: String, argv: List<String>, stdio: Stdio): Reply =
+        when (val r = executor.run(target, argv, stdio)) {
+            is HostExecutor.Result.Done -> Replies.done(r.exit)
+            is HostExecutor.Result.Unavailable -> Replies.unavailable(r.code, r.message)
         }
-        return finish(pending.id, approvals.claim(pending.id, sessionId))
-    }
-
-    private fun finish(id: Int, claim: ApprovalCenter.Claim): Reply = when (claim) {
-        is ApprovalCenter.Claim.Run -> execute(claim.request.target, claim.request.argv).copy(id = id)
-        is ApprovalCenter.Claim.Denied -> Reply(status = "denied", id = id, reason = claim.reason)
-    }
-
-    private fun execute(target: String, argv: List<String>): Reply = when (val r = executor.run(target, argv)) {
-        is HostExecutor.Result.Done -> Reply(status = "done", exit = r.exit, stdout = r.stdout, stderr = r.stderr)
-        is HostExecutor.Result.Unavailable -> Reply.unavailable(r.message)
-    }
 
     override fun close() {
         closed = true
         runCatching { server.close() }
     }
 
-    private fun readLine(input: InputStream): String? {
+    /**
+     * 读一行请求和随它来的 fd。antty 用 sendmsg 把 0 / 1 / 2 挂在请求的第一个字节上，
+     * LocalSocket 读到那个字节之后 [LocalSocket.getAncillaryFileDescriptors] 才拿得到（拿一次就清空）。
+     */
+    private fun readRequest(s: LocalSocket): Pair<String, Stdio?>? {
+        val input = s.inputStream
         val buf = java.io.ByteArrayOutputStream()
-        while (true) {
-            val b = input.read()
-            if (b < 0) return null
-            if (b == '\n'.code) return buf.toString(Charsets.UTF_8.name())
-            if (buf.size() >= BridgeProtocol.MAX_REQUEST) return null
-            buf.write(b)
+        var stdio: Stdio? = null
+        try {
+            while (true) {
+                val b = input.read()
+                if (b < 0) return null.also { stdio?.close() }
+                if (buf.size() == 0 && stdio == null) stdio = Stdio.from(s.ancillaryFileDescriptors)
+                if (b == '\n'.code) return buf.toString(Charsets.UTF_8.name()) to stdio
+                if (buf.size() >= BridgeProtocol.MAX_REQUEST) return null.also { stdio?.close() }
+                buf.write(b)
+            }
+        } catch (e: IOException) {
+            stdio?.close()
+            throw e
         }
     }
 

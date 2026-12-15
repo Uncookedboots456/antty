@@ -1,0 +1,125 @@
+//! 桥接在宿主上起命令的 JNI（对应 Kotlin 的 `dev.antty.bridge.HostProcess`）：
+//! 环境里的 antty 经 SCM_RIGHTS 交来的 0 / 1 / 2 直接接成子进程的标准输入输出（见 antty_term::Child）。
+//!
+//! 句柄是 `Box<Child>` 的指针。`hostWaitExited` 阻塞到程序退出（不收尸），`hostWait` 收尸；`hostSignal` 可以在别的线程同时调；
+//! `hostFree` 只能在 `hostWait` 返回、且不会再有 `hostSignal` 之后调（Kotlin 那边用锁保证）。
+
+use antty_term::{Child, SpawnSpec};
+use jni_sys::{JNIEnv, jint, jintArray, jlong, jobject, jobjectArray, jstring};
+
+use crate::jni_util::{from_jstring, from_string_array};
+
+/// `hostSpawn(program, argv, env, cwd, fd0, fd1, fd2, err): Long`：成功返回句柄（非 0），失败返回 0、errno 写进 `err[0]`。
+/// 句柄不能按正负判断：Android 的堆指针带标签（最高字节 0xB4），转成 jlong 是负数。三个 fd 仍归调用方，起完就可以关。
+///
+/// # Safety
+/// 只由 JVM 调用；参数类型照 HostProcess.kt 的声明。
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "system" fn Java_dev_antty_bridge_HostProcess_hostSpawn(
+    env: *mut JNIEnv,
+    _class: jobject,
+    program: jstring,
+    argv: jobjectArray,
+    envp: jobjectArray,
+    cwd: jstring,
+    fd0: jint,
+    fd1: jint,
+    fd2: jint,
+    err: jintArray,
+) -> jlong {
+    let spec = unsafe {
+        SpawnSpec {
+            program: from_jstring(env, program),
+            args: from_string_array(env, argv),
+            env: from_string_array(env, envp),
+            cwd: Some(from_jstring(env, cwd)).filter(|s| !s.is_empty()),
+        }
+    };
+    match Child::spawn(&spec, [fd0, fd1, fd2]) {
+        Ok(c) => Box::into_raw(Box::new(c)) as jlong,
+        Err(e) => {
+            let code: jint = e.raw_os_error().unwrap_or(EIO);
+            // SAFETY: err 是 Kotlin 传来的至少一个元素的 int[]
+            unsafe { ((**env).v1_1.SetIntArrayRegion)(env, err, 0, 1, &code) };
+            0
+        }
+    }
+}
+
+/// 拿不到 errno 时用 EIO（这个 crate 不直接依赖 libc）
+const EIO: i32 = 5;
+
+/// `hostPid(h): Int`
+///
+/// # Safety
+/// h 是 hostSpawn 返回、还没 free 的句柄。
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_dev_antty_bridge_HostProcess_hostPid(
+    _env: *mut JNIEnv,
+    _class: jobject,
+    h: jlong,
+) -> jint {
+    unsafe { &*(h as *const Child) }.pid()
+}
+
+/// `hostWaitExited(h): Int`：阻塞到程序退出，但不收尸（pid 仍然保留）。返回 0 或 errno。
+///
+/// # Safety
+/// 同 hostPid。
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_dev_antty_bridge_HostProcess_hostWaitExited(
+    _env: *mut JNIEnv,
+    _class: jobject,
+    h: jlong,
+) -> jint {
+    match unsafe { &*(h as *const Child) }.wait_exited() {
+        Ok(()) => 0,
+        Err(e) => e.raw_os_error().unwrap_or(EIO),
+    }
+}
+
+/// `hostWait(h): Int`：阻塞到程序退出并收尸，返回退出码（被信号杀死是 128 + 信号，出错 -1）
+///
+/// # Safety
+/// 同 hostPid。
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_dev_antty_bridge_HostProcess_hostWait(
+    _env: *mut JNIEnv,
+    _class: jobject,
+    h: jlong,
+) -> jint {
+    unsafe { &*(h as *const Child) }.wait().unwrap_or(-1)
+}
+
+/// `hostSignal(h, sig): Int`：给进程组和程序发信号，返回 0 或 errno（EPERM 表示程序已经换成了别的用户，例如 su 提权后）
+///
+/// # Safety
+/// 同 hostPid。
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_dev_antty_bridge_HostProcess_hostSignal(
+    _env: *mut JNIEnv,
+    _class: jobject,
+    h: jlong,
+    sig: jint,
+) -> jint {
+    match unsafe { &*(h as *const Child) }.signal(sig) {
+        Ok(()) => 0,
+        Err(e) => e.raw_os_error().unwrap_or(EIO),
+    }
+}
+
+/// `hostFree(h)`
+///
+/// # Safety
+/// 同 hostPid；之后不能再用 h。
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_dev_antty_bridge_HostProcess_hostFree(
+    _env: *mut JNIEnv,
+    _class: jobject,
+    h: jlong,
+) {
+    if h != 0 {
+        drop(unsafe { Box::from_raw(h as *mut Child) });
+    }
+}

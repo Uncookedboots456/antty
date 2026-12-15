@@ -6,20 +6,26 @@
  *   antty adb [参数...]      通过 adb 桥接执行（第一版未实现）
  *   antty wait <编号>        等待某个审批请求的结果
  *
- * 环境里的 /usr/local/bin/su 和 /usr/local/bin/adb 是转给本命令的小脚本，所以直接敲 su、adb 也会走到这里。
+ * 环境里的 /.antty/bin/su 和 /.antty/bin/adb（PATH 最前）是转给本命令的小脚本，所以直接敲 su、adb 也会走到这里。
  *
  * 是否阻塞等待：标准输入是终端（人在敲）时默认等待，像 sudo 一样；不是终端（Agent、脚本）时立即返回
  * 「待批准」和编号，退出码 75。设 ANTTY_WAIT=1 / ANTTY_WAIT=0 可以强制。这只影响体验，不影响安全：
  * 两种情况都必须经过同一个审批。
  *
- * 退出码：命令自己的退出码 | 75 待批准 | 77 被拒绝或超时 | 69 桥接不可用 | 64 用法错误
+ * 退出码：命令自己的退出码 | 75 待批准 | 77 被拒绝或超时 | 69 不可用 | 64 用法错误
  *
- * 等待中被 Ctrl-C 或被杀掉不会作废请求：App 发现连接断了就停止等待，之后还能 antty wait 同一个编号。
+ * 协议 v2（见 App 的 BridgeProtocol.kt）：请求随 SCM_RIGHTS 把本进程的 0 / 1 / 2 交给 App，批准后宿主上的命令
+ * 直接读写它们（流式、二进制安全、没有长度上限）。回复里只有机器码和 App 生成的英文说明 text，这里只管打印：
+ * status 是 done 时打到标准输出，其余打到标准错误。中途的 waiting 行（在等人批准）打印后接着读。
+ * --json 或 ANTTY_FORMAT=json：不打印说明，把最后的回复原样打到标准输出（命令自己的输出在它前面）。
+ *
+ * 等待中被 Ctrl-C 或被杀掉不会作废请求：App 发现连接断了就停止等待，之后还能 antty wait 同一个编号；
+ * 命令已经在宿主上跑了的话，App 会结束它。
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 #include <errno.h>
-#include <poll.h>
+#include <fcntl.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -67,26 +73,12 @@ static void json_str(buf_t *b, const char *s) {
 	buf_puts(b, "\"");
 }
 
-/* 和 App 的 HostExecutor.shellQuote 同一规则：回显的命令和批准卡片上的一字不差 */
-static void shell_quote(buf_t *b, const char *s) {
-	int safe = *s != 0;
-	for (const char *c = s; *c && safe; c++)
-		safe = (*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || (*c >= '0' && *c <= '9') || strchr("-_./=:@%+,", *c);
-	if (safe) { buf_puts(b, s); return; }
-	buf_puts(b, "'");
-	for (const char *c = s; *c; c++) {
-		if (*c == '\'') buf_puts(b, "'\\''");
-		else buf_put(b, c, 1);
-	}
-	buf_puts(b, "'");
-}
-
 /* ---------- 只解析回复里用到的扁平 JSON 对象 ---------- */
 
 typedef struct {
-	char *status, *stdout_, *stderr_, *risk, *risk_reason, *reason, *message;
-	long exit_code, id, timeout;
-	int has_exit, has_id;
+	char *status, *text;
+	long exit_code;
+	int has_exit;
 } reply_t;
 
 static void put_utf8(buf_t *b, unsigned cp) {
@@ -149,12 +141,7 @@ static int parse_reply(const char *s, reply_t *r) {
 			char *val;
 			p = parse_string(p, &val);
 			if (!strcmp(key, "status")) r->status = val;
-			else if (!strcmp(key, "stdout")) r->stdout_ = val;
-			else if (!strcmp(key, "stderr")) r->stderr_ = val;
-			else if (!strcmp(key, "risk")) r->risk = val;
-				else if (!strcmp(key, "riskReason")) r->risk_reason = val;
-			else if (!strcmp(key, "reason")) r->reason = val;
-			else if (!strcmp(key, "message")) r->message = val;
+			else if (!strcmp(key, "text")) r->text = val;
 			else free(val);
 		} else {
 			char *end;
@@ -164,8 +151,6 @@ static int parse_reply(const char *s, reply_t *r) {
 			} else {
 				p = end;
 				if (!strcmp(key, "exit")) { r->exit_code = v; r->has_exit = 1; }
-				else if (!strcmp(key, "id")) { r->id = v; r->has_id = 1; }
-				else if (!strcmp(key, "timeoutSec")) r->timeout = v;
 			}
 		}
 		free(key);
@@ -175,8 +160,30 @@ static int parse_reply(const char *s, reply_t *r) {
 
 /* ---------- 连接 App ---------- */
 
-/* banner 不为空时：App 过一会儿还没回复（要等人批准）才打出来。已记住的授权、用法错误、拒绝都是立刻回复的，不该先说「等待批准」。 */
-static char *request(const char *line, const char *banner) {
+/* 把 data 发出去，0 / 1 / 2 用 SCM_RIGHTS 挂在第一段上（App 读到第一个字节时拿到 fd） */
+static void send_with_stdio(int fd, const char *data, size_t total) {
+	char ctl[CMSG_SPACE(3 * sizeof(int))];
+	memset(ctl, 0, sizeof ctl);
+	struct iovec io = { (void *)data, total };
+	struct msghdr m = { .msg_iov = &io, .msg_iovlen = 1, .msg_control = ctl, .msg_controllen = sizeof ctl };
+	struct cmsghdr *h = CMSG_FIRSTHDR(&m);
+	h->cmsg_level = SOL_SOCKET;
+	h->cmsg_type = SCM_RIGHTS;
+	h->cmsg_len = CMSG_LEN(3 * sizeof(int));
+	int fds[3] = { 0, 1, 2 };
+	memcpy(CMSG_DATA(h), fds, sizeof fds);
+	ssize_t w;
+	do w = sendmsg(fd, &m, MSG_NOSIGNAL); while (w < 0 && errno == EINTR);
+	if (w < 0) { perror("antty: sendmsg"); exit(EXIT_UNAVAILABLE); }
+	size_t off = (size_t)w;
+	while (off < total) {
+		w = send(fd, data + off, total - off, MSG_NOSIGNAL);
+		if (w < 0) { if (errno == EINTR) continue; perror("antty: write"); exit(EXIT_UNAVAILABLE); }
+		off += (size_t)w;
+	}
+}
+
+static int connect_bridge(void) {
 	const char *name = getenv("ANTTY_BRIDGE");
 	if (!name || !*name) {
 		fprintf(stderr, "antty: no bridge found (ANTTY_BRIDGE is not set). This only works inside an antty session.\n");
@@ -195,36 +202,46 @@ static char *request(const char *line, const char *banner) {
 		fprintf(stderr, "antty: cannot reach the app (%s). It may have exited.\n", strerror(errno));
 		exit(EXIT_UNAVAILABLE);
 	}
-	size_t off = 0, total = strlen(line);
-	while (off < total) {
-		ssize_t w = write(fd, line + off, total - off);
-		if (w < 0) { if (errno == EINTR) continue; perror("antty: write"); exit(EXIT_UNAVAILABLE); }
-		off += (size_t)w;
-	}
-	if (banner) {
-		struct pollfd p = { .fd = fd, .events = POLLIN };
-		int pr;
-		do pr = poll(&p, 1, 300); while (pr < 0 && errno == EINTR);
-		if (pr == 0) fputs(banner, stderr);
-	}
-	buf_t out = {0};
+	return fd;
+}
+
+/*
+ * 发请求，读回复直到最后一行（不是 waiting 的那行），返回它的原文。
+ * waiting 行：不是 JSON 模式时把说明打到标准错误。
+ */
+static char *request(const char *line, int json) {
+	int fd = connect_bridge();
+	send_with_stdio(fd, line, strlen(line));
+	buf_t in = {0};
+	size_t start = 0;
 	char chunk[8192];
 	for (;;) {
+		char *nl;
+		while (in.p && (nl = memchr(in.p + start, '\n', in.n - start))) {
+			*nl = 0;
+			char *cur = in.p + start;
+			start = (size_t)(nl - in.p) + 1;
+			reply_t r;
+			if (parse_reply(cur, &r) == 0 && !strcmp(r.status, "waiting")) {
+				if (!json && r.text) fputs(r.text, stderr);
+				continue;
+			}
+			close(fd);
+			return cur;
+		}
 		ssize_t n = read(fd, chunk, sizeof chunk);
 		if (n < 0) { if (errno == EINTR) continue; perror("antty: read"); exit(EXIT_UNAVAILABLE); }
 		if (n == 0) break;
-		buf_put(&out, chunk, (size_t)n);
-		if (memchr(chunk, '\n', (size_t)n)) break;
+		buf_put(&in, chunk, (size_t)n);
 	}
-	close(fd);
-	if (!out.p) { fprintf(stderr, "antty: the app did not reply\n"); exit(EXIT_UNAVAILABLE); }
-	return out.p;
+	fprintf(stderr, "antty: the app did not reply\n");
+	exit(EXIT_UNAVAILABLE);
 }
 
 static char *build(const char *method, const char *target, int argc, char **argv, int wait, long id) {
 	const char *token = getenv("ANTTY_TOKEN");
 	buf_t b = {0};
-	buf_puts(&b, "{\"token\":");
+	buf_puts(&b, "{\"v\":2,\"token\":");
 	json_str(&b, token ? token : "");
 	buf_puts(&b, ",\"method\":");
 	json_str(&b, method);
@@ -238,42 +255,11 @@ static char *build(const char *method, const char *target, int argc, char **argv
 	return b.p;
 }
 
-/* ---------- 把回复变成给人和 Agent 都看得懂的输出（画布 10 屏） ---------- */
+/* ---------- 输出：说明文字都由 App 生成（固定英文），这里只管打印 ---------- */
 
-static int report(const reply_t *r, const char *display) {
-	if (!strcmp(r->status, "done")) {
-		if (r->stdout_) fputs(r->stdout_, stdout);
-		if (r->stderr_) fputs(r->stderr_, stderr);
-		return r->has_exit ? (int)r->exit_code : 0;
-	}
-	if (!strcmp(r->status, "pending")) {
-		fprintf(stderr, "[bridge] User approval required · request #%ld\n", r->id);
-		if (display) fprintf(stderr, "  Action: %s\n", display);
-		fprintf(stderr, "  Risk:   %s", r->risk && !strcmp(r->risk, "high") ? "high" : "normal");
-		if (r->risk_reason) fprintf(stderr, " (%s)", r->risk_reason);
-		fputc('\n', stderr);
-		fprintf(stderr, "  Status: user notified; denied automatically if not answered within %ld s\n", r->timeout);
-		fprintf(stderr, "  Next:   antty wait %ld   (or carry on with other work)\n", r->id);
-		return EXIT_PENDING;
-	}
-	if (!strcmp(r->status, "denied")) {
-		const char *why = r->reason ? r->reason : "";
-		if (!strcmp(why, "timeout")) fprintf(stderr, "[bridge] #%ld denied: timed out waiting. You can request again once the user is back.\n", r->id);
-		else if (!strcmp(why, "user_denied")) fprintf(stderr, "[bridge] #%ld denied: the user denied it. Do not retry the same action in another form.\n", r->id);
-		else if (!strcmp(why, "unknown_request")) fprintf(stderr, "[bridge] #%ld cannot be claimed: unknown number, already claimed, expired, or issued by another session.\n", r->id);
-		else fprintf(stderr, "[bridge] #%ld denied: %s\n", r->id, why);
-		return EXIT_DENIED;
-	}
-	if (!strcmp(r->status, "usage")) {
-		fprintf(stderr, "antty: %s\n", r->message ? r->message : "usage error");
-		return EXIT_USAGE;
-	}
-	if (!strcmp(r->status, "unavailable")) {
-		fprintf(stderr, "[bridge] unavailable: %s\n", r->message ? r->message : "");
-		return EXIT_UNAVAILABLE;
-	}
-	fprintf(stderr, "[bridge] error: %s\n", r->reason ? r->reason : "unknown");
-	return EXIT_UNAVAILABLE;
+static int report(const reply_t *r) {
+	if (r->text) fputs(r->text, !strcmp(r->status, "done") ? stdout : stderr);
+	return r->has_exit ? (int)r->exit_code : EXIT_UNAVAILABLE;
 }
 
 static int should_wait(void) {
@@ -288,24 +274,36 @@ static void usage(FILE *f) {
 	      "  antty su [args...]    run through the host su (needs approval), e.g. antty su -c 'id'\n"
 	      "  antty adb [args...]   run through the adb bridge (not implemented yet)\n"
 	      "  antty wait <number>   wait for an approval result\n"
+	      "Options (before the command): --json  print the app's reply as JSON on stdout (or set ANTTY_FORMAT=json)\n"
 	      "Exit codes: the command's own | 75 pending approval | 77 denied or timed out | 69 unavailable | 64 usage error\n"
 	      "See ~/AGENTS.md for the environment guide\n", f);
 }
 
+/* 0 / 1 / 2 缺了（被调用方关掉）时补上 /dev/null：SCM_RIGHTS 发无效 fd 会失败，宿主上的命令也需要它们 */
+static void ensure_stdio(void) {
+	for (int fd = 0; fd < 3; fd++) {
+		if (fcntl(fd, F_GETFD) < 0 && errno == EBADF) {
+			int n = open("/dev/null", O_RDWR);
+			if (n >= 0 && n != fd) { dup2(n, fd); close(n); }
+		}
+	}
+}
+
 int main(int argc, char **argv) {
+	ensure_stdio();
+	const char *fmt = getenv("ANTTY_FORMAT");
+	int json = fmt && !strcmp(fmt, "json");
+	if (argc >= 2 && !strcmp(argv[1], "--json")) { json = 1; argv++; argc--; }
 	if (argc < 2 || !strcmp(argv[1], "-h") || !strcmp(argv[1], "--help")) {
 		usage(argc < 2 ? stderr : stdout);
 		return argc < 2 ? EXIT_USAGE : 0;
 	}
 	const char *cmd = argv[1];
 	char *line;
-	buf_t display = {0};
 
 	if (!strcmp(cmd, "info")) {
 		line = build("info", NULL, 0, NULL, 0, -1);
 	} else if (!strcmp(cmd, "su") || !strcmp(cmd, "adb")) {
-		buf_puts(&display, cmd);
-		for (int i = 2; i < argc; i++) { buf_puts(&display, " "); shell_quote(&display, argv[i]); }
 		line = build("run", cmd, argc - 2, argv + 2, should_wait(), -1);
 	} else if (!strcmp(cmd, "wait")) {
 		if (argc != 3) { usage(stderr); return EXIT_USAGE; }
@@ -319,9 +317,13 @@ int main(int argc, char **argv) {
 		return EXIT_USAGE;
 	}
 
-	int blocking = should_wait() && strcmp(cmd, "info") != 0 && strcmp(cmd, "wait") != 0;
-	char *raw = request(line, blocking ? "[bridge] Waiting for your approval in antty...\n" : NULL);
+	char *raw = request(line, json);
 	reply_t r;
 	if (parse_reply(raw, &r) != 0) { fprintf(stderr, "antty: cannot parse the app's reply\n"); return EXIT_UNAVAILABLE; }
-	return report(&r, display.p);
+	if (json) {
+		fflush(stdout);
+		printf("%s\n", raw);
+		return r.has_exit ? (int)r.exit_code : EXIT_UNAVAILABLE;
+	}
+	return report(&r);
 }

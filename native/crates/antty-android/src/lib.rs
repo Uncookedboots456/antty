@@ -4,10 +4,12 @@
 //!   `sessionStart` 给调用方一份引用，`sessionRetain` 多拿一份，`sessionRelease` 放掉一份。任何线程都能调。
 //! - 渲染器（`renderer*`）：EGL + GL 渲染，句柄是 `Box<RenderCtx>` 的指针。只能在 Kotlin 的渲染线程上调。
 //!   `rendererAttach` 拿走传进来的那份会话引用（调用方先 retain）。
+//! - 宿主进程（`host*`，见 host_process.rs）：桥接把环境交来的 0 / 1 / 2 接给宿主上的命令，对应 `dev.antty.bridge.HostProcess`。
 
 // 桌面上编只为跑测试：渲染相关的代码只在 Android 上用得到
 #![cfg_attr(not(target_os = "android"), allow(dead_code))]
 
+mod host_process;
 mod jni_util;
 mod keymap;
 mod raster;
