@@ -256,6 +256,183 @@ class RootfsInstallerTest {
         assertEquals("a", File(outside, "a").readText())
     }
 
+    @Test fun keepsHomeWhenVersionMarkerMissing() {
+        // BUG-P0-01：installed-version 缺失且没有 os-release，但旧 /root 非空时绝不能被删
+        f("root").mkdirs()
+        f("root/important.txt").writeText("keep-me")
+        assertFalse(dirs.installedMarker.exists())
+
+        install(debianLike())
+
+        assertEquals("keep-me", f("root/important.txt").readText())
+        assertTrue(RootfsInstaller(dirs).isInstalled())
+    }
+
+    @Test fun keepsHomeWhenVersionMarkerBlank() {
+        // BUG-P0-01：installed-version 仅含空白，且通过 os-release（含环境内绝对符号链接）识别为 Debian
+        f("root").mkdirs()
+        f("root/work.md").writeText("hello")
+        f("usr/lib").mkdirs()
+        f("usr/lib/os-release").writeText("PRETTY_NAME=\"Debian GNU/Linux 13\"\nID=debian\n")
+        f("etc").mkdirs()
+        Files.createSymbolicLink(f("etc/os-release").toPath(), Paths.get("/usr/lib/os-release"))
+        dirs.installedMarker.writeText("   \n")
+
+        install(debianLike())
+
+        assertEquals("hello", f("root/work.md").readText())
+        assertTrue(RootfsInstaller(dirs).isInstalled())
+    }
+
+    @Test fun detectsAlpineViaOsReleaseWhenMarkerMissing() {
+        val outside = File(tmp.root, "host_os").apply { writeText("ID=ubuntu\n") }
+        f("root").mkdirs()
+        f("root/app.sh").writeText("echo hi")
+        f("etc").mkdirs()
+        // 即使被篡改指向宿主路径，RootPath 也只在 old 根内解析，不会读到 outside
+        Files.createSymbolicLink(f("etc/os-release").toPath(), Paths.get("/" + outside.path.removePrefix("/")))
+        f("usr/lib").mkdirs()
+        f("usr/lib/os-release").writeText("NAME=\"Alpine Linux\"\nID=\"alpine\"\n")
+
+        install(debianLike())
+
+        assertEquals("echo hi", f("root/alpine-home/app.sh").readText())
+        assertEquals("# skel", f("root/.bashrc").readText())
+    }
+
+    @Test fun emptyOldRootWithoutMarkerKeepsFreshSkeleton() {
+        f("root").mkdirs()
+        assertFalse(dirs.installedMarker.exists())
+
+        install(debianLike())
+
+        assertEquals("# skel", f("root/.bashrc").readText())
+    }
+
+    @Test fun exportsInstalledPackagesOnSameDistroUpgrade() {
+        f("root").mkdirs()
+        f("root/notes.txt").writeText("n")
+        f("var/lib/dpkg").mkdirs()
+        f("var/lib/dpkg/status").writeText(
+            """
+            |Package: bash
+            |Status: install ok installed
+            |Essential: yes
+            |Description: GNU Bourne Again SHell
+            |
+            |Package: vim
+            |Status: install ok installed
+            |Description: Vi IMproved
+            |
+            |Package: git
+            |Status: install ok installed
+            |
+            |Package: old-removed
+            |Status: deinstall ok config-files
+            |
+            |Package: git
+            |Status: install ok installed
+            |
+            |Package: base-in-new
+            |Status: install ok installed
+            """.trimMargin(),
+        )
+        dirs.installedMarker.writeText("debian-13.7-1")
+
+        install(
+            debianLike(
+                E.Reg(
+                    "./var/lib/dpkg/status",
+                    "Package: base-in-new\nStatus: install ok installed\n\n",
+                ),
+            ),
+        )
+
+        val exported = f("root/${RootfsInstaller.UPGRADED_PACKAGES_FILE}")
+        assertTrue(exported.isFile)
+        val text = exported.readText()
+        assertTrue("应包含升级说明头注", "原环境版本：debian-13.7-1" in text)
+        assertTrue("应包含非基础包 git", "\ngit\n" in text)
+        assertTrue("应包含非基础包 vim", "\nvim\n" in text)
+        assertTrue("应包含 Essential 包 bash", "\nbash\n" in text)
+        assertFalse("不应列出已卸载仅剩配置的包", "old-removed" in text)
+        // 去重且排序：git 仅出现 1 次且在 vim 之前
+        val gitIdx = text.indexOf("\ngit\n")
+        val vimIdx = text.indexOf("\nvim\n")
+        assertTrue(gitIdx in 0 until vimIdx)
+        assertEquals(gitIdx, text.lastIndexOf("\ngit\n"))
+    }
+
+    @Test fun skipsDpkgStatusSymlinkToHostFile() {
+        val outside = File(tmp.root, "host-secret-status").apply {
+            writeText("Package: secret-host-pkg\nStatus: install ok installed\n")
+        }
+        f("root").mkdirs()
+        f("root/notes.txt").writeText("n")
+        f("var/lib/dpkg").mkdirs()
+        Files.createSymbolicLink(f("var/lib/dpkg/status").toPath(), outside.toPath())
+        dirs.installedMarker.writeText("debian-13.7-1")
+
+        install(debianLike())
+
+        assertEquals("n", f("root/notes.txt").readText())
+        assertFalse(f("root/${RootfsInstaller.UPGRADED_PACKAGES_FILE}").exists())
+        assertTrue("secret-host-pkg" in outside.readText())
+    }
+
+    @Test fun exportsPackagesThroughRelativeLink2SymlinkChain() {
+        f("root").mkdirs()
+        f("root/notes.txt").writeText("n")
+        f("var/lib/dpkg").mkdirs()
+        f("var/lib/dpkg/.l2s.status0001.0002").writeText(
+            "Package: curl\nStatus: install ok installed\n\nPackage: bash\nStatus: install ok installed\nEssential: yes\n",
+        )
+        Files.createSymbolicLink(f("var/lib/dpkg/.l2s.status0001").toPath(), Paths.get(".l2s.status0001.0002"))
+        Files.createSymbolicLink(f("var/lib/dpkg/status").toPath(), Paths.get(".l2s.status0001"))
+        dirs.installedMarker.writeText("debian-13.7-1")
+
+        install(debianLike())
+
+        val exported = f("root/${RootfsInstaller.UPGRADED_PACKAGES_FILE}")
+        assertTrue(exported.isFile)
+        val text = exported.readText()
+        assertTrue("\ncurl\n" in text)
+        assertTrue("\nbash\n" in text)
+    }
+
+    @Test fun exportsPackagesThroughHostPrefixedLink2SymlinkChain() {
+        // 真实 PRoot link2symlink 写入的是带原 dirs.rootfs 绝对路径的两跳软链，且新 rootfs 也有同名但不同内容的 status
+        f("root").mkdirs()
+        f("root/notes.txt").writeText("n")
+        f("var/lib/dpkg").mkdirs()
+        f("var/lib/dpkg/.l2s.status0001.0002").writeText(
+            "Package: ripgrep\nStatus: install ok installed\n\nPackage: jq\nStatus: install ok installed\n",
+        )
+        val rootfsPrefix = dirs.rootfs.toPath().toAbsolutePath().normalize().toString()
+        Files.createSymbolicLink(
+            f("var/lib/dpkg/.l2s.status0001").toPath(),
+            Paths.get("$rootfsPrefix/var/lib/dpkg/.l2s.status0001.0002"),
+        )
+        Files.createSymbolicLink(
+            f("var/lib/dpkg/status").toPath(),
+            Paths.get("$rootfsPrefix/var/lib/dpkg/.l2s.status0001"),
+        )
+        dirs.installedMarker.writeText("debian-13.7-1")
+
+        install(
+            debianLike(
+                E.Reg("./var/lib/dpkg/status", "Package: new-only-pkg\nStatus: install ok installed\n"),
+            ),
+        )
+
+        val exported = f("root/${RootfsInstaller.UPGRADED_PACKAGES_FILE}")
+        assertTrue(exported.isFile)
+        val text = exported.readText()
+        assertTrue("\njq\n" in text)
+        assertTrue("\nripgrep\n" in text)
+        assertFalse("不应读到新 rootfs 的 status", "new-only-pkg" in text)
+    }
+
     @Test fun profileIsShellNeutral() {
         val p = RootfsInstaller.PROFILE
         assertFalse("不 export PS1：dash 认不得 \\w", "export PS1" in p)

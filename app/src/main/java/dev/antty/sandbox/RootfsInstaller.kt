@@ -10,6 +10,7 @@ import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
+import java.nio.file.Paths
 import java.nio.file.StandardOpenOption
 
 /**
@@ -60,7 +61,12 @@ class RootfsInstaller(private val dirs: SandboxDirs) {
         Files.move(staging, rootfs)
         val old = previous.toPath()
         if (Files.isDirectory(old, NOFOLLOW_LINKS)) {
-            moveHome(old, rootfs, oldVersion)
+            val distro = resolveOldDistro(old, oldVersion)
+            val dest = homeDestination(rootfs, distro)
+            moveHome(old, rootfs, distro, dest)
+            if (dest == rootfs.resolve("root")) {
+                exportUpgradedPackages(old, rootfs, oldVersion, distro)
+            }
             RootPath.deleteTree(old)
         }
         writeMarker(BUNDLED_VERSION)
@@ -79,8 +85,8 @@ class RootfsInstaller(private val dirs: SandboxDirs) {
         val old = previous.toPath()
         if (Files.exists(old, NOFOLLOW_LINKS)) {
             val oldHome = old.resolve("root")
-            val moved = homeDestination(rootfs, oldVersion)
-            if (moved != null && !Files.exists(oldHome, NOFOLLOW_LINKS) && Files.exists(moved, NOFOLLOW_LINKS)) {
+            val moved = homeDestination(rootfs, resolveOldDistro(old, oldVersion))
+            if (!Files.exists(oldHome, NOFOLLOW_LINKS) && Files.exists(moved, NOFOLLOW_LINKS)) {
                 Files.move(moved, oldHome)
             }
             RootPath.deleteTree(rootfs)
@@ -90,20 +96,26 @@ class RootfsInstaller(private val dirs: SandboxDirs) {
     }
 
     /**
-     * 上一套环境（版本 [oldVersion]）的 /root 在新环境里放在哪：同一个发行版就是新环境的 /root，
-     * 换了发行版是 /root/<旧发行版>-home。版本不明（没有标记文件）时返回 null，不搬。
+     * 上一套环境的 `/root` 在新环境里放在哪：
+     * - 同一个发行版就是新环境的 `/root`；
+     * - 换了发行版是 `/root/<旧发行版>-home`；
+     * - `installed-version` 缺失/为空且 `os-release` 也无法识别时（[distro] 为 `null`），
+     *   兜底迁入新环境的 `/root`，避免旧主目录随 `deleteTree(old)` 被误删（[moveHome] 仅在旧 `/root` 非空时才替换）。
      */
-    private fun homeDestination(rootfs: Path, oldVersion: String): Path? {
-        val distro = distroOf(oldVersion) ?: return null
-        return if (distro == distroOf(BUNDLED_VERSION)) rootfs.resolve("root") else rootfs.resolve("root").resolve(oldHomeName(distro))
-    }
+    private fun homeDestination(rootfs: Path, distro: String?): Path =
+        if (distro == null || distro == distroOf(BUNDLED_VERSION)) {
+            rootfs.resolve("root")
+        } else {
+            rootfs.resolve("root").resolve(oldHomeName(distro))
+        }
 
-    private fun moveHome(old: Path, rootfs: Path, oldVersion: String) {
+    private fun moveHome(old: Path, rootfs: Path, distro: String?, dest: Path) {
         val oldHome = old.resolve("root")
-        val dest = homeDestination(rootfs, oldVersion) ?: return
         if (!Files.exists(oldHome, NOFOLLOW_LINKS)) return
+        // 发行版完全无法识别时，仅在旧 /root 为非空目录时兜底保留，防止空目录覆盖全新安装的默认骨架
+        if (distro == null && !isNonEmptyDir(oldHome)) return
         if (dest == rootfs.resolve("root")) {
-            // 同一个发行版：用旧的 /root 换掉新环境自带的空骨架
+            // 同一个发行版（或无法识别但非空的兜底）：用旧的 /root 换掉新环境自带的空骨架
             RootPath.deleteTree(dest)
             Files.move(oldHome, dest)
         } else {
@@ -119,6 +131,140 @@ class RootfsInstaller(private val dirs: SandboxDirs) {
                 }
             }
         }
+    }
+
+    /**
+     * 推断旧环境的发行版名：优先使用 `installed-version`；缺失或为空时，
+     * 通过 [RootPath] 安全读取旧根里的 `etc/os-release` / `usr/lib/os-release`（不跳出 [old]）。
+     */
+    private fun resolveOldDistro(old: Path, oldVersion: String): String? =
+        distroOf(oldVersion) ?: readOsReleaseDistro(old)
+
+    private fun readOsReleaseDistro(old: Path): String? {
+        if (!Files.isDirectory(old, NOFOLLOW_LINKS)) return null
+        for (candidate in listOf("etc/os-release", "usr/lib/os-release")) {
+            val distro = runCatching {
+                val file = RootPath.resolve(old, candidate, followLast = true)
+                if (file == old || !Files.isRegularFile(file, NOFOLLOW_LINKS)) return@runCatching null
+                val size = Files.size(file)
+                if (size <= 0 || size > MAX_OS_RELEASE_BYTES) return@runCatching null
+                val bytes = Files.newInputStream(file, NOFOLLOW_LINKS).use { it.readBytesBounded(MAX_OS_RELEASE_BYTES) }
+                    ?: return@runCatching null
+                parseOsReleaseId(String(bytes, Charsets.UTF_8))
+            }.getOrNull()
+            if (distro != null) return distro
+        }
+        return null
+    }
+
+    /**
+     * 同发行版升级重建系统层前，安全读取旧 `var/lib/dpkg/status` 并导出已安装包清单到
+     * `/root/antty-upgraded-packages.txt`。导出失败只降级跳过，不阻断安装主流程。
+     */
+    private fun exportUpgradedPackages(old: Path, rootfs: Path, oldVersion: String, distro: String?) {
+        runCatching {
+            val targetRoot = rootfs.resolve("root")
+            if (!Files.isDirectory(targetRoot, NOFOLLOW_LINKS)) return
+            val oldStatus = resolveOldDpkgStatus(old, rootfs) ?: return
+            val oldInstalled = parseDpkgInstalled(oldStatus)
+            if (oldInstalled.isEmpty()) return
+
+            val newBaseNames = runCatching {
+                val newStatus = RootPath.resolve(rootfs, "var/lib/dpkg/status", followLast = true)
+                if (newStatus != rootfs && Files.isRegularFile(newStatus, NOFOLLOW_LINKS)) {
+                    parseDpkgInstalled(newStatus).mapTo(hashSetOf()) { it.name }
+                } else {
+                    emptySet()
+                }
+            }.getOrDefault(emptySet())
+
+            val extra = oldInstalled.filter { !it.essential && it.name !in newBaseNames }.map { it.name }
+            val base = oldInstalled.filter { it.essential || it.name in newBaseNames }.map { it.name }
+            val fromLabel = oldVersion.ifBlank { distro ?: "未知版本" }
+
+            val content = buildString {
+                append("# antty 系统升级旧环境已安装包清单\n")
+                append("# 原环境版本：").append(fromLabel).append(" -> 新环境版本：").append(BUNDLED_VERSION).append('\n')
+                append("# 说明：系统升级后 /usr、/etc、/var 等系统层已按新镜像重建，原 /root 主目录已保留。\n")
+                append("# 此前通过 apt 安装的系统软件包不会自动迁移，可执行以下命令按需恢复：\n")
+                append("#   apt update && apt install -y <包名...>\n")
+                append("# 全部已安装包共 ").append(oldInstalled.size).append(" 个（已去重排序）。\n")
+                if (extra.isNotEmpty()) {
+                    append("\n# === 非 Essential / 扩展软件包（").append(extra.size).append(" 个） ===\n")
+                    for (name in extra) append(name).append('\n')
+                }
+                if (base.isNotEmpty()) {
+                    append("\n# === Essential / 基础软件包（").append(base.size).append(" 个） ===\n")
+                    for (name in base) append(name).append('\n')
+                }
+            }
+            RootPath.writeText(rootfs, "root/$UPGRADED_PACKAGES_FILE", content)
+        }
+    }
+
+    /**
+     * 在 [old] 根内安全解析 `var/lib/dpkg/status`：
+     * - 跑过 `apt`/`dpkg` 后，PRoot `--link2symlink` 会把 `status` 改写为两跳符号链接链，
+     *   且链接目标可能带有原挂载根（[rootfs]）的宿主绝对路径前缀；
+     * - 若符号链接目标以 [rootfs] 前缀开头且文件名以 `.l2s.` 开头，则剥离前缀映射回 [old] 内继续解析；
+     * - 其他符号链接（如指向宿主外部的普通链接）只允许在 [old] 内部解析，绝不跳出 [old] 或读取新 [rootfs]。
+     */
+    private fun resolveOldDpkgStatus(old: Path, rootfs: Path): Path? {
+        val oldNorm = old.toAbsolutePath().normalize()
+        val prefixes = buildList {
+            val base = listOfNotNull(
+                rootfs.toAbsolutePath().normalize(),
+                runCatching { rootfs.toRealPath() }.getOrNull(),
+            )
+            for (p in base) {
+                add(p)
+                // Android 上 /data/user/0/<包名> 与 /data/data/<包名> 指向同一目录，
+                // PRoot link2symlink 写出的绝对链接可能采用其中任意一种前缀
+                val s = p.toString()
+                if (s.startsWith("/data/user/0/")) {
+                    add(Paths.get("/data/data/" + s.removePrefix("/data/user/0/")))
+                } else if (s.startsWith("/data/data/")) {
+                    add(Paths.get("/data/user/0/" + s.removePrefix("/data/data/")))
+                }
+            }
+        }.distinct()
+
+        var current = "var/lib/dpkg/status"
+        for (hop in 0 until MAX_DPKG_STATUS_LINKS) {
+            val candidate = RootPath.resolve(oldNorm, current, followLast = false)
+            if (candidate == oldNorm || !Files.exists(candidate, NOFOLLOW_LINKS)) return null
+            if (Files.isRegularFile(candidate, NOFOLLOW_LINKS)) return candidate
+            if (!Files.isSymbolicLink(candidate)) return null
+
+            val rawTarget = Files.readSymbolicLink(candidate).toString()
+            val targetPath = runCatching { Paths.get(rawTarget) }.getOrNull()
+            val matchedL2sRel = if (targetPath != null && targetPath.isAbsolute) {
+                val normTarget = targetPath.normalize()
+                val fileName = normTarget.fileName?.toString().orEmpty()
+                if (fileName.startsWith(".l2s.")) {
+                    prefixes.firstOrNull { normTarget.startsWith(it) && normTarget.nameCount > it.nameCount }
+                        ?.relativize(normTarget)
+                        ?.toString()
+                        ?.replace(File.separatorChar, '/')
+                } else {
+                    null
+                }
+            } else {
+                null
+            }
+
+            current = when {
+                matchedL2sRel != null -> matchedL2sRel
+                rawTarget.startsWith("/") -> rawTarget
+                else -> {
+                    val parentRel = oldNorm.relativize(candidate.toAbsolutePath().normalize().parent)
+                        .toString()
+                        .replace(File.separatorChar, '/')
+                    if (parentRel.isEmpty()) rawTarget else "$parentRel/$rawTarget"
+                }
+            }
+        }
+        return null
     }
 
     private fun writeMarker(version: String) {
@@ -292,11 +438,111 @@ class RootfsInstaller(private val dirs: SandboxDirs) {
             |true
             |""".trimMargin()
 
+        /** 同发行版升级前导出的旧已安装包清单文件名（位于新 `/root` 下）。 */
+        const val UPGRADED_PACKAGES_FILE = "antty-upgraded-packages.txt"
+
+        private const val MAX_OS_RELEASE_BYTES = 64 * 1024
+        private const val MAX_DPKG_STATUS_BYTES = 16 * 1024 * 1024
+        private const val MAX_DPKG_STATUS_LINKS = 40
+        private val WHITESPACE = Regex("\\s+")
+
+        internal data class InstalledPackage(val name: String, val essential: Boolean)
+
         /** 版本标记的发行版部分（「alpine-3.22-1」→「alpine」）；空的返回 null。 */
         internal fun distroOf(version: String): String? = version.substringBefore('-').trim().lowercase().ifEmpty { null }
 
         /** 换发行版时旧 /root 在新 /root 里的名字。 */
         fun oldHomeName(distro: String) = "$distro-home"
+
+        private fun isNonEmptyDir(dir: Path): Boolean {
+            if (!Files.isDirectory(dir, NOFOLLOW_LINKS)) return false
+            return Files.newDirectoryStream(dir).use { it.iterator().hasNext() }
+        }
+
+        private fun InputStream.readBytesBounded(limit: Int): ByteArray? {
+            val buf = ByteArray(limit)
+            var total = 0
+            while (total < limit) {
+                val n = read(buf, total, limit - total)
+                if (n <= 0) break
+                total += n
+            }
+            if (total == limit && read() != -1) return null
+            return buf.copyOf(total)
+        }
+
+        internal fun parseOsReleaseId(text: String): String? {
+            for (rawLine in text.lineSequence()) {
+                val line = rawLine.trim()
+                if (line.isEmpty() || line.startsWith("#") || !line.startsWith("ID=")) continue
+                val id = line.removePrefix("ID=")
+                    .trim()
+                    .removeSurrounding("\"")
+                    .removeSurrounding("'")
+                    .trim()
+                    .lowercase()
+                if (id.isNotEmpty() && id.all { it in 'a'..'z' || it in '0'..'9' || it == '_' || it == '-' }) {
+                    return id
+                }
+            }
+            return null
+        }
+
+        internal fun parseDpkgInstalled(statusFile: Path): List<InstalledPackage> {
+            if (!Files.isRegularFile(statusFile, NOFOLLOW_LINKS)) return emptyList()
+            if (Files.size(statusFile) > MAX_DPKG_STATUS_BYTES) return emptyList()
+
+            val packages = linkedMapOf<String, Boolean>()
+            var pkg: String? = null
+            var installed = false
+            var essential = false
+            var readChars = 0L
+
+            fun flush() {
+                val name = pkg?.trim().orEmpty()
+                if (name.isNotEmpty() && installed) {
+                    packages[name] = (packages[name] == true) || essential
+                }
+                pkg = null
+                installed = false
+                essential = false
+            }
+
+            Files.newInputStream(statusFile, NOFOLLOW_LINKS).bufferedReader(Charsets.UTF_8).use { reader ->
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    readChars += line.length + 1
+                    if (readChars > MAX_DPKG_STATUS_BYTES) throw IOException("dpkg status too large")
+                    if (line.isBlank()) {
+                        flush()
+                        continue
+                    }
+                    if (line[0].isWhitespace()) continue
+                    val colon = line.indexOf(':')
+                    if (colon <= 0) continue
+                    val key = line.substring(0, colon).trim()
+                    val value = line.substring(colon + 1).trim()
+                    when {
+                        key.equals("Package", ignoreCase = true) -> pkg = value
+                        key.equals("Status", ignoreCase = true) -> {
+                            val parts = value.split(WHITESPACE)
+                            installed = parts.size == 3 &&
+                                (parts[0] == "install" || parts[0] == "hold") &&
+                                parts[1] == "ok" &&
+                                parts[2] == "installed"
+                        }
+                        key.equals("Essential", ignoreCase = true) -> {
+                            essential = value.equals("yes", ignoreCase = true)
+                        }
+                    }
+                }
+            }
+            flush()
+
+            return packages.entries
+                .sortedBy { it.key }
+                .map { InstalledPackage(it.key, it.value) }
+        }
 
         /**
          * 给 dpkg 登记一条本地转移：[path] 改名成 [path].distrib，以后这个包装到 [path] 的文件都改装到 .distrib。
