@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="bridge_section_identity">執行身分</string>
+    <string name="bridge_no_real_root">環境裡沒有真 root</string>
+    <string name="bridge_tag_enforced">強制</string>
+    <string name="bridge_section_bridges">橋接</string>
+    <string name="bridge_root">Root 橋接</string>
+    <string name="bridge_tag_each_time">每次批准</string>
+    <string name="bridge_adb">ADB 橋接</string>
+    <string name="bridge_section_grants">已記住的授權</string>
+    <string name="bridge_remembered_at">記住於 %1$s</string>
+    <string name="bridge_remembered_unknown">記住時間不明</string>
+    <string name="bridge_closed_session">已關閉的工作階段</string>
+    <string name="bridge_scope_session">僅此工作階段 · %1$s</string>
+    <string name="bridge_session_id">工作階段編號 %1$s</string>
+    <string name="bridge_none">暫無</string>
+    <string name="bridge_section_waiting">等待批准</string>
+    <string name="bridge_timeout">逾時時間</string>
+    <string name="bridge_section_background">背景執行</string>
+    <string name="bridge_battery">電池最佳化</string>
+    <string name="bridge_battery_warn">背景工作階段可能被系統結束</string>
+    <string name="bridge_battery_unrestricted">不受限</string>
+    <string name="bridge_battery_restricted">受限</string>
+    <string name="bridge_storage">儲存空間</string>
+    <string name="bridge_section_danger">危險操作</string>
+    <string name="bridge_allow_global">允許記住為「全域」</string>
+    <string name="bridge_note_private">這一頁不在設定檔裡，Agent 改不了。</string>
+    <string name="bridge_revoke_cd">撤銷 %1$s（%2$s）</string>
+    <string name="bridge_revoke_cd_global">撤銷 %1$s（全域，%2$s）</string>
+    <string name="bridge_tag_global">全域</string>
+    <string name="bridge_grant_cd">%1$s，%2$s</string>
+    <string name="bridge_grant_cd_global">%1$s，全域，%2$s</string>
+    <string name="bridge_seconds">%1$d 秒</string>
+    <string name="bridge_minutes">%1$d 分鐘</string>
+    <string name="bridge_min_sec">%1$d 分 %2$d 秒</string>
+    <string name="bridge_timeout_title">等待批准逾時</string>
+    <string name="bridge_timeout_note">逾時即拒絕</string>
+    <string name="bridge_enable_title">允許記住為「全域」？</string>
+    <string name="bridge_enable_msg">記成「全域」的命令，之後任何工作階段（包括 Agent）執行都不再詢問你，重新啟動後仍有效。高風險操作仍然每次都會詢問。</string>
+    <string name="bridge_enable_confirm">仍然開啟</string>
+    <string name="bridge_disable_title">關閉「全域」？</string>
+    <plurals name="bridge_disable_msg">
+        <item quantity="other">會清除 %1$d 條全域授權，之後這些命令要重新批准。</item>
+    </plurals>
+    <string name="bridge_disable_confirm">關閉並清除</string>
+    <string name="bridge_cannot_open_settings">無法開啟系統設定</string>
+</resources>

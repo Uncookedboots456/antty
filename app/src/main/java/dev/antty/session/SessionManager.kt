@@ -13,6 +13,7 @@ import dev.antty.sandbox.RootPath
 import dev.antty.sandbox.RootfsInstaller
 import dev.antty.sandbox.SandboxDirs
 import dev.antty.settings.SettingsStore
+import dev.antty.ui.AppLocale
 import dev.antty.ui.Palette
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -56,6 +57,14 @@ class SessionManager private constructor(context: Context) {
         ApprovalNotifier(appContext, approvals, visible, scope)
 
         scope.launch { settings.settings.map { it.appearance }.distinctUntilChanged().collect { Palette.apply(it) } }
+        // 界面语言：API 33+ 交给系统 LocaleManager；AGENTS.md 开头的「User language」跟着改
+        scope.launch {
+            settings.settings.map { it.appearance.language }.distinctUntilChanged()
+                .collect {
+                    AppLocale.apply(appContext, it)
+                    rewriteEnvDoc()
+                }
+        }
         // 审批设置只能从设置页改（BridgeConfig 不在环境里），改了立刻作用到审批中心
         scope.launch {
             settings.bridge.collect {
@@ -151,9 +160,15 @@ class SessionManager private constructor(context: Context) {
             }
         }
 
+    /** 用户界面语言的 BCP 47 标签（en / zh-Hans / zh-Hant），写进 AGENTS.md 和 ANTTY_USER_LANG。 */
+    private fun userLang(): String = AppLocale.resolveTag(
+        settings.settings.value.appearance.language,
+        android.content.res.Resources.getSystem().configuration.locales.get(0) ?: java.util.Locale.getDefault(),
+    )
+
     /** 环境还没装好时跳过，开会话时会再写。 */
     private fun rewriteEnvDoc() {
-        if (RootfsInstaller(dirs).isInstalled()) runCatching { EnvDoc.write(dirs.rootfs, approvals) }
+        if (RootfsInstaller(dirs).isInstalled()) runCatching { EnvDoc.write(dirs.rootfs, approvals, userLang()) }
     }
 
     /**
@@ -244,7 +259,7 @@ class SessionManager private constructor(context: Context) {
             // cwd 是宿主路径（termux 在子进程里 chdir），环境里的工作目录由 proot 的 -w 决定
             appContext.filesDir.path,
             ProotCommand.args(dirs),
-            ProotCommand.env(dirs, bridge.name, token, id, trueColor = settings.settings.value.terminal.trueColor),
+            ProotCommand.env(dirs, bridge.name, token, id, trueColor = settings.settings.value.terminal.trueColor, userLang = userLang()),
             settings.settings.value.terminal.scrollbackRows,
             client,
         )
@@ -271,7 +286,7 @@ class SessionManager private constructor(context: Context) {
         val h = NativeEngine.sessionStart(
             dirs.proot.path,
             ProotCommand.args(dirs),
-            ProotCommand.env(dirs, bridge.name, token, id, trueColor = t.trueColor),
+            ProotCommand.env(dirs, bridge.name, token, id, trueColor = t.trueColor, userLang = userLang()),
             appContext.filesDir.path,
             80,
             24,
@@ -312,7 +327,7 @@ class SessionManager private constructor(context: Context) {
         // 绑到 /dev/shm 的目录（在根文件系统旁边，见 ProotCommand.shmDir）
         ProotCommand.shmDir(dirs).mkdirs()
         val token = bridge.openSession(id)
-        EnvDoc.write(dirs.rootfs, approvals)
+        EnvDoc.write(dirs.rootfs, approvals, userLang())
         return token
     }
 

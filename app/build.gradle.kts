@@ -27,6 +27,11 @@ android {
     // assets/runtime/rootfs.tar.xz 已经是 xz，不要再压一遍
     androidResources {
         noCompress += "xz"
+        generateLocaleConfig = true
+    }
+
+    buildTypes {
+        debug { isPseudoLocalesEnabled = true }
     }
 
     compileOptions {

@@ -1,0 +1,121 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="repair_status_idle">Not checked</string>
+    <string name="repair_status_running">Checking…</string>
+    <string name="repair_status_failed">Check failed</string>
+    <string name="repair_status_ok">OK</string>
+    <string name="repair_status_busy">apt running</string>
+    <string name="repair_status_cleanable">Can clean up</string>
+    <plurals name="repair_status_issues">
+        <item quantity="one">%1$d issue</item>
+        <item quantity="other">%1$d issues</item>
+    </plurals>
+
+    <string name="repair_sep_item">, </string>
+    <string name="repair_sep_clause">, </string>
+    <string name="repair_sep_semi">; </string>
+    <string name="repair_sample_more">%1$s, … (%2$d total)</string>
+
+    <string name="repair_sum_db">Package database is broken</string>
+    <plurals name="repair_sum_damaged">
+        <item quantity="one">%1$d package is missing files</item>
+        <item quantity="other">%1$d packages are missing files</item>
+    </plurals>
+    <plurals name="repair_sum_unconfigured">
+        <item quantity="one">%1$d package is not fully installed</item>
+        <item quantity="other">%1$d packages are not fully installed</item>
+    </plurals>
+    <plurals name="repair_sum_links">
+        <item quantity="one">%1$d broken link</item>
+        <item quantity="other">%1$d broken links</item>
+    </plurals>
+    <string name="repair_sum_leftovers">Leftover files</string>
+
+    <string name="repair_callout_title_damaged">Linux environment is damaged</string>
+    <string name="repair_callout_title_leftover">Linux environment has leftover files</string>
+    <string name="repair_callout_harmless">Doesn\'t affect use</string>
+    <string name="repair_callout_harmless_save">Doesn\'t affect use · frees %1$s</string>
+    <string name="repair_callout_action">View and repair</string>
+
+    <string name="repair_title_idle">Not checked yet</string>
+    <string name="repair_title_running">Checking…</string>
+    <string name="repair_title_ok">No problems found</string>
+    <plurals name="repair_title_found">
+        <item quantity="one">Found %1$d issue</item>
+        <item quantity="other">Found %1$d issues</item>
+    </plurals>
+    <string name="repair_title_leftover">Leftover files can be cleaned up</string>
+    <string name="repair_checked_at">Checked at %1$s</string>
+    <string name="repair_harmless">Doesn\'t affect use</string>
+    <string name="repair_recheck">Check again</string>
+
+    <string name="repair_busy_note">apt is running. Check and repair after it finishes.</string>
+    <string name="repair_section_choose">Choose what to repair</string>
+    <string name="repair_no_copy">%1$s has no usable copy</string>
+    <string name="repair_no_copy_sub">Rebuild by hand or reinstall the environment</string>
+    <string name="repair_cannot_fix">Can\'t fix</string>
+
+    <string name="repair_fix_db">Restore package database</string>
+    <string name="repair_fix_db_sub">%1$s is broken, restore from %2$s</string>
+    <string name="repair_fix_reinstall">Reinstall packages with missing files</string>
+    <string name="repair_fix_reinstall_sub">%1$s · needs network</string>
+    <string name="repair_fix_configure">Finish configuring packages</string>
+    <string name="repair_fix_configure_after_db">dpkg --configure -a (run once after restoring the database)</string>
+    <string name="repair_fix_configure_list">dpkg --configure -a: %1$s</string>
+    <plurals name="repair_fix_links">
+        <item quantity="one">Delete %1$d broken link</item>
+        <item quantity="other">Delete %1$d broken links</item>
+    </plurals>
+    <string name="repair_fix_tmp">Clean up leftover files</string>
+    <string name="repair_fix_tmp_size">Clean up leftover files · %1$s</string>
+    <plurals name="repair_tmp_old">
+        <item quantity="one">%1$d old version left from an upgrade</item>
+        <item quantity="other">%1$d old versions left from upgrades</item>
+    </plurals>
+    <plurals name="repair_tmp_orphans">
+        <item quantity="one">%1$d unused .l2s file</item>
+        <item quantity="other">%1$d unused .l2s files</item>
+    </plurals>
+
+    <string name="repair_button_working">Repairing…</string>
+    <plurals name="repair_button_fix">
+        <item quantity="one">Repair %1$d selected item</item>
+        <item quantity="other">Repair %1$d selected items</item>
+    </plurals>
+    <string name="repair_footer">Backed up before repair. Items tagged Terminal run in a new session.</string>
+    <string name="repair_tag_terminal">Terminal</string>
+    <string name="repair_cd_terminal">%1$s, runs in the terminal</string>
+    <string name="repair_cd_sub">%1$s, %2$s</string>
+
+    <string name="repair_step_db">restore the database</string>
+    <string name="repair_step_links">delete broken links</string>
+    <string name="repair_step_tmp">clean up leftover files</string>
+    <string name="repair_confirm_host">First, in the app: %1$s (backed up before any change).</string>
+    <string name="repair_confirm_terminal">Then go back to the home screen and run dpkg / apt in a new session.</string>
+    <string name="repair_confirm_terminal_net">Then go back to the home screen and run dpkg / apt in a new session. Reinstalling needs network.</string>
+    <string name="repair_confirm_no_apt">Don\'t use apt during the repair.</string>
+    <plurals name="repair_confirm_title">
+        <item quantity="one">Repair %1$d selected item?</item>
+        <item quantity="other">Repair %1$d selected items?</item>
+    </plurals>
+    <string name="repair_confirm_action">Repair</string>
+
+    <string name="repair_toast_busy">dpkg or apt is running. Wait for it to finish.</string>
+    <string name="repair_toast_failed">Repair failed: %1$s</string>
+    <string name="repair_toast_nothing">Nothing to change in the app</string>
+    <string name="repair_toast_then_terminal">%1$s. Now run dpkg / apt in the terminal</string>
+    <string name="repair_toast_backup">%1$s, backup at %2$s</string>
+    <string name="repair_done_restored">Restored %2$s from %1$s</string>
+    <plurals name="repair_done_links">
+        <item quantity="one">Deleted %1$d broken link</item>
+        <item quantity="other">Deleted %1$d broken links</item>
+    </plurals>
+    <plurals name="repair_done_tmp">
+        <item quantity="one">Deleted %1$d leftover .dpkg-tmp</item>
+        <item quantity="other">Deleted %1$d leftover .dpkg-tmp files</item>
+    </plurals>
+    <plurals name="repair_done_orphans">
+        <item quantity="one">Deleted %1$d unused .l2s file</item>
+        <item quantity="other">Deleted %1$d unused .l2s files</item>
+    </plurals>
+</resources>

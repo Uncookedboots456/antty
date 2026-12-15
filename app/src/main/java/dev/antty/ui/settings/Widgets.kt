@@ -1,5 +1,6 @@
 package dev.antty.ui.settings
 
+import dev.antty.R
 import android.app.Dialog
 import android.content.Context
 import android.content.res.ColorStateList
@@ -183,7 +184,7 @@ internal fun SettingsActivity.tag(value: String, tone: Tone = Tone.NEUTRAL): Tex
 }
 
 /** 「还没做」：灰色小字，不加框。 */
-internal fun SettingsActivity.soon(label: String = "还没做"): TextView = text(label, 12f, Palette.TEXT_3, weight = 500).apply { maxLines = 1 }
+internal fun SettingsActivity.soon(label: String = getString(R.string.common_not_yet)): TextView = text(label, 12f, Palette.TEXT_3, weight = 500).apply { maxLines = 1 }
 
 /** 旧名字，等于 [soon]。 */
 internal fun SettingsActivity.todoTag(): TextView = soon()
@@ -241,7 +242,7 @@ internal fun SettingsActivity.row(
         setOnClickListener { click() }
     }
     isSelected = selected
-    if (todo) contentDescription = "$title，还没做"
+    if (todo) contentDescription = getString(R.string.settings_todo_desc, title)
 }
 
 /**
@@ -254,7 +255,7 @@ internal fun SettingsActivity.toggle(checked: Boolean, label: String, onChange: 
     tag = "switch:$label"
     setOnCheckedChangeListener { _, v ->
         // 开关本身在 toggleRow 里对读屏不可见，从窗口根视图念
-        window.decorView.announceForAccessibility(if (v) "已开启" else "已关闭")
+        window.decorView.announceForAccessibility(getString(if (v) R.string.settings_announce_on else R.string.settings_announce_off))
         onChange(v)
     }
 }
@@ -586,7 +587,7 @@ internal fun SettingsActivity.choose(title: String, note: String?, options: List
             }, lp(dp(20), dp(20)))
             background = pressable(if (current) rounded(Themes.blend(Palette.OVERLAY, Palette.TEXT, 0.07f), 12f) else null, 12f)
             isSelected = current
-            contentDescription = label + if (current) "，当前" else ""
+            contentDescription = if (current) getString(R.string.settings_current_desc, label) else label
             setOnClickListener {
                 sheet.dismiss()
                 if (!current) onPick(i)
@@ -607,7 +608,7 @@ internal fun SettingsActivity.confirm(
         .message(message)
         .onCancel(onCancel)
         .buttons(
-            Triple("取消", BtnStyle.TONAL, onCancel),
+            Triple(getString(R.string.common_cancel), BtnStyle.TONAL, onCancel),
             Triple(action, if (danger) BtnStyle.DANGER else BtnStyle.PRIMARY, onConfirm),
         )
         .show()
@@ -644,7 +645,7 @@ internal fun SettingsActivity.hexInput(
         filters = arrayOf(InputFilter.LengthFilter(7))
         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN
-        contentDescription = "$title 的颜色，十六进制"
+        contentDescription = getString(R.string.settings_hex_desc, title)
     }
     fun parsed(): Int? = dev.antty.settings.Settings.parseHexColor(input.text.toString())
     input.addTextChangedListener(object : android.text.TextWatcher {
@@ -659,7 +660,7 @@ internal fun SettingsActivity.hexInput(
     val save = {
         val c = parsed()
         if (c == null) {
-            error.text = "要写成 #RRGGBB，比如 #7aa2f7"
+            error.text = getString(R.string.settings_hex_error)
             error.visibility = View.VISIBLE
         } else {
             sheet.dismiss()
@@ -675,14 +676,14 @@ internal fun SettingsActivity.hexInput(
         addView(input, lp(0, WRAP, 1f))
     }, lp(top = dp(16)))
     sheet.content.addView(error, lp(top = dp(6)))
-    sheet.content.addView(text("默认 ${hex(default)}", 12f, Palette.TEXT_3), lp(top = dp(8)))
+    sheet.content.addView(text(getString(R.string.settings_default_hex, hex(default)), 12f, Palette.TEXT_3), lp(top = dp(8)))
 
     // 按钮自己排：「恢复默认」在左，「取消」「保存」在右；保存要先校验，不能一点就关
     val buttons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-    if (overridden) buttons.addView(button("恢复默认", BtnStyle.GHOST) { sheet.dismiss(); onReset() }, lp(WRAP, WRAP, start = -dp(12)))
+    if (overridden) buttons.addView(button(getString(R.string.settings_restore_default), BtnStyle.GHOST) { sheet.dismiss(); onReset() }, lp(WRAP, WRAP, start = -dp(12)))
     buttons.addView(View(this), lp(0, 0, 1f))
-    buttons.addView(button("取消", BtnStyle.TONAL) { sheet.dismiss() }, lp(WRAP, WRAP, end = dp(8)))
-    buttons.addView(button("保存", BtnStyle.PRIMARY) { save() }, lp(WRAP, WRAP))
+    buttons.addView(button(getString(R.string.common_cancel), BtnStyle.TONAL) { sheet.dismiss() }, lp(WRAP, WRAP, end = dp(8)))
+    buttons.addView(button(getString(R.string.common_save), BtnStyle.PRIMARY) { save() }, lp(WRAP, WRAP))
     sheet.content.addView(buttons, lp(top = dp(20)))
 
     // 输入框一出来就弹系统输入法（设置页允许系统输入法）

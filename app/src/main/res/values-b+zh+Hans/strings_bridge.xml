@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="bridge_section_identity">运行身份</string>
+    <string name="bridge_no_real_root">环境里没有真 root</string>
+    <string name="bridge_tag_enforced">强制</string>
+    <string name="bridge_section_bridges">桥接</string>
+    <string name="bridge_root">Root 桥接</string>
+    <string name="bridge_tag_each_time">每次批准</string>
+    <string name="bridge_adb">ADB 桥接</string>
+    <string name="bridge_section_grants">已记住的授权</string>
+    <string name="bridge_remembered_at">记住于 %1$s</string>
+    <string name="bridge_remembered_unknown">记住时间不明</string>
+    <string name="bridge_closed_session">已关闭的会话</string>
+    <string name="bridge_scope_session">仅本会话 · %1$s</string>
+    <string name="bridge_session_id">会话编号 %1$s</string>
+    <string name="bridge_none">暂无</string>
+    <string name="bridge_section_waiting">等待批准</string>
+    <string name="bridge_timeout">超时时间</string>
+    <string name="bridge_section_background">后台运行</string>
+    <string name="bridge_battery">电池优化</string>
+    <string name="bridge_battery_warn">后台会话可能被系统结束</string>
+    <string name="bridge_battery_unrestricted">不受限</string>
+    <string name="bridge_battery_restricted">受限</string>
+    <string name="bridge_storage">存储</string>
+    <string name="bridge_section_danger">危险操作</string>
+    <string name="bridge_allow_global">允许记住为「全局」</string>
+    <string name="bridge_note_private">这一页不在配置文件里，Agent 改不了。</string>
+    <string name="bridge_revoke_cd">撤销 %1$s（%2$s）</string>
+    <string name="bridge_revoke_cd_global">撤销 %1$s（全局，%2$s）</string>
+    <string name="bridge_tag_global">全局</string>
+    <string name="bridge_grant_cd">%1$s，%2$s</string>
+    <string name="bridge_grant_cd_global">%1$s，全局，%2$s</string>
+    <string name="bridge_seconds">%1$d 秒</string>
+    <string name="bridge_minutes">%1$d 分钟</string>
+    <string name="bridge_min_sec">%1$d 分 %2$d 秒</string>
+    <string name="bridge_timeout_title">等待批准超时</string>
+    <string name="bridge_timeout_note">超时即拒绝</string>
+    <string name="bridge_enable_title">允许记住为「全局」？</string>
+    <string name="bridge_enable_msg">记成「全局」的命令，之后任何会话（包括 Agent）执行都不再问你，重启后仍有效。高风险操作仍然每次都问。</string>
+    <string name="bridge_enable_confirm">仍然打开</string>
+    <string name="bridge_disable_title">关闭「全局」？</string>
+    <plurals name="bridge_disable_msg">
+        <item quantity="other">会清除 %1$d 条全局授权，之后这些命令要重新批准。</item>
+    </plurals>
+    <string name="bridge_disable_confirm">关闭并清除</string>
+    <string name="bridge_cannot_open_settings">打不开系统设置</string>
+</resources>

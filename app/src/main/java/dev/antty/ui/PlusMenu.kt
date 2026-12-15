@@ -1,5 +1,6 @@
 package dev.antty.ui
 
+import dev.antty.R
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Canvas
@@ -103,7 +104,7 @@ class PlusMenu(
             collapse(); onNew()
         }
         items.addView(firstItem, LinearLayout.LayoutParams(dp(BOX_W), dp(ITEM_H)))
-        items.addView(item(Icon.Kind.KEY, "SSH 主机", todo = true) {
+        items.addView(item(Icon.Kind.KEY, context.getString(R.string.main_ssh_host), todo = true) {
             collapse(); onSsh()
         }, LinearLayout.LayoutParams(dp(BOX_W), dp(ITEM_H)))
         box.addView(items, LayoutParams(dp(BOX_W), LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply { topMargin = dp(48) })
@@ -120,7 +121,7 @@ class PlusMenu(
             // 选单有阴影（elevation），加号要画在它上面，自己不要阴影
             outlineProvider = null
             translationZ = dp(12).toFloat()
-            contentDescription = "新建会话"
+            contentDescription = context.getString(R.string.main_new_session)
             setOnClickListener { if (isOpen) collapse() else onNew() }
             setOnLongClickListener { if (!isOpen) open(fromTouch = false); true }
             setOnTouchListener { _, e -> onPlusTouch(e) }
@@ -128,11 +129,11 @@ class PlusMenu(
                 override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
                     super.onInitializeAccessibilityNodeInfo(host, info)
                     if (isOpen) {
-                        info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, "收起选单"))
+                        info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, context.getString(R.string.main_collapse_menu)))
                         info.removeAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_LONG_CLICK)
                     } else {
-                        info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, "新建会话"))
-                        info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_LONG_CLICK, "选择环境"))
+                        info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, context.getString(R.string.main_new_session)))
+                        info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_LONG_CLICK, context.getString(R.string.main_choose_env)))
                     }
                 }
             }
@@ -227,7 +228,7 @@ class PlusMenu(
         pressSpring.animateTo(1f, PRESS_OMEGA)
         morphSpring.animateTo(1f, OPEN_OMEGA)
         render()
-        plus.contentDescription = "收起选单"
+        plus.contentDescription = context.getString(R.string.main_collapse_menu)
         if (!fromTouch) post {
             firstItem.requestFocus()
             val am = context.getSystemService(AccessibilityManager::class.java)
@@ -242,7 +243,7 @@ class PlusMenu(
         if (phase != Phase.OPEN) return
         phase = Phase.IDLE
         val focusInside = items.hasFocus() || plus.hasFocus()
-        plus.contentDescription = "新建会话"
+        plus.contentDescription = context.getString(R.string.main_new_session)
         pressSpring.animateTo(0f, CLOSE_OMEGA)
         morphSpring.animateTo(0f, CLOSE_OMEGA)
         if (onCollapsed != null) onCollapsed?.invoke()
@@ -287,7 +288,7 @@ class PlusMenu(
                 GradientDrawable().apply { setColor(Color.WHITE); cornerRadius = dp(12).toFloat() },
             )
             isFocusable = true
-            contentDescription = if (todo) "$text，还没做" else text
+            contentDescription = if (todo) context.getString(R.string.main_item_not_yet_desc, text) else text
             setOnClickListener { onClick() }
             addView(ImageView(context).apply {
                 setImageDrawable(Icon(kind, if (todo) Palette.TEXT_DIM else Palette.ACCENT_FG, dp(18), 1.75f))
@@ -305,7 +306,7 @@ class PlusMenu(
                 importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
             }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(12) })
             if (todo) addView(TextView(context).apply {
-                this.text = "还没做"
+                this.text = context.getString(R.string.common_not_yet)
                 textSize = 12f
                 maxLines = 1
                 typeface = UiType.MEDIUM

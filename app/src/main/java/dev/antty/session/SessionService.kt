@@ -19,6 +19,10 @@ import dev.antty.R
  */
 class SessionService : Service() {
 
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(dev.antty.ui.AppLocale.wrap(newBase))
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -39,7 +43,7 @@ class SessionService : Service() {
 
     private fun buildNotification(count: Int): Notification {
         val nm = getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(NotificationChannel(CHANNEL, "会话", NotificationManager.IMPORTANCE_LOW))
+        nm.createNotificationChannel(NotificationChannel(CHANNEL, getString(R.string.approval_service_channel), NotificationManager.IMPORTANCE_LOW))
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
@@ -47,7 +51,7 @@ class SessionService : Service() {
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_antty)
             .setContentTitle(getString(R.string.app_name))
-            .setContentText(getString(R.string.session_notification, count))
+            .setContentText(resources.getQuantityString(R.plurals.session_notification, count, count))
             .setContentIntent(open)
             .setOngoing(true)
             .build()

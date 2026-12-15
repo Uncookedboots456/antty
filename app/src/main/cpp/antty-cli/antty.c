@@ -179,7 +179,7 @@ static int parse_reply(const char *s, reply_t *r) {
 static char *request(const char *line, const char *banner) {
 	const char *name = getenv("ANTTY_BRIDGE");
 	if (!name || !*name) {
-		fprintf(stderr, "antty: 没有找到桥接（ANTTY_BRIDGE 未设置）。只能在 antty 的会话里使用。\n");
+		fprintf(stderr, "antty: no bridge found (ANTTY_BRIDGE is not set). This only works inside an antty session.\n");
 		exit(EXIT_UNAVAILABLE);
 	}
 	int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
@@ -188,11 +188,11 @@ static char *request(const char *line, const char *banner) {
 	memset(&addr, 0, sizeof addr);
 	addr.sun_family = AF_UNIX;
 	size_t len = strlen(name);
-	if (len + 1 > sizeof addr.sun_path) { fprintf(stderr, "antty: 桥接名太长\n"); exit(EXIT_UNAVAILABLE); }
+	if (len + 1 > sizeof addr.sun_path) { fprintf(stderr, "antty: bridge name too long\n"); exit(EXIT_UNAVAILABLE); }
 	memcpy(addr.sun_path + 1, name, len); /* 抽象命名空间：sun_path[0] = 0 */
 	socklen_t alen = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + 1 + len);
 	if (connect(fd, (struct sockaddr *)&addr, alen) < 0) {
-		fprintf(stderr, "antty: 连不上 App（%s）。App 可能已经退出。\n", strerror(errno));
+		fprintf(stderr, "antty: cannot reach the app (%s). It may have exited.\n", strerror(errno));
 		exit(EXIT_UNAVAILABLE);
 	}
 	size_t off = 0, total = strlen(line);
@@ -217,7 +217,7 @@ static char *request(const char *line, const char *banner) {
 		if (memchr(chunk, '\n', (size_t)n)) break;
 	}
 	close(fd);
-	if (!out.p) { fprintf(stderr, "antty: App 没有回复\n"); exit(EXIT_UNAVAILABLE); }
+	if (!out.p) { fprintf(stderr, "antty: the app did not reply\n"); exit(EXIT_UNAVAILABLE); }
 	return out.p;
 }
 
@@ -247,32 +247,32 @@ static int report(const reply_t *r, const char *display) {
 		return r->has_exit ? (int)r->exit_code : 0;
 	}
 	if (!strcmp(r->status, "pending")) {
-		fprintf(stderr, "[bridge] 需要用户批准 · 请求 #%ld\n", r->id);
-		if (display) fprintf(stderr, "  操作:   %s\n", display);
-		fprintf(stderr, "  风险:   %s", r->risk && !strcmp(r->risk, "high") ? "高" : "普通");
-		if (r->risk_reason) fprintf(stderr, "（%s）", r->risk_reason);
+		fprintf(stderr, "[bridge] User approval required · request #%ld\n", r->id);
+		if (display) fprintf(stderr, "  Action: %s\n", display);
+		fprintf(stderr, "  Risk:   %s", r->risk && !strcmp(r->risk, "high") ? "high" : "normal");
+		if (r->risk_reason) fprintf(stderr, " (%s)", r->risk_reason);
 		fputc('\n', stderr);
-		fprintf(stderr, "  状态:   已通知用户，%ld 秒内未处理将自动拒绝\n", r->timeout);
-		fprintf(stderr, "  下一步: antty wait %ld   或先继续其他任务\n", r->id);
+		fprintf(stderr, "  Status: user notified; denied automatically if not answered within %ld s\n", r->timeout);
+		fprintf(stderr, "  Next:   antty wait %ld   (or carry on with other work)\n", r->id);
 		return EXIT_PENDING;
 	}
 	if (!strcmp(r->status, "denied")) {
 		const char *why = r->reason ? r->reason : "";
-		if (!strcmp(why, "timeout")) fprintf(stderr, "[bridge] #%ld 已拒绝：等待超时。用户回来后可以重新发起。\n", r->id);
-		else if (!strcmp(why, "user_denied")) fprintf(stderr, "[bridge] #%ld 已拒绝：用户拒绝。请不要换写法重试同一操作。\n", r->id);
-		else if (!strcmp(why, "unknown_request")) fprintf(stderr, "[bridge] #%ld 领取不到：编号不存在、已经领取过、已过期，或不是这个会话发出的请求。\n", r->id);
-		else fprintf(stderr, "[bridge] #%ld 已拒绝：%s\n", r->id, why);
+		if (!strcmp(why, "timeout")) fprintf(stderr, "[bridge] #%ld denied: timed out waiting. You can request again once the user is back.\n", r->id);
+		else if (!strcmp(why, "user_denied")) fprintf(stderr, "[bridge] #%ld denied: the user denied it. Do not retry the same action in another form.\n", r->id);
+		else if (!strcmp(why, "unknown_request")) fprintf(stderr, "[bridge] #%ld cannot be claimed: unknown number, already claimed, expired, or issued by another session.\n", r->id);
+		else fprintf(stderr, "[bridge] #%ld denied: %s\n", r->id, why);
 		return EXIT_DENIED;
 	}
 	if (!strcmp(r->status, "usage")) {
-		fprintf(stderr, "antty: %s\n", r->message ? r->message : "用法错误");
+		fprintf(stderr, "antty: %s\n", r->message ? r->message : "usage error");
 		return EXIT_USAGE;
 	}
 	if (!strcmp(r->status, "unavailable")) {
-		fprintf(stderr, "[bridge] 不可用：%s\n", r->message ? r->message : "");
+		fprintf(stderr, "[bridge] unavailable: %s\n", r->message ? r->message : "");
 		return EXIT_UNAVAILABLE;
 	}
-	fprintf(stderr, "[bridge] 错误：%s\n", r->reason ? r->reason : "unknown");
+	fprintf(stderr, "[bridge] error: %s\n", r->reason ? r->reason : "unknown");
 	return EXIT_UNAVAILABLE;
 }
 
@@ -283,13 +283,13 @@ static int should_wait(void) {
 }
 
 static void usage(FILE *f) {
-	fputs("用法:\n"
-	      "  antty info            查看环境和桥接状态\n"
-	      "  antty su [参数...]     通过宿主 su 执行（需要批准），例如 antty su -c 'id'\n"
-	      "  antty adb [参数...]    通过 adb 桥接执行（第一版未实现）\n"
-	      "  antty wait <编号>      等待审批结果\n"
-	      "退出码: 命令自己的 | 75 待批准 | 77 被拒绝或超时 | 69 不可用 | 64 用法错误\n"
-	      "环境说明见 ~/AGENTS.md\n", f);
+	fputs("Usage:\n"
+	      "  antty info            show environment and bridge status\n"
+	      "  antty su [args...]    run through the host su (needs approval), e.g. antty su -c 'id'\n"
+	      "  antty adb [args...]   run through the adb bridge (not implemented yet)\n"
+	      "  antty wait <number>   wait for an approval result\n"
+	      "Exit codes: the command's own | 75 pending approval | 77 denied or timed out | 69 unavailable | 64 usage error\n"
+	      "See ~/AGENTS.md for the environment guide\n", f);
 }
 
 int main(int argc, char **argv) {
@@ -311,17 +311,17 @@ int main(int argc, char **argv) {
 		if (argc != 3) { usage(stderr); return EXIT_USAGE; }
 		char *end;
 		long id = strtol(argv[2], &end, 10);
-		if (*end || id <= 0) { fprintf(stderr, "antty: 编号不对：%s\n", argv[2]); return EXIT_USAGE; }
+		if (*end || id <= 0) { fprintf(stderr, "antty: invalid request number: %s\n", argv[2]); return EXIT_USAGE; }
 		line = build("wait", NULL, 0, NULL, 1, id);
 	} else {
-		fprintf(stderr, "antty: 不认识的命令：%s\n", cmd);
+		fprintf(stderr, "antty: unknown command: %s\n", cmd);
 		usage(stderr);
 		return EXIT_USAGE;
 	}
 
 	int blocking = should_wait() && strcmp(cmd, "info") != 0 && strcmp(cmd, "wait") != 0;
-	char *raw = request(line, blocking ? "[bridge] 等待你在 antty 里批准…\n" : NULL);
+	char *raw = request(line, blocking ? "[bridge] Waiting for your approval in antty...\n" : NULL);
 	reply_t r;
-	if (parse_reply(raw, &r) != 0) { fprintf(stderr, "antty: 看不懂 App 的回复\n"); return EXIT_UNAVAILABLE; }
+	if (parse_reply(raw, &r) != 0) { fprintf(stderr, "antty: cannot parse the app's reply\n"); return EXIT_UNAVAILABLE; }
 	return report(&r, display.p);
 }

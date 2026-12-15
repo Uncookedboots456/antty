@@ -14,6 +14,13 @@ class SettingsTest {
         return r.getOrThrow()
     }
 
+    @Test fun languageIsNormalized() {
+        assertEquals("system", Settings().appearance.language)
+        assertEquals("zh-Hant", parseOk("""{"appearance":{"language":"zh-Hant"}}""").appearance.language)
+        assertEquals("en", parseOk("""{"appearance":{"language":"en"}}""").appearance.language)
+        assertEquals("system", parseOk("""{"appearance":{"language":"fr"}}""").appearance.language)
+    }
+
     @Test fun blankTextIsDefaults() {
         // 空文件（或者只有空白）当作全默认
         assertEquals(Settings(), parseOk(""))

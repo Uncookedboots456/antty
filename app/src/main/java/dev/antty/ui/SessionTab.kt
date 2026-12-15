@@ -112,7 +112,7 @@ class SessionTab(
                 ColorStateList.valueOf(Palette.RIPPLE),
                 GradientDrawable().apply { setColor(Palette.FILL_2); cornerRadius = corner }, null,
             )
-            contentDescription = "关闭会话 $name"
+            contentDescription = context.getString(R.string.main_tab_close_desc, name)
             setOnClickListener { collapse(animate = false); onClose() }
             setOnFocusChangeListener { _, has -> if (!has) scheduleCollapse() }
         }
@@ -132,9 +132,9 @@ class SessionTab(
         accessibilityDelegate = object : AccessibilityDelegate() {
             override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
                 super.onInitializeAccessibilityNodeInfo(host, info)
-                info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, "切换到这个会话"))
-                info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_LONG_CLICK, "显示关闭按钮"))
-                info.addAction(AccessibilityNodeInfo.AccessibilityAction(R.id.antty_action_close_session, "关闭会话"))
+                info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, context.getString(R.string.main_tab_switch)))
+                info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_LONG_CLICK, context.getString(R.string.main_tab_show_close)))
+                info.addAction(AccessibilityNodeInfo.AccessibilityAction(R.id.antty_action_close_session, context.getString(R.string.main_close_session)))
             }
 
             override fun performAccessibilityAction(host: View, action: Int, args: Bundle?): Boolean {
@@ -166,9 +166,9 @@ class SessionTab(
 
     private fun updateDescription() {
         contentDescription = buildString {
-            append("会话 ").append(name)
-            if (active) append("，当前")
-            if (running) append("，运行中")
+            append(context.getString(R.string.main_tab_desc, name))
+            if (active) append(context.getString(R.string.main_list_sep)).append(context.getString(R.string.main_tab_current))
+            if (running) append(context.getString(R.string.main_list_sep)).append(context.getString(R.string.main_tab_running))
         }
     }
 

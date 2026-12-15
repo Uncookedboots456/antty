@@ -12,6 +12,8 @@ import dev.antty.MainActivity
 import dev.antty.R
 import dev.antty.bridge.ApprovalCenter
 import dev.antty.bridge.ApprovalCenter.Decision
+import dev.antty.ui.ApprovalCard
+import dev.antty.ui.AppLocale
 import dev.antty.ui.Palette
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.StateFlow
@@ -38,8 +40,8 @@ class ApprovalNotifier(
 
     init {
         nm.createNotificationChannel(
-            NotificationChannel(CHANNEL, "审批请求", NotificationManager.IMPORTANCE_HIGH).apply {
-                description = "环境里的 su / adb 请求，App 不在前台时提醒你批准"
+            NotificationChannel(CHANNEL, AppLocale.localized(context).getString(R.string.approval_channel), NotificationManager.IMPORTANCE_HIGH).apply {
+                description = AppLocale.localized(context).getString(R.string.approval_channel_desc)
                 lockscreenVisibility = Notification.VISIBILITY_PRIVATE
             },
         )
@@ -59,29 +61,31 @@ class ApprovalNotifier(
     }
 
     private fun post(p: ApprovalCenter.Pending) {
+        val c = AppLocale.localized(context)
         val title = when (p.target) {
-            "su" -> "请求以 root 身份执行"
-            "adb" -> "请求通过 ADB 执行"
-            else -> "请求通过 ${p.target} 桥接执行"
+            "su" -> c.getString(R.string.approval_notif_title_su)
+            "adb" -> c.getString(R.string.approval_notif_title_adb)
+            else -> c.getString(R.string.approval_notif_title_other, p.target)
         }
-        val risk = if (p.assessment.rememberable) "" else
-            "\n高风险" + (p.assessment.reason?.let { "（$it）" } ?: "") + " · 不能记住"
+        val reason = ApprovalCard.riskReason(c, p.assessment)
+        val risk = if (p.assessment.rememberable) "" else "\n" +
+            if (reason != null) c.getString(R.string.approval_notif_risk, reason) else c.getString(R.string.approval_notif_risk_plain)
         val deadline = p.createdAt + p.timeoutSec * 1000L
         val left = (deadline - System.currentTimeMillis()).coerceAtLeast(1000L)
 
         val publicVersion = Notification.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_antty)
             .setColor(Palette.ACCENT)
-            .setContentTitle("有请求等待批准")
-            .setContentText("解锁后查看")
+            .setContentTitle(c.getString(R.string.approval_notif_public))
+            .setContentText(c.getString(R.string.approval_notif_public_text))
             .build()
 
         val builder = Notification.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_antty)
             .setColor(Palette.ACCENT)
-            .setContentTitle("$title · #${p.id}")
+            .setContentTitle(c.getString(R.string.approval_notif_title, title, p.id))
             .setContentText(p.display)
-            .setStyle(Notification.BigTextStyle().bigText(p.display + risk + "\n会话 ${p.sessionId} · 超时自动拒绝"))
+            .setStyle(Notification.BigTextStyle().bigText(p.display + risk + "\n" + c.getString(R.string.approval_notif_detail, p.sessionId)))
             .setCategory(Notification.CATEGORY_REMINDER)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setPublicVersion(publicVersion)
@@ -99,9 +103,9 @@ class ApprovalNotifier(
                     PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
                 ),
             )
-            .addAction(action(p.id, Decision.DENY, "拒绝", needsUnlock = false))
-        if (p.assessment.rememberable) builder.addAction(action(p.id, Decision.ALLOW_SESSION, "允许并记住", needsUnlock = true))
-        builder.addAction(action(p.id, Decision.ALLOW_ONCE, "允许一次", needsUnlock = true))
+            .addAction(action(p.id, Decision.DENY, c.getString(R.string.common_deny), needsUnlock = false))
+        if (p.assessment.rememberable) builder.addAction(action(p.id, Decision.ALLOW_SESSION, c.getString(R.string.approval_remember), needsUnlock = true))
+        builder.addAction(action(p.id, Decision.ALLOW_ONCE, c.getString(R.string.approval_allow_once), needsUnlock = true))
 
         // 没有通知权限时 notify 静默失败，人回到 App 后照样能在卡片上处理
         runCatching { nm.notify(TAG, p.id, builder.build()) }

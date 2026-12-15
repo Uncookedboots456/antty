@@ -351,7 +351,7 @@ class RootfsInstallerTest {
         val exported = f("root/${RootfsInstaller.UPGRADED_PACKAGES_FILE}")
         assertTrue(exported.isFile)
         val text = exported.readText()
-        assertTrue("应包含升级说明头注", "原环境版本：debian-13.7-1" in text)
+        assertTrue("应包含升级说明头注", "Previous version: debian-13.7-1" in text)
         assertTrue("应包含非基础包 git", "\ngit\n" in text)
         assertTrue("应包含非基础包 vim", "\nvim\n" in text)
         assertTrue("应包含 Essential 包 bash", "\nbash\n" in text)
@@ -444,7 +444,7 @@ class RootfsInstallerTest {
         val p = RootfsInstaller.PROFILE
         val gate = p.indexOf("case \"\$-\" in *i*)")
         assertTrue("提示要放在交互式判断里", gate >= 0)
-        assertTrue("bash -lc 不应打印提示", p.indexOf("antty: 环境说明") > gate)
-        assertTrue(p.lastIndexOf("esac") > p.indexOf("antty: 环境说明"))
+        assertTrue("bash -lc 不应打印提示", p.indexOf("antty: see ~/AGENTS.md") > gate)
+        assertTrue(p.lastIndexOf("esac") > p.indexOf("antty: see ~/AGENTS.md"))
     }
 }

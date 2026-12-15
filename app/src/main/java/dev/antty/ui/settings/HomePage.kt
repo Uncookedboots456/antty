@@ -1,6 +1,7 @@
 package dev.antty.ui.settings
 
 import android.widget.LinearLayout
+import dev.antty.R
 import dev.antty.settings.Settings
 import dev.antty.sandbox.RootfsInstaller
 import dev.antty.ui.Icon
@@ -23,50 +24,78 @@ internal fun SettingsActivity.buildHome(body: LinearLayout) {
     }
     val s = store.settings.value
 
+    // 控件 ID（tag）仍按原中文标题，不随语言变
+    fun r(id: Int, idTitle: String, icon: Icon.Kind, value: CharSequence? = null, todo: Boolean = false,
+          trailing: android.view.View? = null, onClick: (() -> Unit)? = null) =
+        row(getString(id), icon = icon, value = value, todo = todo, trailing = trailing, key = "row:$idTitle", onClick = onClick)
+
     // 界面 v1.0：每组「还没做」的排在最后
-    section(body, "终端")
+    section(body, getString(R.string.home_sec_terminal))
     group(body).let { g ->
-        addRow(g, row("终端引擎", icon = Icon.Kind.CHIP, value = engineLabel(s.terminal.engine)) { pickEngine() })
-        addRow(g, row("回滚行数", icon = Icon.Kind.SCROLLBACK, value = "${s.terminal.scrollbackRows} 行") { pickScrollback() })
-        addRow(g, row("提示符样式", icon = Icon.Kind.PROMPT, todo = true))
-        addRow(g, row("布局", icon = Icon.Kind.LAYOUT, todo = true))
+        addRow(g, r(R.string.home_row_engine, "终端引擎", Icon.Kind.CHIP, engineLabel(s.terminal.engine)) { pickEngine() })
+        addRow(g, r(R.string.home_row_scrollback, "回滚行数", Icon.Kind.SCROLLBACK,
+            resources.getQuantityString(R.plurals.home_rows, s.terminal.scrollbackRows, s.terminal.scrollbackRows)) { pickScrollback() })
+        addRow(g, r(R.string.home_row_prompt, "提示符样式", Icon.Kind.PROMPT, todo = true))
+        addRow(g, r(R.string.home_row_layout, "布局", Icon.Kind.LAYOUT, todo = true))
     }
 
-    section(body, "外观与输入")
+    section(body, getString(R.string.home_sec_appearance))
     group(body).let { g ->
-        addRow(g, row("主题与配色", icon = Icon.Kind.PALETTE, value = Themes.byId(s.appearance.theme).name) { push(Screen.APPEARANCE) })
-        addRow(g, row("光标", icon = Icon.Kind.CURSOR, value = cursorLabel(s)) { push(Screen.CURSOR) })
-        addRow(g, row("字体", icon = Icon.Kind.FONT, value = fontLabel(s)) { push(Screen.FONT) })
-        addRow(g, row("键盘与输入", icon = Icon.Kind.KEYBOARD, value = keyboardLabel(s)) { push(Screen.KEYBOARD) })
+        addRow(g, r(R.string.home_row_theme, "主题与配色", Icon.Kind.PALETTE, Themes.byId(s.appearance.theme).name) { push(Screen.APPEARANCE) })
+        addRow(g, r(R.string.home_row_cursor, "光标", Icon.Kind.CURSOR, cursorLabel(s)) { push(Screen.CURSOR) })
+        addRow(g, r(R.string.home_row_font, "字体", Icon.Kind.FONT, fontLabel(s)) { push(Screen.FONT) })
+        addRow(g, r(R.string.home_row_keyboard, "键盘与输入", Icon.Kind.KEYBOARD, keyboardLabel(s)) { push(Screen.KEYBOARD) })
+        addRow(g, r(R.string.home_row_language, "语言", Icon.Kind.PALETTE, languageLabel(s.appearance.language)) { pickLanguage() })
     }
 
-    section(body, "会话")
+    section(body, getString(R.string.home_sec_session))
     group(body).let { g ->
-        addRow(g, row("会话守护", icon = Icon.Kind.DAEMON, value = if (s.session.keepRunning) "开启" else "关闭") { push(Screen.DAEMON) })
-        addRow(g, row("环境与插件", icon = Icon.Kind.LAYERS, value = "${RootfsInstaller.DISTRO_NAME} 13") { push(Screen.ENV) })
+        addRow(g, r(R.string.home_row_daemon, "会话守护", Icon.Kind.DAEMON,
+            getString(if (s.session.keepRunning) R.string.common_on else R.string.common_off)) { push(Screen.DAEMON) })
+        addRow(g, r(R.string.home_row_env, "环境与插件", Icon.Kind.LAYERS, "${RootfsInstaller.DISTRO_NAME} 13") { push(Screen.ENV) })
         // 进会话守护页，直接滚到 CLI 那一节（run / split / capture / events 在那里各自标还没做）
-        addRow(g, row("自动化与 CLI", icon = Icon.Kind.CODE) { push(Screen.DAEMON, CLI_ANCHOR) })
-        addRow(g, row("SSH 主机与密钥", icon = Icon.Kind.KEY, todo = true))
+        addRow(g, r(R.string.home_row_cli, "自动化与 CLI", Icon.Kind.CODE) { push(Screen.DAEMON, CLI_ANCHOR) })
+        addRow(g, r(R.string.home_row_ssh, "SSH 主机与密钥", Icon.Kind.KEY, todo = true))
     }
 
-    section(body, "系统")
+    section(body, getString(R.string.home_sec_system))
     group(body).let { g ->
-        addRow(g, row("权限与桥接", icon = Icon.Kind.SHIELD, value = "su") { push(Screen.BRIDGE) })
-        addRow(g, row("环境检查与修复", icon = Icon.Kind.PULSE, trailing = repairStatusTag()) { push(Screen.REPAIR) })
-        addRow(g, row("打开配置文件", icon = Icon.Kind.FILE) { openConfig() })
+        addRow(g, r(R.string.home_row_bridge, "权限与桥接", Icon.Kind.SHIELD, "su") { push(Screen.BRIDGE) })
+        addRow(g, r(R.string.home_row_repair, "环境检查与修复", Icon.Kind.PULSE, trailing = repairStatusTag()) { push(Screen.REPAIR) })
+        addRow(g, r(R.string.home_row_config, "打开配置文件", Icon.Kind.FILE) { openConfig() })
+    }
+}
+
+/** 语言名：跟随系统用通用文案，其余各用自己的原名。 */
+internal fun SettingsActivity.languageLabel(tag: String): String = getString(
+    when (tag) {
+        "en" -> R.string.common_lang_en
+        "zh-Hans" -> R.string.common_lang_zh_hans
+        "zh-Hant" -> R.string.common_lang_zh_hant
+        else -> R.string.common_follow_system
+    }
+)
+
+internal fun SettingsActivity.pickLanguage() {
+    val tags = listOf(Settings.LANGUAGE_SYSTEM, "en", "zh-Hans", "zh-Hant")
+    val cur = store.settings.value.appearance.language
+    choose(getString(R.string.home_row_language), null, tags.map { languageLabel(it) }, tags.indexOf(cur)) { i ->
+        updateSettings { it.copy(appearance = it.appearance.copy(language = tags[i])) }
     }
 }
 
 /** 首页「光标」一行的值：「块 · 闪烁」。 */
-internal fun cursorLabel(s: Settings): String {
-    val shape = when (s.terminal.cursorStyle) {
-        Settings.CursorStyle.AUTO -> "自动"
-        Settings.CursorStyle.BLOCK -> "块"
-        Settings.CursorStyle.SOFT -> "柔和"
-        Settings.CursorStyle.BAR -> "竖线"
-        Settings.CursorStyle.UNDERLINE -> "下划线"
-    }
-    return if (s.terminal.cursorBlink) "$shape · 闪烁" else shape
+internal fun SettingsActivity.cursorLabel(s: Settings): String {
+    val shape = getString(
+        when (s.terminal.cursorStyle) {
+            Settings.CursorStyle.AUTO -> R.string.home_cursor_auto
+            Settings.CursorStyle.BLOCK -> R.string.home_cursor_block
+            Settings.CursorStyle.SOFT -> R.string.home_cursor_soft
+            Settings.CursorStyle.BAR -> R.string.home_cursor_bar
+            Settings.CursorStyle.UNDERLINE -> R.string.home_cursor_underline
+        }
+    )
+    return if (s.terminal.cursorBlink) getString(R.string.home_cursor_blink_fmt, shape) else shape
 }
 
 /** 首页「字体」一行的值：「JetBrains Mono · 11」或导入的字体名。 */
@@ -77,125 +106,135 @@ internal fun SettingsActivity.fontLabel(s: Settings): String {
 }
 
 /** 首页「键盘与输入」一行的值：「实体键盘」或「编程 · 自动实体」。 */
-internal fun keyboardLabel(s: Settings): String = when {
-    s.keyboard.layout == Settings.KeyboardLayout.PHYSICAL -> "实体键盘"
-    s.keyboard.autoPhysicalKeyboard -> "编程 · 自动实体"
-    else -> "编程"
-}
+internal fun SettingsActivity.keyboardLabel(s: Settings): String = getString(
+    when {
+        s.keyboard.layout == Settings.KeyboardLayout.PHYSICAL -> R.string.home_kb_physical
+        s.keyboard.autoPhysicalKeyboard -> R.string.home_kb_coding_auto
+        else -> R.string.home_kb_coding
+    }
+)
 
 internal fun SettingsActivity.pickScrollback() {
     val cur = store.settings.value.terminal.scrollbackRows
-    val note = "新会话生效" + if (cur !in SCROLLBACK_CHOICES) "，当前 $cur 行（配置文件）" else ""
-    choose("回滚行数", note, SCROLLBACK_CHOICES.map { "$it 行" }, SCROLLBACK_CHOICES.indexOf(cur)) { i ->
+    val note = if (cur !in SCROLLBACK_CHOICES) getString(R.string.home_note_scrollback_custom, cur) else getString(R.string.home_note_new_sessions)
+    choose(getString(R.string.home_row_scrollback), note,
+        SCROLLBACK_CHOICES.map { resources.getQuantityString(R.plurals.home_rows, it, it) }, SCROLLBACK_CHOICES.indexOf(cur)) { i ->
         updateSettings { it.copy(terminal = it.terminal.copy(scrollbackRows = SCROLLBACK_CHOICES[i])) }
     }
 }
 
-private fun engineLabel(e: Settings.Engine): String = when (e) {
-    Settings.Engine.CLASSIC -> "经典"
-    Settings.Engine.NEW -> "新引擎"
-}
+private fun SettingsActivity.engineLabel(e: Settings.Engine): String = getString(
+    when (e) {
+        Settings.Engine.CLASSIC -> R.string.home_engine_classic
+        Settings.Engine.NEW -> R.string.home_engine_new
+    }
+)
 
 internal fun SettingsActivity.pickEngine() {
     val choices = listOf(Settings.Engine.CLASSIC, Settings.Engine.NEW)
-    val labels = listOf("经典（Termux）", "新引擎（libghostty）")
+    val labels = listOf(getString(R.string.home_engine_classic_full), getString(R.string.home_engine_new_full))
     val cur = store.settings.value.terminal.engine
-    choose("终端引擎", "新会话生效", labels, choices.indexOf(cur)) { i ->
+    choose(getString(R.string.home_row_engine), getString(R.string.home_note_new_sessions), labels, choices.indexOf(cur)) { i ->
         updateSettings { it.copy(terminal = it.terminal.copy(engine = choices[i])) }
     }
 }
 
 /** 一条可搜索的设置项：[path] 是它在哪一页，点了执行 [action]。 */
 private class Entry(
-    val title: String,
-    val path: String,
+    val title: Int,
+    val path: IntArray,
     val keywords: String = "",
     val todo: Boolean = false,
     val action: (SettingsActivity.() -> Unit)? = null,
 )
 
-/** 跳到 [screen]；[anchor] 不为空时滚到那一节（分组标题的 tag 是「section:标题」）。 */
-private fun go(screen: Screen, anchor: String? = null): SettingsActivity.() -> Unit = { push(screen, anchor) }
+/** 跳到 [screen]；[anchorRes] 不为空时滚到那一节（tag 是「section:」加该节标题，随语言取）。 */
+private fun go(screen: Screen, anchorRes: Int? = null): SettingsActivity.() -> Unit =
+    { push(screen, anchorRes?.let { "section:" + getString(it) }) }
 
 /** 所有页面里的设置项（包括还没做的），文案和各页一致。 */
 private val ENTRIES = listOf(
-    Entry("终端引擎", "终端", "engine ghostty libghostty termux 渲染 经典 新") { pickEngine() },
-    Entry("提示符样式", "终端", "prompt ps1", todo = true),
-    Entry("布局", "终端", "标签 分屏 tab split", todo = true),
-    Entry("回滚行数", "终端", "scrollback 历史 行数") { pickScrollback() },
+    Entry(R.string.home_row_engine, intArrayOf(R.string.home_sec_terminal), "engine ghostty libghostty termux 渲染 经典 新") { pickEngine() },
+    Entry(R.string.home_row_prompt, intArrayOf(R.string.home_sec_terminal), "prompt ps1", todo = true),
+    Entry(R.string.home_row_layout, intArrayOf(R.string.home_sec_terminal), "标签 分屏 tab split", todo = true),
+    Entry(R.string.home_row_scrollback, intArrayOf(R.string.home_sec_terminal), "scrollback 历史 行数") { pickScrollback() },
 
-    Entry("主题与配色", "外观与输入", "主题 配色 tokyo night storm moon day 深色 浅色 theme", action = go(Screen.APPEARANCE)),
-    Entry("导入配色方案", "外观与输入 › 主题与配色", "导入 配色 iterm alacritty scheme", todo = true),
-    Entry("强调色", "外观与输入 › 主题与配色", "miku accent 自定义 跟随主题 取色 调色 rgb hsv 色相 饱和度 亮度 十六进制 hex 最近使用 picker",
-        action = go(Screen.APPEARANCE, "section:强调色")),
-    Entry("终端 16 色", "外观与输入 › 主题与配色", "颜色 色板 ansi color 十六进制 hex 背景 文字 光标颜色 background foreground cursor", action = go(Screen.APPEARANCE)),
-    Entry("24 位真彩色", "外观与输入 › 主题与配色 › 颜色深度", "颜色深度 真彩色 truecolor 24-bit 24bit rgb colorterm 256 色",
-        action = go(Screen.APPEARANCE, "section:颜色深度")),
-    Entry("背景", "外观与输入 › 主题与配色", "纯色 图片 透明 background wallpaper", action = go(Screen.APPEARANCE, "section:背景")),
-    Entry("不透明度", "外观与输入 › 主题与配色 › 背景", "背景 透明 opacity", todo = true),
-    Entry("光标", "外观与输入", "cursor 光标", action = go(Screen.CURSOR)),
-    Entry("光标形状", "外观与输入 › 光标", "cursor 块 竖线 下划线 柔和 自动 decscusr", action = go(Screen.CURSOR)),
-    Entry("光标闪烁", "外观与输入 › 光标", "cursor blink 闪烁 周期 速度", action = go(Screen.CURSOR, "section:闪烁")),
-    Entry("移动动画与拖尾", "外观与输入 › 光标", "cursor 拖尾 移动动画 trail animation", action = go(Screen.CURSOR, "section:移动")),
-    Entry("光标特效与光晕", "外观与输入 › 光标", "cursor 特效 彩虹 脉冲 光晕 glow rainbow pulse", action = go(Screen.CURSOR, "section:特效")),
-    Entry("光标颜色", "外观与输入 › 光标", "cursor color 光标颜色", action = go(Screen.CURSOR, "section:颜色")),
-    Entry("字体", "外观与输入", "font jetbrains mono nerd", action = go(Screen.FONT)),
-    Entry("字号", "外观与输入 › 字体", "font size 大小 缩放", action = go(Screen.FONT)),
-    Entry("导入字体", "外观与输入 › 字体", "ttf otf nerd font", action = go(Screen.FONT)),
-    Entry("键盘与输入", "外观与输入", "keyboard 键盘 输入", action = go(Screen.KEYBOARD)),
-    Entry("功能键行", "外观与输入 › 键盘与输入", "esc ctrl alt extra keys", action = go(Screen.KEYBOARD)),
-    Entry("键盘布局", "外观与输入 › 键盘与输入", "qwerty 紧凑 实体键盘 物理键盘", action = go(Screen.KEYBOARD, "section:布局")),
-    Entry("实体键盘", "外观与输入 › 键盘与输入", "physical external 外接 蓝牙 usb pogo 功能键行", action = go(Screen.KEYBOARD, "section:布局")),
-    Entry("外置键盘", "外观与输入 › 键盘与输入", "实体键盘 蓝牙 usb 自动切换 autoPhysicalKeyboard", action = go(Screen.KEYBOARD, "section:外置键盘")),
-    Entry("CapsLock 映射", "外观与输入 › 键盘与输入 › 外置键盘", "capslock 大写锁定 ctrl esc 映射", action = go(Screen.KEYBOARD, "section:外置键盘")),
-    Entry("Meta / Win 键", "外观与输入 › 键盘与输入 › 外置键盘", "meta super win cmd alt 映射", action = go(Screen.KEYBOARD, "section:外置键盘")),
-    Entry("右 Alt 作 AltGr", "外观与输入 › 键盘与输入 › 外置键盘", "altgr right alt 组合键 特殊字符", action = go(Screen.KEYBOARD, "section:外置键盘")),
-    Entry("返回键映射为 Esc", "外观与输入 › 键盘与输入 › 外置键盘", "back escape esc 返回键", action = go(Screen.KEYBOARD, "section:外置键盘")),
-    Entry("平板快捷键", "外观与输入 › 键盘与输入 › 外置键盘", "shortcuts 快捷键 复制 粘贴 缩放 标签", action = go(Screen.KEYBOARD, "section:外置键盘")),
-    Entry("屏蔽系统输入法", "外观与输入 › 键盘与输入", "ime 系统键盘 输入法", action = go(Screen.KEYBOARD)),
-    Entry("按键预览", "外观与输入 › 键盘与输入", "key preview popup 气泡 弹出 放大", action = go(Screen.KEYBOARD)),
-    Entry("键盘字体", "外观与输入 › 键盘与输入", "roboto bold 粗体 大写 keyboard font 键名", action = go(Screen.KEYBOARD)),
-    Entry("按键振动", "外观与输入 › 键盘与输入", "haptics 震动 振动", action = go(Screen.KEYBOARD)),
-    Entry("打开 App 时展开键盘", "外观与输入 › 键盘与输入", "keyboard 启动 展开", action = go(Screen.KEYBOARD)),
-    Entry("输入方案（librime）", "外观与输入 › 键盘与输入", "中文 拼音 rime 词库", todo = true),
-    Entry("候选词位置", "外观与输入 › 键盘与输入", "候选 中文", todo = true),
-    Entry("剪贴板预览", "外观与输入 › 键盘与输入", "粘贴 预览 多行 clipboard paste 语音 voice", todo = true),
+    Entry(R.string.home_row_theme, intArrayOf(R.string.home_sec_appearance), "主题 主題 配色 tokyo night storm moon day 深色 浅色 theme", action = go(Screen.APPEARANCE)),
+    Entry(R.string.home_e_import_scheme, intArrayOf(R.string.home_sec_appearance, R.string.home_row_theme), "导入 配色 iterm alacritty scheme", todo = true),
+    Entry(R.string.home_e_accent, intArrayOf(R.string.home_sec_appearance, R.string.home_row_theme), "miku accent 自定义 跟随主题 取色 调色 rgb hsv 色相 饱和度 亮度 十六进制 hex 最近使用 picker",
+        action = go(Screen.APPEARANCE, R.string.appearance_section_accent)),
+    Entry(R.string.home_e_ansi16, intArrayOf(R.string.home_sec_appearance, R.string.home_row_theme), "颜色 色板 ansi color 十六进制 hex 背景 文字 光标颜色 background foreground cursor", action = go(Screen.APPEARANCE)),
+    Entry(R.string.home_e_truecolor, intArrayOf(R.string.home_sec_appearance, R.string.home_row_theme, R.string.home_p_depth), "颜色深度 真彩色 truecolor 24-bit 24bit rgb colorterm 256 色",
+        action = go(Screen.APPEARANCE, R.string.appearance_section_color_depth)),
+    Entry(R.string.home_e_background, intArrayOf(R.string.home_sec_appearance, R.string.home_row_theme), "纯色 图片 透明 background wallpaper", action = go(Screen.APPEARANCE, R.string.appearance_section_background)),
+    Entry(R.string.home_e_opacity, intArrayOf(R.string.home_sec_appearance, R.string.home_row_theme, R.string.home_e_background), "背景 透明 opacity", todo = true),
+    Entry(R.string.home_row_cursor, intArrayOf(R.string.home_sec_appearance), "cursor 光标 游標", action = go(Screen.CURSOR)),
+    Entry(R.string.home_e_cursor_shape, intArrayOf(R.string.home_sec_appearance, R.string.home_row_cursor), "cursor 游標 块 塊 竖线 豎線 下划线 下劃線 下划线 柔和 自动 decscusr", action = go(Screen.CURSOR)),
+    Entry(R.string.home_e_cursor_blink, intArrayOf(R.string.home_sec_appearance, R.string.home_row_cursor), "cursor blink 闪烁 閃爍 周期 速度", action = go(Screen.CURSOR, R.string.appearance_section_blink)),
+    Entry(R.string.home_e_cursor_anim, intArrayOf(R.string.home_sec_appearance, R.string.home_row_cursor), "cursor 拖尾 移动动画 trail animation", action = go(Screen.CURSOR, R.string.appearance_section_move)),
+    Entry(R.string.home_e_cursor_fx, intArrayOf(R.string.home_sec_appearance, R.string.home_row_cursor), "cursor 特效 彩虹 脉冲 光晕 glow rainbow pulse", action = go(Screen.CURSOR, R.string.appearance_section_effect)),
+    Entry(R.string.home_e_cursor_color, intArrayOf(R.string.home_sec_appearance, R.string.home_row_cursor), "cursor color 光标颜色", action = go(Screen.CURSOR, R.string.appearance_section_color)),
+    Entry(R.string.home_row_font, intArrayOf(R.string.home_sec_appearance), "font jetbrains mono nerd", action = go(Screen.FONT)),
+    Entry(R.string.home_e_font_size, intArrayOf(R.string.home_sec_appearance, R.string.home_row_font), "font size 大小 缩放", action = go(Screen.FONT)),
+    Entry(R.string.home_e_import_font, intArrayOf(R.string.home_sec_appearance, R.string.home_row_font), "ttf otf nerd font", action = go(Screen.FONT)),
+    Entry(R.string.home_row_keyboard, intArrayOf(R.string.home_sec_appearance), "keyboard 键盘 鍵盤 输入 輸入", action = go(Screen.KEYBOARD)),
+    Entry(R.string.home_e_fkeys, intArrayOf(R.string.home_sec_appearance, R.string.home_row_keyboard), "esc ctrl alt extra keys", action = go(Screen.KEYBOARD)),
+    Entry(R.string.home_e_kb_layout, intArrayOf(R.string.home_sec_appearance, R.string.home_row_keyboard), "qwerty 紧凑 实体键盘 物理键盘", action = go(Screen.KEYBOARD, R.string.session_layout)),
+    Entry(R.string.home_e_physical_kb, intArrayOf(R.string.home_sec_appearance, R.string.home_row_keyboard), "physical external 外接 蓝牙 usb pogo 功能键行", action = go(Screen.KEYBOARD, R.string.session_layout)),
+    Entry(R.string.home_e_external_kb, intArrayOf(R.string.home_sec_appearance, R.string.home_row_keyboard), "实体键盘 蓝牙 usb 自动切换 autoPhysicalKeyboard", action = go(Screen.KEYBOARD, R.string.session_external)),
+    Entry(R.string.home_e_capslock, intArrayOf(R.string.home_sec_appearance, R.string.home_row_keyboard, R.string.home_e_external_kb), "capslock 大写锁定 ctrl esc 映射", action = go(Screen.KEYBOARD, R.string.session_external)),
+    Entry(R.string.home_e_meta, intArrayOf(R.string.home_sec_appearance, R.string.home_row_keyboard, R.string.home_e_external_kb), "meta super win cmd alt 映射", action = go(Screen.KEYBOARD, R.string.session_external)),
+    Entry(R.string.home_e_altgr, intArrayOf(R.string.home_sec_appearance, R.string.home_row_keyboard, R.string.home_e_external_kb), "altgr right alt 组合键 特殊字符", action = go(Screen.KEYBOARD, R.string.session_external)),
+    Entry(R.string.home_e_back_esc, intArrayOf(R.string.home_sec_appearance, R.string.home_row_keyboard, R.string.home_e_external_kb), "back escape esc 返回键", action = go(Screen.KEYBOARD, R.string.session_external)),
+    Entry(R.string.home_e_tablet_keys, intArrayOf(R.string.home_sec_appearance, R.string.home_row_keyboard, R.string.home_e_external_kb), "shortcuts 快捷键 复制 粘贴 缩放 标签", action = go(Screen.KEYBOARD, R.string.session_external)),
+    Entry(R.string.home_e_block_ime, intArrayOf(R.string.home_sec_appearance, R.string.home_row_keyboard), "ime 系统键盘 输入法", action = go(Screen.KEYBOARD)),
+    Entry(R.string.home_e_key_preview, intArrayOf(R.string.home_sec_appearance, R.string.home_row_keyboard), "key preview popup 气泡 弹出 放大", action = go(Screen.KEYBOARD)),
+    Entry(R.string.home_e_kb_font, intArrayOf(R.string.home_sec_appearance, R.string.home_row_keyboard), "roboto bold 粗体 大写 keyboard font 键名", action = go(Screen.KEYBOARD)),
+    Entry(R.string.home_e_haptics, intArrayOf(R.string.home_sec_appearance, R.string.home_row_keyboard), "haptics 震动 振动", action = go(Screen.KEYBOARD)),
+    Entry(R.string.home_e_open_kb, intArrayOf(R.string.home_sec_appearance, R.string.home_row_keyboard), "keyboard 启动 展开", action = go(Screen.KEYBOARD)),
+    Entry(R.string.home_e_rime, intArrayOf(R.string.home_sec_appearance, R.string.home_row_keyboard), "中文 拼音 rime 词库", todo = true),
+    Entry(R.string.home_e_candidates, intArrayOf(R.string.home_sec_appearance, R.string.home_row_keyboard), "候选 中文", todo = true),
+    Entry(R.string.home_e_clip_preview, intArrayOf(R.string.home_sec_appearance, R.string.home_row_keyboard), "粘贴 预览 多行 clipboard paste 语音 voice", todo = true),
 
-    Entry("会话守护", "会话", "daemon 后台 守护", action = go(Screen.DAEMON)),
-    Entry("关闭界面后继续运行", "会话 › 会话守护", "后台 keep running", action = go(Screen.DAEMON)),
-    Entry("重启后恢复会话", "会话 › 会话守护", "restore 恢复", todo = true),
-    Entry("恢复 Agent 对话", "会话 › 会话守护", "agent 恢复", todo = true),
-    Entry("从电脑浏览器接入", "会话 › 会话守护", "共享 浏览器 tailscale 局域网", todo = true),
-    Entry("自动化与 CLI", "会话", "antty cli 命令 自动化 run split capture events") { push(Screen.DAEMON, CLI_ANCHOR) },
-    Entry("环境与插件", "会话", "linux debian trixie apt glibc proot 发行版 rootfs 环境 插件", action = go(Screen.ENV)),
-    Entry("SSH 主机与密钥", "会话", "ssh key 密钥 主机", todo = true),
-    Entry("Android Shell", "会话 › 环境与插件", "插件 shell", todo = true),
-    Entry("虚拟机", "会话 › 环境与插件", "avf vm 插件", todo = true),
+    Entry(R.string.home_row_daemon, intArrayOf(R.string.home_sec_session), "daemon 后台 背景 守护 守護", action = go(Screen.DAEMON)),
+    Entry(R.string.home_e_keep_running, intArrayOf(R.string.home_sec_session, R.string.home_row_daemon), "后台 keep running", action = go(Screen.DAEMON)),
+    Entry(R.string.home_e_restore, intArrayOf(R.string.home_sec_session, R.string.home_row_daemon), "restore 恢复", todo = true),
+    Entry(R.string.home_e_resume_agent, intArrayOf(R.string.home_sec_session, R.string.home_row_daemon), "agent 恢复", todo = true),
+    Entry(R.string.home_e_browser, intArrayOf(R.string.home_sec_session, R.string.home_row_daemon), "共享 浏览器 tailscale 局域网", todo = true),
+    Entry(R.string.home_row_cli, intArrayOf(R.string.home_sec_session), "antty cli 命令 自动化 run split capture events") { push(Screen.DAEMON, CLI_ANCHOR) },
+    Entry(R.string.home_row_env, intArrayOf(R.string.home_sec_session), "linux debian trixie apt glibc proot 发行版 rootfs 环境 插件", action = go(Screen.ENV)),
+    Entry(R.string.home_row_ssh, intArrayOf(R.string.home_sec_session), "ssh key 密钥 主机", todo = true),
+    Entry(R.string.home_e_android_shell, intArrayOf(R.string.home_sec_session, R.string.home_row_env), "插件 shell", todo = true),
+    Entry(R.string.home_e_vm, intArrayOf(R.string.home_sec_session, R.string.home_row_env), "avf vm 插件", todo = true),
 
-    Entry("权限与桥接", "系统", "su adb root 桥接 审批 权限", action = go(Screen.BRIDGE)),
-    Entry("Root 桥接", "系统 › 权限与桥接", "su root", action = go(Screen.BRIDGE)),
-    Entry("ADB 桥接", "系统 › 权限与桥接", "adb 无线调试", todo = true),
-    Entry("已记住的授权", "系统 › 权限与桥接", "撤销 记住 授权 grant", action = go(Screen.BRIDGE)),
-    Entry("等待批准超时", "系统 › 权限与桥接", "超时 timeout 审批", action = go(Screen.BRIDGE)),
-    Entry("允许记住为「全局」", "系统 › 权限与桥接", "全局 global 危险", action = go(Screen.BRIDGE)),
-    Entry("后台运行策略 · 电池优化", "系统 › 权限与桥接", "电池 battery 后台", action = go(Screen.BRIDGE)),
-    Entry("存储", "系统 › 权限与桥接", "storage 文件 sdcard 共享存储", todo = true),
-    Entry("打开配置文件", "系统", "settings.json config 配置") { openConfig() },
-    Entry("环境检查与修复", "系统", "dpkg apt 损坏 修复 检查 体检 status status-old dpkg-tmp 重装 reinstall configure doctor repair",
+    Entry(R.string.home_row_bridge, intArrayOf(R.string.home_sec_system), "su adb root 桥接 橋接 审批 批准 权限 權限", action = go(Screen.BRIDGE)),
+    Entry(R.string.home_e_root_bridge, intArrayOf(R.string.home_sec_system, R.string.home_row_bridge), "su root", action = go(Screen.BRIDGE)),
+    Entry(R.string.home_e_adb_bridge, intArrayOf(R.string.home_sec_system, R.string.home_row_bridge), "adb 无线调试", todo = true),
+    Entry(R.string.home_e_grants, intArrayOf(R.string.home_sec_system, R.string.home_row_bridge), "撤销 撤銷 记住 記住 授权 授權 grant", action = go(Screen.BRIDGE)),
+    Entry(R.string.home_e_timeout, intArrayOf(R.string.home_sec_system, R.string.home_row_bridge), "超时 逾時 timeout 审批", action = go(Screen.BRIDGE)),
+    Entry(R.string.home_e_allow_global, intArrayOf(R.string.home_sec_system, R.string.home_row_bridge), "全局 全域 global 危险", action = go(Screen.BRIDGE)),
+    Entry(R.string.home_e_battery, intArrayOf(R.string.home_sec_system, R.string.home_row_bridge), "电池 電池 battery 后台 背景", action = go(Screen.BRIDGE)),
+    Entry(R.string.home_e_storage, intArrayOf(R.string.home_sec_system, R.string.home_row_bridge), "storage 文件 sdcard 共享存储", todo = true),
+    Entry(R.string.home_row_config, intArrayOf(R.string.home_sec_system), "settings.json config 配置 設定檔") { openConfig() },
+    Entry(R.string.home_row_repair, intArrayOf(R.string.home_sec_system), "dpkg apt 损坏 損壞 修复 修復 检查 檢查 体检 status status-old dpkg-tmp 重装 reinstall configure doctor repair",
         action = go(Screen.REPAIR)),
 )
 
 private fun SettingsActivity.buildSearchResults(body: LinearLayout) {
     val q = query.lowercase()
-    val hits = ENTRIES.filter { e -> listOf(e.title, e.path, e.keywords).any { q in it.lowercase() } }
-    section(body, "搜索结果")
+    val hits = ENTRIES.filter { e ->
+        val title = getString(e.title)
+        val path = e.path.joinToString(" › ") { getString(it) }
+        listOf(title, path, e.keywords).any { q in it.lowercase() }
+    }
+    section(body, getString(R.string.home_search_results))
     if (hits.isEmpty()) {
-        body.addView(text("没有找到「$query」相关的设置", 14f, Palette.TEXT_DIM), lp(top = dp(8), start = dp(4)))
+        body.addView(text(getString(R.string.home_search_empty, query), 14f, Palette.TEXT_DIM), lp(top = dp(8), start = dp(4)))
         return
     }
     group(body).let { g ->
         hits.forEach { e ->
-            addRow(g, row(e.title, subtitle = e.path, todo = e.todo) { e.action?.invoke(this) })
+            addRow(g, row(getString(e.title), subtitle = e.path.joinToString(" › ") { getString(it) }, todo = e.todo) { e.action?.invoke(this) })
         }
     }
 }

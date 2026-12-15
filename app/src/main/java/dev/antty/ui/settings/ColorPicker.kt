@@ -17,6 +17,7 @@ import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction
 import android.widget.SeekBar
+import dev.antty.R
 import dev.antty.ui.Palette
 import dev.antty.ui.dp
 import kotlin.math.roundToInt
@@ -190,7 +191,7 @@ internal class SvSquare(context: Context, private val hsv: Hsv, private val list
             KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
                 if (event.repeatCount == 0) {
                     editingValue = !editingValue
-                    announceForAccessibility(if (editingValue) "调亮度：上下键" else "结束调亮度")
+                    announceForAccessibility(context.getString(if (editingValue) R.string.appearance_a11y_brightness_on else R.string.appearance_a11y_brightness_off))
                     invalidate()
                 }
                 return true
@@ -208,10 +209,10 @@ internal class SvSquare(context: Context, private val hsv: Hsv, private val list
 
     private fun percent(f: Float) = (f * 100).roundToInt()
 
-    private fun stateText() = "饱和度 ${percent(hsv.s)}%，亮度 ${percent(hsv.v)}%"
+    private fun stateText() = context.getString(R.string.appearance_sv_state, percent(hsv.s), percent(hsv.v))
 
     private fun updateDescription() {
-        contentDescription = "饱和度与亮度"
+        contentDescription = context.getString(R.string.appearance_sv_cd)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) stateDescription = stateText()
     }
 
@@ -219,11 +220,11 @@ internal class SvSquare(context: Context, private val hsv: Hsv, private val list
         super.onInitializeAccessibilityNodeInfo(info)
         info.className = SeekBar::class.java.name
         info.rangeInfo = AccessibilityNodeInfo.RangeInfo.obtain(AccessibilityNodeInfo.RangeInfo.RANGE_TYPE_PERCENT, 0f, 100f, hsv.s * 100)
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) info.contentDescription = "饱和度与亮度，" + stateText()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) info.contentDescription = context.getString(R.string.appearance_sv_cd_state, stateText())
         if (hsv.s < 1f) info.addAction(AccessibilityAction.ACTION_SCROLL_FORWARD)
         if (hsv.s > 0f) info.addAction(AccessibilityAction.ACTION_SCROLL_BACKWARD)
-        if (hsv.v < 1f) info.addAction(AccessibilityAction(ACTION_VALUE_UP, "亮度调高"))
-        if (hsv.v > 0f) info.addAction(AccessibilityAction(ACTION_VALUE_DOWN, "亮度调低"))
+        if (hsv.v < 1f) info.addAction(AccessibilityAction(ACTION_VALUE_UP, context.getString(R.string.appearance_brightness_up)))
+        if (hsv.v > 0f) info.addAction(AccessibilityAction(ACTION_VALUE_DOWN, context.getString(R.string.appearance_brightness_down)))
     }
 
     override fun performAccessibilityAction(action: Int, arguments: Bundle?): Boolean {
@@ -341,7 +342,7 @@ internal class HueBar(context: Context, private val hsv: Hsv, private val listen
     private fun stateText() = "${hsv.h.roundToInt()}°"
 
     private fun updateDescription() {
-        contentDescription = "色相"
+        contentDescription = context.getString(R.string.appearance_hue_cd)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) stateDescription = stateText()
     }
 
@@ -349,7 +350,7 @@ internal class HueBar(context: Context, private val hsv: Hsv, private val listen
         super.onInitializeAccessibilityNodeInfo(info)
         info.className = SeekBar::class.java.name
         info.rangeInfo = AccessibilityNodeInfo.RangeInfo.obtain(AccessibilityNodeInfo.RangeInfo.RANGE_TYPE_FLOAT, 0f, 360f, hsv.h)
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) info.contentDescription = "色相，" + stateText()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) info.contentDescription = context.getString(R.string.appearance_hue_cd_state, stateText())
         if (hsv.h < 360f) info.addAction(AccessibilityAction.ACTION_SCROLL_FORWARD)
         if (hsv.h > 0f) info.addAction(AccessibilityAction.ACTION_SCROLL_BACKWARD)
     }
@@ -360,7 +361,7 @@ internal class HueBar(context: Context, private val hsv: Hsv, private val listen
             AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD -> step(-A11Y_STEP)
             else -> return super.performAccessibilityAction(action, arguments)
         }
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) announceForAccessibility("色相 " + stateText())
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) announceForAccessibility(context.getString(R.string.appearance_hue_announce, stateText()))
         return true
     }
 

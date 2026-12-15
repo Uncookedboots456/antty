@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name" translatable="false">antty</string>
+    <string name="installing">正在準備 Linux 環境…</string>
+    <string name="unsupported_abi">這台裝置不是 arm64，暫不支援 Linux 環境</string>
+    <string name="install_failed">Linux 環境安裝失敗：%1$s</string>
+    <plurals name="session_notification">
+        <item quantity="other">%1$d 個工作階段執行中</item>
+    </plurals>
+    <string name="approval_title">需要你批准</string>
+    <string name="approve_once">允許一次</string>
+    <string name="approve_session">允許並記住（此工作階段）</string>
+    <string name="deny">拒絕</string>
+</resources>

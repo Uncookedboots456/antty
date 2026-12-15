@@ -104,6 +104,8 @@ data class Settings(
          * 不认识的键和不合法的颜色在 [normalized] 里丢掉。
          */
         val colors: Map<String, String> = emptyMap(),
+        /** 界面语言：`system`（默认，跟随系统）、`en`、`zh-Hans`、`zh-Hant`；别的值读成 `system`。 */
+        val language: String = LANGUAGE_SYSTEM,
     )
 
     /**
@@ -192,6 +194,7 @@ data class Settings(
         appearance = appearance.copy(
             accentColor = normalizeHexColor(appearance.accentColor) ?: DEFAULT_ACCENT_COLOR,
             accentHistory = normalizeAccentHistory(appearance.accentHistory),
+            language = appearance.language.takeIf { it in LANGUAGES } ?: LANGUAGE_SYSTEM,
             colors = appearance.colors
                 .filterKeys { it in COLOR_KEYS }
                 .mapNotNull { (k, v) -> parseHexColor(v)?.let { k to formatHexColor(it) } }
@@ -200,6 +203,8 @@ data class Settings(
     )
 
     companion object {
+        const val LANGUAGE_SYSTEM = "system"
+        val LANGUAGES = setOf(LANGUAGE_SYSTEM, "en", "zh-Hans", "zh-Hant")
         const val FONT_BUILTIN = "builtin"
         const val SCROLLBACK_MIN = 100
         const val SCROLLBACK_MAX = 50000

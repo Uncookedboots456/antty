@@ -180,21 +180,21 @@ class RootfsInstaller(private val dirs: SandboxDirs) {
 
             val extra = oldInstalled.filter { !it.essential && it.name !in newBaseNames }.map { it.name }
             val base = oldInstalled.filter { it.essential || it.name in newBaseNames }.map { it.name }
-            val fromLabel = oldVersion.ifBlank { distro ?: "未知版本" }
+            val fromLabel = oldVersion.ifBlank { distro ?: "unknown version" }
 
             val content = buildString {
-                append("# antty 系统升级旧环境已安装包清单\n")
-                append("# 原环境版本：").append(fromLabel).append(" -> 新环境版本：").append(BUNDLED_VERSION).append('\n')
-                append("# 说明：系统升级后 /usr、/etc、/var 等系统层已按新镜像重建，原 /root 主目录已保留。\n")
-                append("# 此前通过 apt 安装的系统软件包不会自动迁移，可执行以下命令按需恢复：\n")
-                append("#   apt update && apt install -y <包名...>\n")
-                append("# 全部已安装包共 ").append(oldInstalled.size).append(" 个（已去重排序）。\n")
+                append("# antty: packages installed in the previous environment\n")
+                append("# Previous version: ").append(fromLabel).append(" -> new version: ").append(BUNDLED_VERSION).append('\n')
+                append("# The system layer (/usr, /etc, /var ...) was rebuilt from the new image; the old /root home directory was kept.\n")
+                append("# Packages installed earlier with apt are not migrated automatically. To restore them as needed, run:\n")
+                append("#   apt update && apt install -y <package...>\n")
+                append("# ").append(oldInstalled.size).append(" installed packages in total (deduplicated, sorted).\n")
                 if (extra.isNotEmpty()) {
-                    append("\n# === 非 Essential / 扩展软件包（").append(extra.size).append(" 个） ===\n")
+                    append("\n# === Non-essential / extra packages (").append(extra.size).append(") ===\n")
                     for (name in extra) append(name).append('\n')
                 }
                 if (base.isNotEmpty()) {
-                    append("\n# === Essential / 基础软件包（").append(base.size).append(" 个） ===\n")
+                    append("\n# === Essential / base packages (").append(base.size).append(") ===\n")
                     for (name in base) append(name).append('\n')
                 }
             }
@@ -358,7 +358,7 @@ class RootfsInstaller(private val dirs: SandboxDirs) {
         RootPath.writeText(
             root, "etc/apt/apt.conf.d/99antty-proot",
             """
-            |// antty（RootfsInstaller 写入）：proot 的 root 是假的，apt 降权成 _apt 没有意义，下载直接以假 root 进行
+            |// antty (written by RootfsInstaller): the root under proot is fake, so dropping apt to _apt is pointless; downloads run as the fake root
             |APT::Sandbox::User "root";
             |""".trimMargin(),
         )
@@ -407,11 +407,11 @@ class RootfsInstaller(private val dirs: SandboxDirs) {
         val DIVERTED = listOf("/usr/bin/su", "/usr/bin/adb")
 
         internal val PROFILE = """
-            |# antty（RootfsInstaller 写入，重装环境时会覆盖）：登录 shell 的提示符和提示。
-            |# /etc/profile 在 bash.bashrc 之后才读这里，所以这里的 PS1 生效。不 export：/bin/sh 是 dash，认不得 \w。
+            |# antty (written by RootfsInstaller, overwritten when the environment is reinstalled): prompt and hints for login shells.
+            |# /etc/profile reads this after bash.bashrc, so this PS1 wins. Not exported: /bin/sh is dash, which does not understand \w.
             |if [ -n "${'$'}{BASH_VERSION-}" ]; then
             |  PS1='\w \$ '
-            |  # Debian slim 很精简（没有 vi、nano、curl）。找不到命令时提示用 apt 装；装了 command-not-found 包就用它的。
+            |  # Debian slim is minimal (no vi, nano, curl). On a missing command, suggest installing it with apt; the command-not-found package takes over if installed.
             |  if ! declare -F command_not_found_handle >/dev/null; then
             |    command_not_found_handle() {
             |      local pkg
@@ -424,18 +424,18 @@ class RootfsInstaller(private val dirs: SandboxDirs) {
             |        ip) pkg=iproute2 ;;
             |        *) pkg="${'$'}1" ;;
             |      esac
-            |      printf 'bash: %s: 找不到命令。可以试试：apt update && apt install -y %s\n' "${'$'}1" "${'$'}pkg" >&2
+            |      printf 'bash: %s: command not found. Try: apt update && apt install -y %s\n' "${'$'}1" "${'$'}pkg" >&2
             |      return 127
             |    }
             |  fi
             |else
             |  PS1='$ '
             |fi
-            |# 提示只给交互式 shell：Agent 常用 bash -lc '命令' 跑命令（非交互的登录 shell），打出来会混进命令的输出
+            |# Hints only for interactive shells: agents often run bash -lc 'command' (a non-interactive login shell), and the hints would mix into the command output
             |case "${'$'}-" in *i*)
             |  if [ -z "${'$'}{ANTTY_QUIET-}" ]; then
-            |    [ -f "${'$'}HOME/AGENTS.md" ] && echo "antty: 环境说明见 ~/AGENTS.md，桥接命令用 antty --help"
-            |    [ -d "${'$'}HOME/${oldHomeName("alpine")}" ] && echo "antty: 换成 Debian 之前的主目录在 ~/${oldHomeName("alpine")}"
+            |    [ -f "${'$'}HOME/AGENTS.md" ] && echo "antty: see ~/AGENTS.md for this environment; bridge commands: antty --help"
+            |    [ -d "${'$'}HOME/${oldHomeName("alpine")}" ] && echo "antty: the home directory from before Debian is in ~/${oldHomeName("alpine")}"
             |  fi
             |esac
             |true

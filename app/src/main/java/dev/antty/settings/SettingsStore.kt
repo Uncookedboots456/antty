@@ -30,6 +30,13 @@ import java.util.concurrent.TimeUnit
  * - 写：临时文件放在环境看不到的 `files/private/` 里，写好后 rename 过去。rename 替换的是目录项本身，
  *   就算 Agent 把 settings.json 换成指向 bridge.json 的符号链接，也只会替换掉这个链接，不会顺着它写到别处。
  */
+/** 配置文件的问题：种类 + 参数，由界面层查资源生成文字（这个类是纯 Kotlin，不碰资源）。 */
+data class ConfigError(val kind: Kind, val detail: String? = null, val limitKb: Int = 0) {
+    enum class Kind { EMPTY, SYMLINK, OPEN_FAILED, NOT_REGULAR, TOO_BIG, INVALID, WRITE_FAILED, READ_FAILED }
+}
+
+private class ConfigException(val error: ConfigError) : Exception(error.kind.name)
+
 class SettingsStore(filesDir: File) {
     val configDir = File(filesDir, "config")
     val configFile = File(configDir, CONFIG_NAME)
@@ -41,9 +48,9 @@ class SettingsStore(filesDir: File) {
     private val _settings = MutableStateFlow(Settings())
     val settings: StateFlow<Settings> = _settings.asStateFlow()
 
-    private val _error = MutableStateFlow<String?>(null)
+    private val _error = MutableStateFlow<ConfigError?>(null)
     /** 配置文件有问题时的说明（这时用的还是上一份能用的设置）；没问题时为 null。 */
-    val error: StateFlow<String?> = _error.asStateFlow()
+    val error: StateFlow<ConfigError?> = _error.asStateFlow()
 
     private val _bridge = MutableStateFlow(BridgeConfig())
     val bridge: StateFlow<BridgeConfig> = _bridge.asStateFlow()
@@ -83,18 +90,19 @@ class SettingsStore(filesDir: File) {
             readUntrusted(configFile)
         } catch (e: Exception) {
             Log.w(TAG, "读 settings.json 失败", e)
-            _error.value = e.message ?: e.javaClass.simpleName
+            _error.value = (e as? ConfigException)?.error
+                ?: ConfigError(ConfigError.Kind.READ_FAILED, e.message ?: e.javaClass.simpleName)
             return
         }
         if (text.isBlank()) {
-            _error.value = "配置文件是空的，没有生效。想恢复默认值，在设置页随便改一项就会重新写出完整的文件。"
+            _error.value = ConfigError(ConfigError.Kind.EMPTY)
             return
         }
         Settings.parse(text)
             .onSuccess { _settings.value = it; _error.value = null }
             .onFailure {
                 Log.w(TAG, "settings.json 格式错误，保留上一份设置", it)
-                _error.value = "配置文件格式错误，没有生效：" + (it.message?.lineSequence()?.firstOrNull() ?: it.javaClass.simpleName)
+                _error.value = ConfigError(ConfigError.Kind.INVALID, it.message?.lineSequence()?.firstOrNull() ?: it.javaClass.simpleName)
             }
     }
 
@@ -143,13 +151,13 @@ class SettingsStore(filesDir: File) {
             Os.open(f.path, OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW or OsConstants.O_NONBLOCK or OsConstants.O_CLOEXEC, 0)
         } catch (e: ErrnoException) {
             if (e.errno == OsConstants.ENOENT) return ""
-            if (e.errno == OsConstants.ELOOP) throw IllegalStateException("配置文件是符号链接，不读它。请换成普通文件。")
-            throw IllegalStateException("打不开配置文件：${e.message}")
+            if (e.errno == OsConstants.ELOOP) throw ConfigException(ConfigError(ConfigError.Kind.SYMLINK))
+            throw ConfigException(ConfigError(ConfigError.Kind.OPEN_FAILED, e.message))
         }
         try {
             val st = Os.fstat(fd)
-            if (!OsConstants.S_ISREG(st.st_mode)) throw IllegalStateException("配置文件不是普通文件，不读它。")
-            if (st.st_size > MAX_CONFIG_BYTES) throw IllegalStateException("配置文件太大（超过 ${MAX_CONFIG_BYTES / 1024} KB），不读它。")
+            if (!OsConstants.S_ISREG(st.st_mode)) throw ConfigException(ConfigError(ConfigError.Kind.NOT_REGULAR))
+            if (st.st_size > MAX_CONFIG_BYTES) throw ConfigException(ConfigError(ConfigError.Kind.TOO_BIG, limitKb = MAX_CONFIG_BYTES / 1024))
             FileInputStream(fd).use { input ->
                 val out = ByteArrayOutputStream()
                 val buf = ByteArray(8192)
@@ -157,7 +165,7 @@ class SettingsStore(filesDir: File) {
                     val n = input.read(buf)
                     if (n < 0) break
                     out.write(buf, 0, n)
-                    if (out.size() > MAX_CONFIG_BYTES) throw IllegalStateException("配置文件太大，不读它。")
+                    if (out.size() > MAX_CONFIG_BYTES) throw ConfigException(ConfigError(ConfigError.Kind.TOO_BIG, limitKb = MAX_CONFIG_BYTES / 1024))
                 }
                 return out.toString(Charsets.UTF_8.name())
             }
@@ -184,7 +192,7 @@ class SettingsStore(filesDir: File) {
             tmp = null
         } catch (e: Exception) {
             Log.e(TAG, "写 ${file.name} 失败", e)
-            if (file == configFile) _error.value = "写配置文件失败：${e.message}"
+            if (file == configFile) _error.value = ConfigError(ConfigError.Kind.WRITE_FAILED, e.message)
         } finally {
             tmp?.delete()
         }

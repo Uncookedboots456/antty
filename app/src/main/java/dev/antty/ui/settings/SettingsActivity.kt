@@ -27,7 +27,9 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import dev.antty.MainActivity
+import dev.antty.R
 import dev.antty.session.SessionManager
+import dev.antty.settings.ConfigError
 import dev.antty.settings.Settings
 import dev.antty.settings.SettingsStore
 import dev.antty.ui.Icon
@@ -42,16 +44,16 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 /** 设置里的各个页面，栈里放的就是它们。 */
-internal enum class Screen(val title: String) {
-    HOME("设置"),
-    APPEARANCE("主题与配色"),
-    FONT("字体"),
-    CURSOR("光标"),
-    KEYBOARD("键盘与输入"),
-    DAEMON("会话守护"),
-    ENV("环境与插件"),
-    BRIDGE("权限与桥接"),
-    REPAIR("环境检查与修复"),
+internal enum class Screen(val titleRes: Int) {
+    HOME(R.string.settings_title_home),
+    APPEARANCE(R.string.settings_title_appearance),
+    FONT(R.string.settings_title_font),
+    CURSOR(R.string.settings_title_cursor),
+    KEYBOARD(R.string.settings_title_keyboard),
+    DAEMON(R.string.settings_title_daemon),
+    ENV(R.string.settings_title_env),
+    BRIDGE(R.string.settings_title_bridge),
+    REPAIR(R.string.settings_title_repair),
 }
 
 /**
@@ -120,9 +122,17 @@ class SettingsActivity : Activity() {
     /** 字体页导入字体：选文件的请求码。 */
     internal val pickFontRequest = 41
 
+    override fun attachBaseContext(newBase: android.content.Context) {
+        super.attachBaseContext(dev.antty.ui.AppLocale.wrap(newBase))
+    }
+
+    /** 建界面时的界面语言；变了就重建（API 33 以下系统不会替我们重建）。 */
+    private var localeTag = ""
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         manager = SessionManager.get(this)
+        localeTag = dev.antty.ui.AppLocale.effectiveTag(this)
         val saved = savedInstanceState?.getStringArrayList(KEY_STACK)?.mapNotNull { n -> Screen.entries.firstOrNull { it.name == n } }
         stack += saved?.takeIf { it.isNotEmpty() && it.first() == Screen.HOME } ?: listOf(Screen.HOME)
         while (scrolls.size < stack.size) scrolls += 0
@@ -240,7 +250,7 @@ class SettingsActivity : Activity() {
         addView(ImageButton(context).apply {
             setImageDrawable(Icon(Icon.Kind.BACK, Palette.TEXT, dp(24)))
             scaleType = ImageView.ScaleType.CENTER
-            contentDescription = "返回"
+            contentDescription = getString(R.string.common_back)
             background = pressable(null, 12f)
             setOnClickListener { back() }
         }, lp(dp(44), dp(44)))
@@ -249,7 +259,7 @@ class SettingsActivity : Activity() {
     }
 
     private fun searchField(): EditText = EditText(this).apply {
-        hint = "搜索设置"
+        hint = getString(R.string.settings_search)
         textSize = 15f
         setTextColor(Palette.TEXT)
         setHintTextColor(Palette.TEXT_3)
@@ -262,7 +272,7 @@ class SettingsActivity : Activity() {
         setPadding(dp(14), 0, dp(14), 0)
         isSingleLine = true
         imeOptions = EditorInfo.IME_ACTION_SEARCH or EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN
-        contentDescription = "搜索设置"
+        contentDescription = getString(R.string.settings_search)
         setText(query)
         setOnFocusChangeListener { v, has ->
             background = if (has) rounded(Palette.RAISED, 12f, Palette.ACCENT_FG, strokeDp = 2f) else rounded(Palette.RAISED, 12f)
@@ -290,6 +300,7 @@ class SettingsActivity : Activity() {
         handler.post {
             renderQueued = false
             if (isDestroyed) return@post
+            if (Build.VERSION.SDK_INT < 33 && dev.antty.ui.AppLocale.effectiveTag(this) != localeTag) { recreate(); return@post }
             if (holdRender?.invoke() == true) { renderDeferred = true; return@post }
             renderDeferred = false
             if (Palette.version != builtVersion) build() else render()
@@ -329,7 +340,7 @@ class SettingsActivity : Activity() {
 
     /** 重画当前页：顶栏标题、首页的提示条和搜索框、内容区。默认保留滚动位置。 */
     private fun render(scrollY: Int = scroll.scrollY, focus: FocusTags? = captureFocus()) {
-        titleView.text = screen.title
+        titleView.text = getString(screen.titleRes)
         val home = screen == Screen.HOME
         header.visibility = if (home) View.VISIBLE else View.GONE
         if (home) fillBanner()
@@ -411,18 +422,19 @@ class SettingsActivity : Activity() {
         // 两条可能同时有：上下排
         val list = column()
         store.error.value?.let { error ->
-            list.addView(callout(Tone.DANGER, "配置文件有错误",
-                error + "\n正在用上一份能用的设置。在这里改任一项会覆盖这个文件。",
-                action = "打开配置文件" to { openConfig() }), lp(top = dp(12)))
+            list.addView(callout(Tone.DANGER, getString(R.string.settings_error_title),
+                getString(R.string.settings_error_body, configErrorText(error)),
+                action = getString(R.string.settings_open_config) to { openConfig() }), lp(top = dp(12)))
         }
         val check = manager.envCheck.value
         if (check is SessionManager.EnvCheck.Done && !check.report.ok && !check.report.busy) {
             val r = check.report
             val message = if (r.damagedEnv) issueSummary(r)
-                else "不影响使用" + (if (r.orphanBytes >= 1024) "，可省出 ${formatBytes(r.orphanBytes)}" else "")
+                else if (r.orphanBytes >= 1024) getString(R.string.settings_repair_harmless_size, formatBytes(r.orphanBytes))
+                else getString(R.string.settings_repair_harmless)
             list.addView(callout(if (r.damagedEnv) Tone.DANGER else Tone.NEUTRAL,
-                if (r.damagedEnv) "Linux 环境有损坏" else "Linux 环境有残留文件", message,
-                action = "查看并修复" to { push(Screen.REPAIR) }), lp(top = dp(12)))
+                getString(if (r.damagedEnv) R.string.settings_env_damaged else R.string.settings_env_leftovers), message,
+                action = getString(R.string.settings_view_repair) to { push(Screen.REPAIR) }), lp(top = dp(12)))
         }
         if (list.childCount > 0) banner.addView(list, FrameLayout.LayoutParams(MATCH, WRAP))
     }
@@ -496,7 +508,19 @@ class SettingsActivity : Activity() {
 
     // ---------- 公用动作 ----------
 
-    internal fun notYet(what: String) = Toast.makeText(this, "$what 还没做", Toast.LENGTH_SHORT).show()
+    internal fun notYet(what: String) = Toast.makeText(this, getString(R.string.settings_not_yet_toast, what), Toast.LENGTH_SHORT).show()
+
+    /** 配置文件错误转成给人看的文字（SettingsStore 只给种类和参数）。 */
+    private fun configErrorText(e: ConfigError): String = when (e.kind) {
+        ConfigError.Kind.EMPTY -> getString(R.string.settings_cfg_empty)
+        ConfigError.Kind.SYMLINK -> getString(R.string.settings_cfg_symlink)
+        ConfigError.Kind.OPEN_FAILED -> getString(R.string.settings_cfg_open_failed, e.detail.orEmpty())
+        ConfigError.Kind.NOT_REGULAR -> getString(R.string.settings_cfg_not_regular)
+        ConfigError.Kind.TOO_BIG -> getString(R.string.settings_cfg_too_big, e.limitKb)
+        ConfigError.Kind.INVALID -> getString(R.string.settings_cfg_invalid, e.detail.orEmpty())
+        ConfigError.Kind.WRITE_FAILED -> getString(R.string.settings_cfg_write_failed, e.detail.orEmpty())
+        ConfigError.Kind.READ_FAILED -> getString(R.string.settings_cfg_read_failed, e.detail.orEmpty())
+    }
 
     internal fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
 

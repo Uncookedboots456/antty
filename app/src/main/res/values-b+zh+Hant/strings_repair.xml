@@ -1,0 +1,108 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="repair_status_idle">未檢查</string>
+    <string name="repair_status_running">檢查中…</string>
+    <string name="repair_status_failed">檢查失敗</string>
+    <string name="repair_status_ok">正常</string>
+    <string name="repair_status_busy">apt 執行中</string>
+    <string name="repair_status_cleanable">可清理</string>
+    <plurals name="repair_status_issues">
+        <item quantity="other">%1$d 項問題</item>
+    </plurals>
+
+    <string name="repair_sep_item">、</string>
+    <string name="repair_sep_clause">，</string>
+    <string name="repair_sep_semi">；</string>
+    <string name="repair_sample_more">%1$s 等 %2$d 個</string>
+
+    <string name="repair_sum_db">套件資料庫損毀</string>
+    <plurals name="repair_sum_damaged">
+        <item quantity="other">%1$d 個套件遺失檔案</item>
+    </plurals>
+    <plurals name="repair_sum_unconfigured">
+        <item quantity="other">%1$d 個套件尚未安裝完成</item>
+    </plurals>
+    <plurals name="repair_sum_links">
+        <item quantity="other">%1$d 個損毀的連結</item>
+    </plurals>
+    <string name="repair_sum_leftovers">有殘留檔案</string>
+
+    <string name="repair_callout_title_damaged">Linux 環境已損壞</string>
+    <string name="repair_callout_title_leftover">Linux 環境有殘留檔案</string>
+    <string name="repair_callout_harmless">不影響使用</string>
+    <string name="repair_callout_harmless_save">不影響使用，可釋出 %1$s</string>
+    <string name="repair_callout_action">檢視並修復</string>
+
+    <string name="repair_title_idle">尚未檢查</string>
+    <string name="repair_title_running">正在檢查…</string>
+    <string name="repair_title_ok">沒有發現問題</string>
+    <plurals name="repair_title_found">
+        <item quantity="other">發現 %1$d 項問題</item>
+    </plurals>
+    <string name="repair_title_leftover">有可以清理的殘留檔案</string>
+    <string name="repair_checked_at">檢查於 %1$s</string>
+    <string name="repair_harmless">不影響使用</string>
+    <string name="repair_recheck">重新檢查</string>
+
+    <string name="repair_busy_note">apt 正在執行，結束後再檢查和修復。</string>
+    <string name="repair_section_choose">選擇要修復的項目</string>
+    <string name="repair_no_copy">%1$s 沒有可用的副本</string>
+    <string name="repair_no_copy_sub">需要手動重建或重新安裝環境</string>
+    <string name="repair_cannot_fix">無法修復</string>
+
+    <string name="repair_fix_db">還原套件資料庫</string>
+    <string name="repair_fix_db_sub">%1$s 損毀，用 %2$s 還原</string>
+    <string name="repair_fix_reinstall">重新安裝遺失檔案的套件</string>
+    <string name="repair_fix_reinstall_sub">%1$s · 需要網路</string>
+    <string name="repair_fix_configure">繼續設定尚未安裝完成的套件</string>
+    <string name="repair_fix_configure_after_db">dpkg --configure -a（還原資料庫後要執行一次）</string>
+    <string name="repair_fix_configure_list">dpkg --configure -a：%1$s</string>
+    <plurals name="repair_fix_links">
+        <item quantity="other">刪除 %1$d 個損毀的連結</item>
+    </plurals>
+    <string name="repair_fix_tmp">清理殘留檔案</string>
+    <string name="repair_fix_tmp_size">清理殘留檔案 · %1$s</string>
+    <plurals name="repair_tmp_old">
+        <item quantity="other">%1$d 個升級留下的舊版本</item>
+    </plurals>
+    <plurals name="repair_tmp_orphans">
+        <item quantity="other">%1$d 個沒人使用的 .l2s 檔案</item>
+    </plurals>
+
+    <string name="repair_button_working">正在修復…</string>
+    <plurals name="repair_button_fix">
+        <item quantity="other">修復所選的 %1$d 項</item>
+    </plurals>
+    <string name="repair_footer">修復前自動備份；標示「終端機」的項目會在新工作階段中執行</string>
+    <string name="repair_tag_terminal">終端機</string>
+    <string name="repair_cd_terminal">%1$s，在終端機中執行</string>
+    <string name="repair_cd_sub">%1$s，%2$s</string>
+
+    <string name="repair_step_db">還原資料庫</string>
+    <string name="repair_step_links">刪除損毀的連結</string>
+    <string name="repair_step_tmp">清理殘留檔案</string>
+    <string name="repair_confirm_host">先在 App 中%1$s（變更前先備份）。</string>
+    <string name="repair_confirm_terminal">然後回到主畫面，開啟新的工作階段執行 dpkg / apt。</string>
+    <string name="repair_confirm_terminal_net">然後回到主畫面，開啟新的工作階段執行 dpkg / apt，重新安裝需要網路。</string>
+    <string name="repair_confirm_no_apt">修復期間請勿使用 apt。</string>
+    <plurals name="repair_confirm_title">
+        <item quantity="other">修復所選的 %1$d 項？</item>
+    </plurals>
+    <string name="repair_confirm_action">修復</string>
+
+    <string name="repair_toast_busy">dpkg 或 apt 正在執行，等它結束後再修復</string>
+    <string name="repair_toast_failed">修復失敗：%1$s</string>
+    <string name="repair_toast_nothing">沒有要在 App 中變更的項目</string>
+    <string name="repair_toast_then_terminal">%1$s。接著在終端機中執行 dpkg / apt</string>
+    <string name="repair_toast_backup">%1$s，備份在 %2$s</string>
+    <string name="repair_done_restored">已用 %1$s 還原 %2$s</string>
+    <plurals name="repair_done_links">
+        <item quantity="other">已刪除 %1$d 個損毀的連結</item>
+    </plurals>
+    <plurals name="repair_done_tmp">
+        <item quantity="other">已刪除 %1$d 個殘留的 .dpkg-tmp</item>
+    </plurals>
+    <plurals name="repair_done_orphans">
+        <item quantity="other">已刪除 %1$d 個沒人使用的 .l2s 檔案</item>
+    </plurals>
+</resources>

@@ -13,8 +13,8 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import dev.antty.bridge.ApprovalCenter
+import dev.antty.R
 import dev.antty.bridge.ApprovalCenter.Decision
-import java.util.Locale
 
 /**
  * 批准卡片（界面 v1.0，画布 01 / 01e）：浮在终端上，拒绝 / 允许并记住 / 允许一次。
@@ -51,9 +51,9 @@ class ApprovalCard(
         setTextIsSelectable(true)
     }
     private val scope = LinearLayout(context).apply { orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-    private val deny = button("拒绝", primary = false)
-    private val remember = button("允许并记住", primary = false)
-    private val once = button("允许一次", primary = true)
+    private val deny = button(context.getString(R.string.common_deny), primary = false)
+    private val remember = button(context.getString(R.string.approval_remember), primary = false)
+    private val once = button(context.getString(R.string.approval_allow_once), primary = true)
     private val footer = text(12f, Palette.TEXT_3).apply { gravity = Gravity.CENTER }
 
     /** 在卡片内部按 Esc 退出焦点时回调，交还焦点给终端。 */
@@ -111,15 +111,15 @@ class ApprovalCard(
         current = p
         val risky = !p.assessment.rememberable
         title.text = when (p.target) {
-            "su" -> "以 root 身份执行"
-            "adb" -> "通过 ADB 桥接执行"
-            else -> "通过 ${p.target} 桥接执行"
+            "su" -> context.getString(R.string.approval_title_su)
+            "adb" -> context.getString(R.string.approval_title_adb)
+            else -> context.getString(R.string.approval_title_other, p.target)
         }
-        val session = sessionName(p.sessionId) ?: "会话 ${p.sessionId.take(8)}"
-        meta.text = "$session · ${p.target} 桥接 · 请求 #${p.id}"
-        queue.text = "1 / $total"
+        val session = sessionName(p.sessionId) ?: context.getString(R.string.approval_session_fallback, p.sessionId.take(8))
+        meta.text = context.getString(R.string.approval_meta, session, p.target, p.id)
+        queue.text = context.getString(R.string.approval_queue, total)
         queue.visibility = if (total > 1) View.VISIBLE else View.GONE
-        queue.contentDescription = "第 1 个，共 $total 个"
+        queue.contentDescription = context.getString(R.string.approval_queue_desc, total)
         val kind = when (p.target) {
             "su" -> Icon.Kind.SHIELD_ALERT
             "adb" -> Icon.Kind.PHONE
@@ -138,8 +138,8 @@ class ApprovalCard(
         }
         remember.visibility = if (risky) View.GONE else View.VISIBLE
         val left = (p.timeoutSec - (nowMs - p.createdAt) / 1000).coerceAtLeast(0)
-        footer.text = String.format(Locale.ROOT, "%d:%02d 后自动拒绝", left / 60, left % 60)
-        footer.contentDescription = "${left / 60} 分 ${left % 60} 秒后自动拒绝"
+        footer.text = context.getString(R.string.approval_countdown, left / 60, left % 60)
+        footer.contentDescription = context.getString(R.string.approval_countdown_desc, left / 60, left % 60)
     }
 
     private fun bindScope(p: ApprovalCenter.Pending, global: Boolean) {
@@ -152,27 +152,31 @@ class ApprovalCard(
                 setImageDrawable(Icon(Icon.Kind.ALERT, Palette.DANGER, dp(16), 2f))
                 importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
             }, LayoutParams(dp(16), dp(16)))
-            val why = p.assessment.reason?.takeIf { p.target != "su" }?.let { "：$it" } ?: ""
-            scope.addView(text(13f, Palette.DANGER, 500).apply { text = "高风险$why · 不能记住" },
+            val why = riskReason(context, p.assessment)?.takeIf { p.target != "su" }
+            scope.addView(text(13f, Palette.DANGER, 500).apply {
+                text = if (why != null) context.getString(R.string.approval_high_risk_why, why) else context.getString(R.string.approval_high_risk)
+            },
                 LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(8) })
             return
         }
-        scope.addView(text(13f, Palette.TEXT_DIM).apply { text = "记住" })
+        scope.addView(text(13f, Palette.TEXT_DIM).apply { text = context.getString(R.string.approval_scope_label) })
         // 分段：终端底色的槽里两格，选中的格 FILL_2（选了全局是危险色淡底）
         val seg = LinearLayout(context).apply {
             orientation = HORIZONTAL
             background = InsetDrawable(context.rounded(Palette.CODE_BG, 10f), 0, dp(4), 0, dp(4))
             setPadding(dp(2), 0, dp(2), 0)
         }
-        val session = segment("仅本会话")
-        val all = segment(if (global) "全局" else "全局 · 未开启")
+        val labelSession = context.getString(R.string.approval_scope_session)
+        val labelAll = context.getString(if (global) R.string.approval_scope_global else R.string.approval_scope_global_off)
+        val session = segment(labelSession)
+        val all = segment(labelAll)
         seg.addView(session, LayoutParams(0, dp(44), 1f))
         seg.addView(all, LayoutParams(0, dp(44), 1f).apply { marginStart = dp(2) })
         scope.addView(seg, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(12) })
         fun select(g: Boolean) {
             scopeGlobal = g
-            style(session, "仅本会话", if (g) Seg.OFF else Seg.ON)
-            style(all, if (global) "全局" else "全局 · 未开启", when {
+            style(session, labelSession, if (g) Seg.OFF else Seg.ON)
+            style(all, labelAll, when {
                 !global -> Seg.DISABLED
                 g -> Seg.DANGER
                 else -> Seg.OFF
@@ -190,7 +194,7 @@ class ApprovalCard(
     private fun styleRemember(global: Boolean) {
         remember.background = context.rounded(if (global) Palette.dangerTint(Palette.OVERLAY) else Palette.FILL_2, 12f)
         remember.setTextColor(if (global) Palette.DANGER else Palette.TEXT)
-        remember.contentDescription = if (global) "允许并记住到全局" else "允许并记住到本会话"
+        remember.contentDescription = if (global) context.getString(R.string.approval_remember_global_desc) else context.getString(R.string.approval_remember_session_desc)
     }
 
     /** 键盘导航进入审批卡片时默认聚焦到「拒绝」，防止误触「允许」。 */
@@ -244,9 +248,9 @@ class ApprovalCard(
         v.isClickable = state != Seg.DISABLED
         v.isEnabled = state != Seg.DISABLED
         v.isSelected = state == Seg.ON || state == Seg.DANGER
-        v.contentDescription = "记住范围：$label" + when (state) {
-            Seg.ON, Seg.DANGER -> "，已选"
-            Seg.DISABLED -> "，不可用，要在设置的「权限与桥接」里开启"
+        v.contentDescription = context.getString(R.string.approval_scope_desc, label) + when (state) {
+            Seg.ON, Seg.DANGER -> context.getString(R.string.approval_scope_selected_suffix)
+            Seg.DISABLED -> context.getString(R.string.approval_scope_disabled_suffix)
             Seg.OFF -> ""
         }
     }
@@ -276,6 +280,18 @@ class ApprovalCard(
         textSize = sizeSp
         setTextColor(color)
         typeface = UiType.weight(weight)
+    }
+
+    companion object {
+        /** 风险原因：按 code 查 approval_risk_<code>，没有就退回 reason（英文）。 */
+        fun riskReason(context: Context, a: ApprovalCenter.Assessment): String? {
+            val code = a.code
+            if (!code.isNullOrEmpty()) {
+                val id = context.resources.getIdentifier("approval_risk_$code", "string", context.packageName)
+                if (id != 0) return context.getString(id)
+            }
+            return a.reason
+        }
     }
 
     private fun gap(topDp: Int) = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(topDp) }

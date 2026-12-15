@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="main_toast_env_damaged">Linux 环境有旧版本留下的损坏，到「设置 › 环境检查与修复」处理</string>
+    <string name="main_ssh_host">SSH 主机</string>
+    <string name="main_settings">设置</string>
+    <string name="main_toast_engine_init_failed">新引擎初始化失败：%1$s</string>
+    <string name="main_compose_hint">给 Agent 插一句…</string>
+    <string name="main_compose_desc">给 Agent 插一句</string>
+    <string name="main_keyboard_expand">展开键盘</string>
+    <string name="main_keyboard_expand_physical">展开功能键行（长按展开完整键盘）</string>
+    <string name="main_insert_at_cursor">插入到光标处</string>
+    <string name="main_toast_engine_fallback">新引擎会话启动失败，已回退到经典引擎</string>
+    <string name="main_close_title">关闭「%1$s」？</string>
+    <string name="main_close_body">正在运行的程序（包括 Agent）会结束，本会话记住的授权作废。</string>
+    <string name="main_close_session">关闭会话</string>
+    <string name="main_not_yet_toast">%1$s 还没做</string>
+    <string name="main_new_session">新建会话</string>
+    <string name="main_collapse_menu">收起选单</string>
+    <string name="main_choose_env">选择环境</string>
+    <string name="main_item_not_yet_desc">%1$s，还没做</string>
+    <string name="main_tab_close_desc">关闭会话 %1$s</string>
+    <string name="main_tab_switch">切换到这个会话</string>
+    <string name="main_tab_show_close">显示关闭按钮</string>
+    <string name="main_tab_desc">会话 %1$s</string>
+    <string name="main_tab_current">当前</string>
+    <string name="main_tab_running">运行中</string>
+    <string name="main_list_sep">，</string>
+    <string name="main_select_all">全选</string>
+</resources>

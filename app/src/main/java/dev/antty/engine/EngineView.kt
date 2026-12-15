@@ -539,7 +539,7 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
             val err = NativeEngine.rendererSurfaceCreated(renderer, surface, raster)
             hasSurface = err == null
             if (err != null) {
-                Log.e(TAG, "Surface 初始化失败：$err")
+                Log.e(TAG, "Surface init failed: $err")
                 error = err
                 post { onError?.invoke(err) }
             } else {

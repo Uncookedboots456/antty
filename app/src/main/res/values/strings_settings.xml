@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_title_home">Settings</string>
+    <string name="settings_title_appearance">Theme &amp; colors</string>
+    <string name="settings_title_font">Font</string>
+    <string name="settings_title_cursor">Cursor</string>
+    <string name="settings_title_keyboard">Keyboard &amp; input</string>
+    <string name="settings_title_daemon">Session daemon</string>
+    <string name="settings_title_env">Environment &amp; plugins</string>
+    <string name="settings_title_bridge">Permissions &amp; bridge</string>
+    <string name="settings_title_repair">Environment check &amp; repair</string>
+    <string name="settings_search">Search settings</string>
+    <string name="settings_error_title">Config file has errors</string>
+    <string name="settings_error_body">%1$s
+Using the last working settings. Changing anything here overwrites this file.</string>
+    <string name="settings_open_config">Open config file</string>
+    <string name="settings_repair_harmless">Harmless</string>
+    <string name="settings_repair_harmless_size">Harmless, frees up %1$s</string>
+    <string name="settings_env_damaged">Linux environment is damaged</string>
+    <string name="settings_env_leftovers">Linux environment has leftover files</string>
+    <string name="settings_view_repair">View &amp; repair</string>
+    <string name="settings_not_yet_toast">%1$s: not yet</string>
+    <string name="settings_todo_desc">%1$s, not yet</string>
+    <string name="settings_announce_on">Turned on</string>
+    <string name="settings_announce_off">Turned off</string>
+    <string name="settings_current_desc">%1$s, current</string>
+    <string name="settings_hex_desc">%1$s color, hex</string>
+    <string name="settings_hex_error">Use the form #RRGGBB, e.g. #7aa2f7</string>
+    <string name="settings_default_hex">Default %1$s</string>
+    <string name="settings_restore_default">Restore default</string>
+    <string name="settings_cfg_empty">Config file is empty and was not applied. Change any setting here to rewrite a complete file with defaults.</string>
+    <string name="settings_cfg_symlink">Config file is a symbolic link and was not read. Replace it with a regular file.</string>
+    <string name="settings_cfg_open_failed">Can\'t open config file: %1$s</string>
+    <string name="settings_cfg_not_regular">Config file is not a regular file and was not read.</string>
+    <string name="settings_cfg_too_big">Config file is too large (over %1$d KB) and was not read.</string>
+    <string name="settings_cfg_invalid">Config file has a format error and was not applied: %1$s</string>
+    <string name="settings_cfg_write_failed">Failed to write config file: %1$s</string>
+    <string name="settings_cfg_read_failed">Can\'t read config file: %1$s</string>
+</resources>

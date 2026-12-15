@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="common_ok">OK</string>
+    <string name="common_cancel">Cancel</string>
+    <string name="common_close">Close</string>
+    <string name="common_confirm">Confirm</string>
+    <string name="common_apply">Apply</string>
+    <string name="common_reset">Reset</string>
+    <string name="common_default">Default</string>
+    <string name="common_on">On</string>
+    <string name="common_off">Off</string>
+    <string name="common_not_yet">Not yet</string>
+    <string name="common_follow_system">Follow system</string>
+    <string name="common_retry">Retry</string>
+    <string name="common_done">Done</string>
+    <string name="common_enabled">Enabled</string>
+    <string name="common_disabled">Disabled</string>
+    <string name="common_unknown">Unknown</string>
+    <string name="common_save">Save</string>
+    <string name="common_delete">Delete</string>
+    <string name="common_copy">Copy</string>
+    <string name="common_paste">Paste</string>
+    <string name="common_allow">Allow</string>
+    <string name="common_deny">Deny</string>
+    <string name="common_back">Back</string>
+    <string name="common_next">Next</string>
+    <string name="common_none">None</string>
+    <string name="common_error">Error</string>
+    <string name="common_loading">Loading…</string>
+    <string name="common_revoke">Revoke</string>
+    <string name="common_open">Open</string>
+    <string name="common_import">Import</string>
+    <string name="common_lang_en">English</string>
+    <string name="common_lang_zh_hans">简体中文</string>
+    <string name="common_lang_zh_hant">繁體中文</string>
+</resources>

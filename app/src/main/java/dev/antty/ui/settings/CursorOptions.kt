@@ -13,6 +13,7 @@ import android.view.View
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import dev.antty.R
 import dev.antty.settings.Settings
 import dev.antty.ui.CursorBlink
 import dev.antty.ui.Fonts
@@ -39,11 +40,13 @@ internal class OptCard(
     val selected: Boolean,
     val preview: (Context) -> View,
     val todo: Boolean = false,
+    /** tag 里用的 ID，默认同 [label]；label 要翻译时单独给，免得 tag 跟着语言变。 */
+    val id: String = label,
     val onClick: () -> Unit = {},
 ) {
     /** 光标预览的简写 */
-    constructor(label: String, caption: String, selected: Boolean, look: CursorPreview.Look, onClick: () -> Unit) :
-        this(label, caption, selected, { ctx -> CursorPreview(ctx, look) }, false, onClick)
+    constructor(label: String, caption: String, selected: Boolean, look: CursorPreview.Look, id: String = label, onClick: () -> Unit) :
+        this(label, caption, selected, { ctx -> CursorPreview(ctx, look) }, false, id, onClick)
 }
 
 internal fun SettingsActivity.optionCards(
@@ -52,6 +55,8 @@ internal fun SettingsActivity.optionCards(
     cards: List<OptCard>,
     top: Int = 0,
     showLabel: Boolean = false,
+    /** tag 里的描述键，默认同 [description]；description 要翻译时单独给。 */
+    tagKey: String = description,
 ) {
     if (showLabel) body.addView(text(description, 12f, Palette.TEXT_3), lp(top = dp(top), start = dp(16)))
     val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -74,7 +79,7 @@ internal fun SettingsActivity.optionCards(
             }, lp(top = dp(2)))
         }
         val card = FrameLayout(this).apply {
-            tag = "opt:$description:${c.label}"
+            tag = "opt:$tagKey:${c.id}"
             isFocusable = true
             isClickable = true
             isSelected = c.selected
@@ -82,7 +87,9 @@ internal fun SettingsActivity.optionCards(
                 if (c.selected) rounded(Palette.RAISED, 12f, Palette.ACCENT, strokeDp = 2f) else rounded(Palette.RAISED, 12f),
                 12f,
             )
-            contentDescription = "$description：${c.label}" + (if (c.caption.isNotEmpty()) "，${c.caption}" else "") + if (c.selected) "，已选" else ""
+            contentDescription = getString(R.string.appearance_opt_cd, description, c.label) +
+                (if (c.caption.isNotEmpty()) getString(R.string.appearance_opt_cd_caption, c.caption) else "") +
+                if (c.selected) getString(R.string.appearance_opt_cd_selected) else ""
             addView(tile, FrameLayout.LayoutParams(MATCH, WRAP))
             if (c.selected) addView(ImageView(context).apply {
                 setImageDrawable(Icon(Icon.Kind.CHECK, Palette.ON_PRIMARY, dp(12), strokeWidth = 3f))

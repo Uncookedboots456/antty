@@ -26,10 +26,10 @@ class HostExecutor(private val timeoutSec: Long = 600) {
     fun validate(target: String, argv: List<String>): String? = when (target) {
         "su" -> when {
             // 交互式 root shell：桥接不提供，环境里也不应该出现真 root 的长驻 shell
-            argv.isEmpty() -> "不支持交互式 su。请用 su -c '命令' 或 antty su <命令>。"
+            argv.isEmpty() -> "Interactive su is not supported. Use su -c 'command' or antty su <command>."
             // 真 su 的 -c 只吃一个参数。多出来的参数如果拼进命令，`su -c ls '; reboot'` 就会变成 `ls ; reboot`
-            argv[0] == "-c" && argv.size != 2 -> "su -c 后面要正好跟一个参数，把整条命令用引号括起来，例如 su -c 'id; whoami'。"
-            argv[0] != "-c" && argv[0].startsWith("-") -> "只支持两种写法：su -c '命令'，或 su 命令 参数…（不支持 ${argv[0]} 等选项）。"
+            argv[0] == "-c" && argv.size != 2 -> "su -c takes exactly one argument: quote the whole command, for example su -c 'id; whoami'."
+            argv[0] != "-c" && argv[0].startsWith("-") -> "Only two forms are supported: su -c 'command' or su command args... (options such as ${argv[0]} are not supported)."
             else -> null
         }
         else -> null
@@ -38,7 +38,7 @@ class HostExecutor(private val timeoutSec: Long = 600) {
     fun run(target: String, argv: List<String>): Result = when (target) {
         "su" -> runSu(argv)
         "adb" -> Result.Unavailable(
-            "adb 桥接还没有实现（第一版只有 su 桥接）。下一步：无线调试配对 + shell 身份的助手进程。",
+            "The adb bridge is not implemented yet (only su is available).",
         )
         else -> Result.Unavailable("unknown bridge: $target")
     }
@@ -50,7 +50,7 @@ class HostExecutor(private val timeoutSec: Long = 600) {
         val proc = try {
             ProcessBuilder("su", "-c", command).redirectErrorStream(false).start()
         } catch (e: IOException) {
-            return Result.Unavailable("宿主上没有可用的 su（设备未 Root，或 su 管理器拒绝了 antty）。")
+            return Result.Unavailable("No usable su on the host (the device is not rooted, or the su manager refused antty).")
         }
         proc.outputStream.close()
         var out = ""
@@ -60,7 +60,7 @@ class HostExecutor(private val timeoutSec: Long = 600) {
         if (!proc.waitFor(timeoutSec, TimeUnit.SECONDS)) {
             proc.destroyForcibly()
             t1.join(); t2.join()
-            return Result.Done(124, out, err + "\n[antty] 超时，已终止\n")
+            return Result.Done(124, out, err + "\n[antty] timed out, terminated\n")
         }
         t1.join(); t2.join()
         return Result.Done(proc.exitValue(), out, err)

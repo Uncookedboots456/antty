@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="main_toast_env_damaged">Linux 環境有舊版本留下的損壞，請到「設定 › 環境檢查與修復」處理</string>
+    <string name="main_ssh_host">SSH 主機</string>
+    <string name="main_settings">設定</string>
+    <string name="main_toast_engine_init_failed">新引擎初始化失敗：%1$s</string>
+    <string name="main_compose_hint">給 Agent 插一句…</string>
+    <string name="main_compose_desc">給 Agent 插一句</string>
+    <string name="main_keyboard_expand">展開鍵盤</string>
+    <string name="main_keyboard_expand_physical">展開功能鍵列（長按展開完整鍵盤）</string>
+    <string name="main_insert_at_cursor">插入到游標處</string>
+    <string name="main_toast_engine_fallback">新引擎工作階段啟動失敗，已退回經典引擎</string>
+    <string name="main_close_title">關閉「%1$s」？</string>
+    <string name="main_close_body">正在執行的程式（包括 Agent）會結束，此工作階段記住的授權作廢。</string>
+    <string name="main_close_session">關閉工作階段</string>
+    <string name="main_not_yet_toast">%1$s 尚未實作</string>
+    <string name="main_new_session">新增工作階段</string>
+    <string name="main_collapse_menu">收合選單</string>
+    <string name="main_choose_env">選擇環境</string>
+    <string name="main_item_not_yet_desc">%1$s，尚未實作</string>
+    <string name="main_tab_close_desc">關閉工作階段 %1$s</string>
+    <string name="main_tab_switch">切換到這個工作階段</string>
+    <string name="main_tab_show_close">顯示關閉按鈕</string>
+    <string name="main_tab_desc">工作階段 %1$s</string>
+    <string name="main_tab_current">目前</string>
+    <string name="main_tab_running">執行中</string>
+    <string name="main_list_sep">，</string>
+    <string name="main_select_all">全選</string>
+</resources>

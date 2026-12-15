@@ -114,6 +114,8 @@ class MainActivity : Activity() {
     private var fontPx = 0
     /** 建界面时的配色版本，和 [Palette.version] 不一样了就重建。 */
     private var paletteVersion = 0
+    /** 建界面时的界面语言；变了就重建（API 33 以下系统不会替我们重建）。 */
+    private var localeTag = ""
     private var recreating = false
     private var started = false
     private var resumed = false
@@ -155,6 +157,10 @@ class MainActivity : Activity() {
     /** 「运行中」动画的帧回调是否已经排上。 */
     private var tickerPosted = false
 
+    override fun attachBaseContext(newBase: android.content.Context) {
+        super.attachBaseContext(dev.antty.ui.AppLocale.wrap(newBase))
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         manager = SessionManager.get(this)
@@ -162,6 +168,7 @@ class MainActivity : Activity() {
         // SessionManager 在后台协程里更新配色，这里先按最新的设置同步一次（相同时什么也不做）
         Palette.apply(settings.appearance)
         paletteVersion = Palette.version
+        localeTag = dev.antty.ui.AppLocale.effectiveTag(this)
         applyTerminalColors()
 
         // 默认屏蔽系统输入法（画布 05 屏）：窗口不接系统输入法，聚焦终端也不会弹出系统键盘。设置里可以关掉
@@ -204,7 +211,7 @@ class MainActivity : Activity() {
                 if (c is SessionManager.EnvCheck.Done && c.report.damagedEnv && !c.report.busy &&
                     manager.envIssueNotified.compareAndSet(false, true)
                 ) {
-                    Toast.makeText(this@MainActivity, "Linux 环境有旧版本留下的损坏，到「设置 › 环境检查与修复」处理", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this@MainActivity, getString(R.string.main_toast_env_damaged), Toast.LENGTH_LONG).show()
                 }
             }
         }
@@ -279,7 +286,7 @@ class MainActivity : Activity() {
         root.addView(column, FrameLayout.LayoutParams(MATCH, MATCH))
 
         // 「+」：选单展开时盖住下面，所以和选单一起放在浮层里，顶栏里只留同样大的空位（见 topBar）
-        plusMenu = PlusMenu(this, RootfsInstaller.DISTRO_NAME, onNew = { newSession() }, onSsh = { notYet("SSH 主机") }).apply {
+        plusMenu = PlusMenu(this, RootfsInstaller.DISTRO_NAME, onNew = { newSession() }, onSsh = { notYet(getString(R.string.main_ssh_host)) }).apply {
             onCollapsed = { restoreTerminalFocus() }
         }
         root.addView(plusMenu, FrameLayout.LayoutParams(MATCH, MATCH))
@@ -305,7 +312,7 @@ class MainActivity : Activity() {
         addView(tabScroller, LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginEnd = dp(4) })
         // 「+」本体在浮层里（PlusMenu），位置和这个空位重合：上下居中（52 - 44）/ 2 = 4，右边让出设置按钮
         addView(Space(context), LinearLayout.LayoutParams(dp(PlusMenu.PLUS), dp(PlusMenu.PLUS)).apply { marginEnd = dp(2) })
-        addView(iconButton(Icon.Kind.SLIDERS, "设置") { startActivity(Intent(context, SettingsActivity::class.java)) },
+        addView(iconButton(Icon.Kind.SLIDERS, getString(R.string.main_settings)) { startActivity(Intent(context, SettingsActivity::class.java)) },
             LinearLayout.LayoutParams(dp(44), dp(44)))
     }
 
@@ -331,7 +338,7 @@ class MainActivity : Activity() {
         // 新引擎视图（SurfaceView，与经典 TerminalView 并存，按当前会话切换显示）
         engineView = EngineView(context) { newRasterizer() }.apply {
             visibility = View.GONE
-            onError = { Toast.makeText(this@MainActivity, "新引擎初始化失败：$it", Toast.LENGTH_LONG).show() }
+            onError = { Toast.makeText(this@MainActivity, getString(R.string.main_toast_engine_init_failed, it), Toast.LENGTH_LONG).show() }
             onTap = {
                 if (composeBar.visibility == View.VISIBLE) setCompose(false)
                 showSystemIme()
@@ -389,17 +396,17 @@ class MainActivity : Activity() {
         setBackgroundColor(Palette.SCREEN)
         setPadding(dp(12), dp(8), dp(12), dp(12))
         addView(TextView(context).apply {
-            text = "给 Agent 插一句…"
+            text = getString(R.string.main_compose_hint)
             textSize = 15f
             setTextColor(Palette.TEXT_3)
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(14), 0, dp(14), 0)
             background = android.graphics.drawable.RippleDrawable(
                 android.content.res.ColorStateList.valueOf(Palette.RIPPLE), context.rounded(Palette.RAISED, 12f), null)
-            contentDescription = "给 Agent 插一句"
+            contentDescription = getString(R.string.main_compose_desc)
             setOnClickListener { setCompose(true) }
         }, LinearLayout.LayoutParams(0, dp(44), 1f))
-        keyboardToggleBtn = iconButton(Icon.Kind.KEYBOARD, "展开键盘", tonal = true) { setKeyboard(true) }.apply {
+        keyboardToggleBtn = iconButton(Icon.Kind.KEYBOARD, getString(R.string.main_keyboard_expand), tonal = true) { setKeyboard(true) }.apply {
             setOnLongClickListener {
                 if (keyboard.physicalMode) {
                     setKeyboard(true, forceFull = true)
@@ -420,7 +427,7 @@ class MainActivity : Activity() {
         setBackgroundColor(Palette.SCREEN)
         setPadding(dp(12), dp(10), dp(12), dp(10))
         compose = EditText(context).apply {
-            hint = "给 Agent 插一句…"
+            hint = getString(R.string.main_compose_hint)
             textSize = 15f
             setTextColor(Palette.TEXT)
             setHintTextColor(Palette.TEXT_3)
@@ -444,7 +451,7 @@ class MainActivity : Activity() {
             }
         }
         addView(compose, LinearLayout.LayoutParams(0, WRAP, 1f))
-        addView(iconButton(Icon.Kind.ARROW_UP, "插入到光标处", filled = true) { sendCompose() },
+        addView(iconButton(Icon.Kind.ARROW_UP, getString(R.string.main_insert_at_cursor), filled = true) { sendCompose() },
             LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginStart = dp(8) })
     }
 
@@ -567,7 +574,7 @@ class MainActivity : Activity() {
                 bindSessionCallbacks(entry)
                 return entry
             }
-            Toast.makeText(this, "新引擎会话启动失败，已回退到经典引擎", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.main_toast_engine_fallback), Toast.LENGTH_SHORT).show()
         }
         return manager.create(sessionClient)
     }
@@ -771,22 +778,22 @@ class MainActivity : Activity() {
             background = rounded(Palette.OVERLAY, 20f)
             setPadding(dp(24), dp(24), dp(24), dp(20))
             addView(TextView(context).apply {
-                text = "关闭「${entry.name}」？"
+                text = getString(R.string.main_close_title, entry.name)
                 textSize = 18f
                 setTextColor(Palette.TEXT)
                 typeface = dev.antty.ui.UiType.SEMIBOLD
                 isAccessibilityHeading = true
             })
             addView(TextView(context).apply {
-                text = "正在运行的程序（包括 Agent）会结束，本会话记住的授权作废。"
+                text = getString(R.string.main_close_body)
                 textSize = 14f
                 setTextColor(Palette.TEXT_DIM)
                 setLineSpacing(0f, 1.4f)
             }, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) })
             addView(LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
-                addView(button("取消", false) {}, LinearLayout.LayoutParams(0, WRAP, 1f))
-                addView(button("关闭会话", true) { closeSession(entry) }, LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginStart = dp(8) })
+                addView(button(getString(R.string.common_cancel), false) {}, LinearLayout.LayoutParams(0, WRAP, 1f))
+                addView(button(getString(R.string.main_close_session), true) { closeSession(entry) }, LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginStart = dp(8) })
             }, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(20) })
         }
         dialog.setContentView(android.widget.FrameLayout(this).apply {
@@ -873,7 +880,8 @@ class MainActivity : Activity() {
      */
     private fun checkPalette(): Boolean {
         if (recreating) return true
-        if (Palette.version == paletteVersion || !started) return false
+        val langChanged = Build.VERSION.SDK_INT < 33 && dev.antty.ui.AppLocale.effectiveTag(this) != localeTag
+        if ((Palette.version == paletteVersion && !langChanged) || !started) return false
         recreating = true
         recreate()
         return true
@@ -969,7 +977,7 @@ class MainActivity : Activity() {
         val wasPhysical = keyboard.physicalMode
         keyboard.physicalMode = physical
         if (::keyboardToggleBtn.isInitialized) {
-            keyboardToggleBtn.contentDescription = if (physical) "展开功能键行（长按展开完整键盘）" else "展开键盘"
+            keyboardToggleBtn.contentDescription = if (physical) getString(R.string.main_keyboard_expand_physical) else getString(R.string.main_keyboard_expand)
         }
         if (fromAttachChange && k.autoPhysicalKeyboard && keyboard.visibility == View.VISIBLE) {
             if (physical && !wasPhysical) keyboard.barOnly = true
@@ -1501,7 +1509,7 @@ class MainActivity : Activity() {
         card.visibility = View.VISIBLE
     }
 
-    private fun notYet(what: String) = Toast.makeText(this, "$what 还没做", Toast.LENGTH_SHORT).show()
+    private fun notYet(what: String) = Toast.makeText(this, getString(R.string.main_not_yet_toast, what), Toast.LENGTH_SHORT).show()
 
     // 主屏在前台时审批走卡片，不在前台时走通知（SessionManager 里的 ApprovalNotifier）
     override fun onStart() {

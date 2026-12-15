@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="approval_title_su">Run as root</string>
+    <string name="approval_title_adb">Run via ADB bridge</string>
+    <string name="approval_title_other">Run via %1$s bridge</string>
+    <string name="approval_meta">%1$s · %2$s bridge · Request #%3$d</string>
+    <string name="approval_session_fallback">Session %1$s</string>
+    <string name="approval_queue">1 / %1$d</string>
+    <string name="approval_queue_desc">1 of %1$d</string>
+    <string name="approval_remember">Allow &amp; remember</string>
+    <string name="approval_allow_once">Allow once</string>
+    <string name="approval_countdown">Auto-deny in %1$d:%2$02d</string>
+    <string name="approval_countdown_desc">Auto-deny in %1$d min %2$d sec</string>
+    <string name="approval_high_risk">High risk · Can\'t be remembered</string>
+    <string name="approval_high_risk_why">High risk: %1$s · Can\'t be remembered</string>
+    <string name="approval_scope_label">Remember</string>
+    <string name="approval_scope_session">This session</string>
+    <string name="approval_scope_global">Global</string>
+    <string name="approval_scope_global_off">Global · Off</string>
+    <string name="approval_remember_global_desc">Allow and remember globally</string>
+    <string name="approval_remember_session_desc">Allow and remember for this session</string>
+    <string name="approval_scope_desc">Remember scope: %1$s</string>
+    <string name="approval_scope_selected_suffix">, selected</string>
+    <string name="approval_scope_disabled_suffix">, unavailable. Turn on in Settings › Permissions &amp; bridge</string>
+    <string name="approval_channel">Approval requests</string>
+    <string name="approval_channel_desc">su / adb requests from the environment, shown when the app is in the background</string>
+    <string name="approval_notif_title_su">Wants to run as root</string>
+    <string name="approval_notif_title_adb">Wants to run via ADB</string>
+    <string name="approval_notif_title_other">Wants to run via %1$s bridge</string>
+    <string name="approval_notif_title">%1$s · #%2$d</string>
+    <string name="approval_notif_public">Approval needed</string>
+    <string name="approval_notif_public_text">Unlock to view</string>
+    <string name="approval_notif_risk">High risk (%1$s) · Can\'t be remembered</string>
+    <string name="approval_notif_risk_plain">High risk · Can\'t be remembered</string>
+    <string name="approval_notif_detail">Session %1$s · Auto-denied on timeout</string>
+    <string name="approval_service_channel">Sessions</string>
+    <string name="approval_risk_run_as_root">Runs as root</string>
+    <string name="approval_risk_uninstall_app">Uninstalls an app</string>
+    <string name="approval_risk_delete_files">Deletes files</string>
+    <string name="approval_risk_reboot_device">Reboots the device</string>
+    <string name="approval_risk_wipe_data">Wipes data</string>
+    <string name="approval_risk_format">Formats storage</string>
+    <string name="approval_risk_raw_device_write">Writes to a raw device</string>
+    <string name="approval_risk_set_system_property">Changes a system property</string>
+    <string name="approval_risk_change_system_settings">Changes system settings</string>
+    <string name="approval_risk_manage_packages">Manages packages</string>
+</resources>

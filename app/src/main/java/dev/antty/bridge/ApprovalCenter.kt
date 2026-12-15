@@ -54,8 +54,12 @@ class ApprovalCenter(
 
     enum class Risk { NORMAL, HIGH }
 
-    /** 风险等级和原因。原因写给人和 Agent 看，例如「卸载应用」。 */
-    data class Assessment(val risk: Risk, val reason: String? = null) {
+    /**
+     * 风险等级和原因。[reason] 是给 Agent 看的固定英文短语（例如 "Uninstall app"）；
+     * [code] 是机器码（run_as_root、uninstall_app、delete_files、reboot_device、wipe_data、format、
+     * raw_device_write、set_system_property、change_system_settings、manage_packages），界面按它查资源显示本地化的原因。
+     */
+    data class Assessment(val risk: Risk, val reason: String? = null, val code: String? = null) {
         /** 高风险不能记住，批准卡片上不出现「允许并记住」。 */
         val rememberable: Boolean get() = risk != Risk.HIGH
     }
@@ -231,17 +235,20 @@ class ApprovalCenter(
         /** 第一版的记住规则：完整命令，不做通配。 */
         fun grantKey(target: String, argv: List<String>): String = commandLine(target, argv)
 
-        /** 出现这些词就算高风险，值是给人和 Agent 看的原因。 */
+        /** 高风险的原因：机器码 + 给 Agent 看的英文短语。 */
+        private data class Why(val code: String, val reason: String)
+
+        /** 出现这些词就算高风险。 */
         private val HIGH_RISK_WORDS = linkedMapOf(
-            "uninstall" to "卸载应用",
-            "rm" to "删除文件",
-            "reboot" to "重启设备",
-            "wipe" to "清除数据",
-            "format" to "格式化",
-            "dd" to "直接写设备",
-            "setprop" to "修改系统属性",
-            "settings" to "修改系统设置",
-            "pm" to "管理应用包",
+            "uninstall" to Why("uninstall_app", "Uninstall app"),
+            "rm" to Why("delete_files", "Delete files"),
+            "reboot" to Why("reboot_device", "Reboot device"),
+            "wipe" to Why("wipe_data", "Wipe data"),
+            "format" to Why("format", "Format storage"),
+            "dd" to Why("raw_device_write", "Write directly to a device"),
+            "setprop" to Why("set_system_property", "Change system properties"),
+            "settings" to Why("change_system_settings", "Change system settings"),
+            "pm" to Why("manage_packages", "Manage packages"),
         )
 
         /**
@@ -250,10 +257,10 @@ class ApprovalCenter(
          * 参数先按非单词字符切开：`adb shell "pm uninstall x"` 里的 pm 和 uninstall 也要认出来。
          */
         fun classify(target: String, argv: List<String>): Assessment {
-            if (target == "su") return Assessment(Risk.HIGH, "以 root 身份执行")
+            if (target == "su") return Assessment(Risk.HIGH, "Run as root", "run_as_root")
             val words = argv.flatMap { it.split(WORD_SEPARATOR) }.toSet()
             val hit = HIGH_RISK_WORDS.entries.firstOrNull { it.key in words }
-            return if (hit != null) Assessment(Risk.HIGH, hit.value) else Assessment(Risk.NORMAL)
+            return if (hit != null) Assessment(Risk.HIGH, hit.value.reason, hit.value.code) else Assessment(Risk.NORMAL)
         }
 
         private val WORD_SEPARATOR = Regex("[^A-Za-z0-9_.-]+")

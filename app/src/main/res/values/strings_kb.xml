@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="kb_expand_full">Show full keyboard</string>
+    <string name="kb_collapse_to_fn">Function row only</string>
+    <string name="kb_desc_pressed">%1$s, pressed</string>
+    <string name="kb_desc_locked">%1$s, locked</string>
+    <string name="kb_desc_pair">%1$s, long-press for %2$s</string>
+    <string name="kb_key_esc">Esc</string>
+    <string name="kb_key_home">Home</string>
+    <string name="kb_key_end">End</string>
+    <string name="kb_arrow_left">Left arrow</string>
+    <string name="kb_arrow_up">Up arrow</string>
+    <string name="kb_arrow_down">Down arrow</string>
+    <string name="kb_arrow_right">Right arrow</string>
+    <string name="kb_collapse">Hide keyboard</string>
+    <string name="kb_backspace">Backspace</string>
+    <string name="kb_space">Space</string>
+    <string name="kb_enter">Enter</string>
+    <string name="kb_sym_exclaim">Exclamation mark</string>
+    <string name="kb_sym_percent">Percent</string>
+    <string name="kb_sym_slash">Slash</string>
+    <string name="kb_sym_plus">Plus</string>
+    <string name="kb_sym_asterisk">Asterisk</string>
+    <string name="kb_sym_less">Less than</string>
+    <string name="kb_sym_greater">Greater than</string>
+    <string name="kb_sym_dquote">Double quote</string>
+    <string name="kb_sym_minus">Minus</string>
+    <string name="kb_sym_equals">Equals</string>
+    <string name="kb_sym_lbracket">Left bracket</string>
+    <string name="kb_sym_rbracket">Right bracket</string>
+    <string name="kb_sym_lbrace">Left brace</string>
+    <string name="kb_sym_rbrace">Right brace</string>
+    <string name="kb_sym_lparen">Left parenthesis</string>
+    <string name="kb_sym_rparen">Right parenthesis</string>
+    <string name="kb_sym_underscore">Underscore</string>
+    <string name="kb_sym_colon">Colon</string>
+    <string name="kb_sym_comma">Comma</string>
+    <string name="kb_sym_period">Period</string>
+    <string name="kb_sym_tilde">Tilde</string>
+    <string name="kb_sym_pipe">Vertical bar</string>
+    <string name="kb_sym_dollar">Dollar sign</string>
+    <string name="kb_sym_ampersand">Ampersand</string>
+    <string name="kb_sym_semicolon">Semicolon</string>
+</resources>

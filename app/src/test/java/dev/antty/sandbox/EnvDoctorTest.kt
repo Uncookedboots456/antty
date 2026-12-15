@@ -176,11 +176,15 @@ class EnvDoctorTest {
         assertTrue(exists("/x/b"))
         assertFalse(exists("/x/a.dpkg-tmp"))
         // 备份
+        assertTrue(out.done.contains(EnvDoctor.Done.RestoredDb("status-new", "/var/lib/dpkg/status")))
+        assertTrue(out.done.any { it is EnvDoctor.Done.RemovedLinks && it.count > 0 })
+        assertTrue(out.done.any { it is EnvDoctor.Done.RemovedTmp })
+        assertTrue(out.done.any { it is EnvDoctor.Done.RemovedOrphans })
         assertEquals("/var/backups/antty-repair/t1", out.backup)
         assertEquals(status, read("/var/backups/antty-repair/t1/var/lib/dpkg/status-new"))
         assertTrue(read("/var/backups/antty-repair/t1/README").contains("rm /usr/bin/ls -> /usr/bin/.l2s.ls0001"))
         assertEquals(
-            "dpkg --configure -a; apt-get update && apt-get install --reinstall coreutils foo libssl3t64:arm64; dpkg --audit && echo '修复完成'",
+            "dpkg --configure -a; apt-get update && apt-get install --reinstall coreutils foo libssl3t64:arm64; dpkg --audit && echo 'Repair complete'",
             out.command,
         )
         // 修完再查：只剩要在终端里做的
@@ -227,7 +231,7 @@ class EnvDoctorTest {
         val out = d.repair(r, setOf(EnvDoctor.Fix.DB, EnvDoctor.Fix.CONFIGURE), "t4")
         assertEquals("Package: a\nStatus: install ok installed\n", read("/var/lib/dpkg/status"))
         assertTrue(exists("/var/lib/dpkg/status-old"))
-        assertEquals("dpkg --configure -a; dpkg --audit && echo '修复完成'", out.command)
+        assertEquals("dpkg --configure -a; dpkg --audit && echo 'Repair complete'", out.command)
     }
 
     @Test

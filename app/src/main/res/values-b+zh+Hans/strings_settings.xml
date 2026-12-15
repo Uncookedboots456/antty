@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_title_home">设置</string>
+    <string name="settings_title_appearance">主题与配色</string>
+    <string name="settings_title_font">字体</string>
+    <string name="settings_title_cursor">光标</string>
+    <string name="settings_title_keyboard">键盘与输入</string>
+    <string name="settings_title_daemon">会话守护</string>
+    <string name="settings_title_env">环境与插件</string>
+    <string name="settings_title_bridge">权限与桥接</string>
+    <string name="settings_title_repair">环境检查与修复</string>
+    <string name="settings_search">搜索设置</string>
+    <string name="settings_error_title">配置文件有错误</string>
+    <string name="settings_error_body">%1$s
+正在用上一份能用的设置。在这里改任一项会覆盖这个文件。</string>
+    <string name="settings_open_config">打开配置文件</string>
+    <string name="settings_repair_harmless">不影响使用</string>
+    <string name="settings_repair_harmless_size">不影响使用，可省出 %1$s</string>
+    <string name="settings_env_damaged">Linux 环境有损坏</string>
+    <string name="settings_env_leftovers">Linux 环境有残留文件</string>
+    <string name="settings_view_repair">查看并修复</string>
+    <string name="settings_not_yet_toast">%1$s 还没做</string>
+    <string name="settings_todo_desc">%1$s，还没做</string>
+    <string name="settings_announce_on">已开启</string>
+    <string name="settings_announce_off">已关闭</string>
+    <string name="settings_current_desc">%1$s，当前</string>
+    <string name="settings_hex_desc">%1$s 的颜色，十六进制</string>
+    <string name="settings_hex_error">要写成 #RRGGBB，比如 #7aa2f7</string>
+    <string name="settings_default_hex">默认 %1$s</string>
+    <string name="settings_restore_default">恢复默认</string>
+    <string name="settings_cfg_empty">配置文件是空的，没有生效。想恢复默认值，在设置页随便改一项就会重新写出完整的文件。</string>
+    <string name="settings_cfg_symlink">配置文件是符号链接，不读它。请换成普通文件。</string>
+    <string name="settings_cfg_open_failed">打不开配置文件：%1$s</string>
+    <string name="settings_cfg_not_regular">配置文件不是普通文件，不读它。</string>
+    <string name="settings_cfg_too_big">配置文件太大（超过 %1$d KB），不读它。</string>
+    <string name="settings_cfg_invalid">配置文件格式错误，没有生效：%1$s</string>
+    <string name="settings_cfg_write_failed">写配置文件失败：%1$s</string>
+    <string name="settings_cfg_read_failed">读不了配置文件：%1$s</string>
+</resources>

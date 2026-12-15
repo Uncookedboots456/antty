@@ -1,5 +1,6 @@
 package dev.antty.engine
 
+import dev.antty.R
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
@@ -62,17 +63,17 @@ class SelectionOverlay(
             background = context.rounded(Palette.OVERLAY, 12f, dev.antty.ui.Themes.blend(Palette.OVERLAY, Palette.TEXT, 0.07f), strokeDp = 1f)
             elevation = dp(6).toFloat()
             setPadding(dp(4), dp(2), dp(4), dp(2))
-            addView(barButton("复制", accent = true) {
+            addView(barButton(context.getString(R.string.common_copy), accent = true) {
                 val text = engineView.selectedText()
                 engineView.clearSelection()
                 if (!text.isNullOrEmpty()) onCopy(text)
             })
             addView(barDivider())
-            addView(barButton("全选", accent = false) {
+            addView(barButton(context.getString(R.string.main_select_all), accent = false) {
                 engineView.selectAll()
             })
             addView(barDivider())
-            addView(barButton("取消", accent = false) {
+            addView(barButton(context.getString(R.string.common_cancel), accent = false) {
                 engineView.clearSelection()
             })
         }

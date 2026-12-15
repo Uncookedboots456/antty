@@ -33,6 +33,7 @@ import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import dev.antty.R
 import dev.antty.settings.Settings
 import dev.antty.settings.SettingsStore
 import dev.antty.ui.Fonts
@@ -77,7 +78,7 @@ internal fun SettingsActivity.terminalPreview(body: LinearLayout, badge: String?
     put("~/proj", ansi[4]); put(" main", ansi[5]); put(" ●", ansi[2]); put(" $ ls\n")
     put("README.md  "); put("src/", ansi[12], bold = true); put("  "); put("build/", ansi[12], bold = true); put("  "); put("run.sh\n", ansi[10])
     put("~/proj", ansi[4]); put(" $ make test\n")
-    put("error:", ansi[1], bold = true); put(" 1 个测试失败  "); put("warning:", ansi[3]); put(" 2\n")
+    put("error:", ansi[1], bold = true); put(" " + getString(R.string.appearance_preview_failed) + "  "); put("warning:", ansi[3]); put(" 2\n")
     put("~/proj", ansi[4]); put(" $ ")
     // 光标占一格，按设置画（圆角和终端里一样）
     val at = sb.length
@@ -93,7 +94,7 @@ internal fun SettingsActivity.terminalPreview(body: LinearLayout, badge: String?
         setTextColor(Palette.TERMINAL_FG)
         background = rounded(Palette.TERMINAL_BG, 14f)
         setPadding(dp(14), dp(12), dp(14), dp(12))
-        contentDescription = "终端预览"
+        contentDescription = getString(R.string.appearance_preview_cd)
     }
     if (badge == null) {
         body.addView(view, lp(top = dp(4)))
@@ -148,6 +149,9 @@ private class PreviewCursorSpan(
     }
 }
 
+/** 换 OptCard 的 tag 用的 ID（控件 ID，不翻译）。 */
+private fun OptCard.withId(id: String) = OptCard(label, caption, selected, preview, todo, id, onClick)
+
 /** 色块：圆角 7，浅色主题上加一圈细边，免得白色、浅色和底色混在一起。 */
 private fun SettingsActivity.colorChip(c: Int, sizeDp: Int = 24): View = View(this).apply {
     background = rounded(c, 7f, Themes.blend(Palette.RAISED, Palette.TEXT, 0.16f), strokeDp = 1f)
@@ -156,7 +160,7 @@ private fun SettingsActivity.colorChip(c: Int, sizeDp: Int = 24): View = View(th
 }
 
 /** 分段：页面里少数几个二选一（主题深浅）。选中的格 FILL_2 底。 */
-private fun <T> SettingsActivity.segmented(body: LinearLayout, label: String, options: List<Pair<String, T>>, selected: T, onPick: (T) -> Unit) {
+private fun <T> SettingsActivity.segmented(body: LinearLayout, label: String, tagLabel: String, tagNames: List<String>, options: List<Pair<String, T>>, selected: T, onPick: (T) -> Unit) {
     val bar = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         background = rounded(Palette.RAISED, 12f)
@@ -165,11 +169,11 @@ private fun <T> SettingsActivity.segmented(body: LinearLayout, label: String, op
     options.forEachIndexed { i, (name, v) ->
         val on = v == selected
         bar.addView(text(name, 14f, if (on) Palette.TEXT else Palette.TEXT_DIM, weight = 500).apply {
-            tag = "seg:$label:$name"
+            tag = "seg:$tagLabel:${tagNames[i]}"
             gravity = Gravity.CENTER
             background = pressable(if (on) rounded(Palette.FILL_2, 9f) else null, 9f)
             isSelected = on
-            contentDescription = "$label：$name" + if (on) "，已选" else ""
+            contentDescription = if (on) getString(R.string.appearance_seg_cd_selected, label, name) else getString(R.string.appearance_seg_cd, label, name)
             setOnClickListener { if (!on) onPick(v) }
         }, lp(0, dp(38), 1f, start = if (i > 0) dp(2) else 0))
     }
@@ -183,32 +187,37 @@ internal fun SettingsActivity.buildAppearance(body: LinearLayout) {
     terminalPreview(body, maxSizeDp = PREVIEW_MAX_DP)
 
     // 主题：深色、浅色分两组，缩略图三列
-    section(body, "主题")
+    section(body, getString(R.string.appearance_section_theme))
     val current = Themes.byId(s.appearance.theme)
     val dark = themeTabDark ?: current.dark
-    segmented(body, "主题深浅", listOf(
-        "深色 · ${Themes.ALL.count { it.dark }}" to true,
-        "浅色 · ${Themes.ALL.count { !it.dark }}" to false,
+    val darkCount = Themes.ALL.count { it.dark }
+    val lightCount = Themes.ALL.count { !it.dark }
+    // tag 里的名字是控件 ID（本轮不改），仍用原来的中文
+    segmented(body, getString(R.string.appearance_theme_mode), "主题深浅", listOf("深色 · $darkCount", "浅色 · $lightCount"), listOf(
+        getString(R.string.appearance_dark_n, darkCount) to true,
+        getString(R.string.appearance_light_n, lightCount) to false,
     ), dark) { themeTabDark = it; requestRender() }
     themeGrid(body, Themes.ALL.filter { it.dark == dark }, current)
-    group(body, top = 12).let { g -> addRow(g, row("导入配色方案", todo = true)) }
+    group(body, top = 12).let { g -> addRow(g, row(getString(R.string.appearance_import_scheme), todo = true)) }
 
-    section(body, "强调色")
+    section(body, getString(R.string.appearance_section_accent))
     val custom = s.appearance.accent == Settings.Accent.CUSTOM
     val customColor = Settings.parseHexColor(s.appearance.accentColor) ?: Settings.parseHexColor(Settings.DEFAULT_ACCENT_COLOR)!!
     group(body).let { g ->
-        addRow(g, toggleRow("跟随主题", null, !custom) { on ->
+        addRow(g, toggleRow(getString(R.string.appearance_follow_theme), null, !custom) { on ->
             setAccent(if (on) Settings.Accent.THEME else Settings.Accent.CUSTOM)
         })
-        addRow(g, row("自定义", value = hexUpper(customColor), valueMono = true, key = "row:自定义强调色") { openAccentPicker() }.apply {
+        addRow(g, row(getString(R.string.appearance_custom), value = hexUpper(customColor), valueMono = true, key = "row:自定义强调色") { openAccentPicker() }.apply {
             addView(colorChip(customColor), 0, lp(dp(24), dp(24), end = dp(14)))
-            contentDescription = "自定义强调色 ${hexUpper(customColor)}" + (if (custom) "，正在用" else "") + "，点按打开取色"
+            contentDescription = getString(if (custom) R.string.appearance_custom_accent_cd_active else R.string.appearance_custom_accent_cd, hexUpper(customColor))
         })
     }
 
     val overrides = s.appearance.colors
-    section(body, "终端颜色", action = if (overrides.isEmpty()) null else "恢复默认" to {
-        confirm("全部恢复默认？", "清除 ${overrides.size} 项颜色覆盖，回到「${Palette.current.name}」原来的配色。", "恢复默认") {
+    section(body, getString(R.string.appearance_section_term_colors), action = if (overrides.isEmpty()) null else getString(R.string.appearance_reset_defaults) to {
+        confirm(getString(R.string.appearance_reset_all_title),
+            resources.getQuantityString(R.plurals.appearance_reset_all_msg, overrides.size, overrides.size, Palette.current.name),
+            getString(R.string.appearance_reset_defaults)) {
             updateSettings { it.copy(appearance = it.appearance.copy(colors = emptyMap())) }
         }
     })
@@ -216,27 +225,28 @@ internal fun SettingsActivity.buildAppearance(body: LinearLayout) {
         addRow(g, ansiGrid(overrides))
         for (key in listOf("background", "foreground", "cursor")) addRow(g, colorRow(key, overrides))
     }
-    note(body, "改过的颜色对所有主题生效。")
+    note(body, getString(R.string.appearance_note_overrides))
 
-    section(body, "颜色深度")
+    section(body, getString(R.string.appearance_section_color_depth))
     group(body).let { g ->
-        addRow(g, toggleRow("24 位真彩色", "新会话生效", s.terminal.trueColor) { on ->
+        addRow(g, toggleRow(getString(R.string.appearance_truecolor), getString(R.string.appearance_new_sessions), s.terminal.trueColor) { on ->
             updateSettings { it.copy(terminal = it.terminal.copy(trueColor = on)) }
         })
     }
 
-    section(body, "背景")
+    section(body, getString(R.string.appearance_section_background))
     fun bg(label: String, caption: String, kind: MiniPreview.Bg, todo: Boolean) =
         OptCard(label, caption, !todo, { MiniPreview(it, MiniPreview.Look.Background(kind)) }, todo)
-    optionCards(body, "背景", listOf(
-        bg("纯色", "主题底色", MiniPreview.Bg.SOLID, todo = false),
-        bg("图片", "还没做", MiniPreview.Bg.IMAGE, todo = true),
-        bg("透明", "还没做", MiniPreview.Bg.TRANSPARENT, todo = true),
-    ))
-    group(body, top = 12).let { g -> addRow(g, row("不透明度", todo = true)) }
+    // tag 的键（"背景"、"纯色" 等）是控件 ID，本轮不改
+    optionCards(body, getString(R.string.appearance_section_background), listOf(
+        bg(getString(R.string.appearance_bg_solid), getString(R.string.appearance_bg_solid_caption), MiniPreview.Bg.SOLID, todo = false).withId("纯色"),
+        bg(getString(R.string.appearance_bg_image), getString(R.string.common_not_yet), MiniPreview.Bg.IMAGE, todo = true).withId("图片"),
+        bg(getString(R.string.appearance_bg_transparent), getString(R.string.common_not_yet), MiniPreview.Bg.TRANSPARENT, todo = true).withId("透明"),
+    ), tagKey = "背景")
+    group(body, top = 12).let { g -> addRow(g, row(getString(R.string.appearance_opacity), todo = true)) }
 
     group(body, top = 24).let { g ->
-        addRow(g, row("打开配置文件", subtitle = "~" + SettingsStore.ENV_CONFIG_PATH.removePrefix(dev.antty.sandbox.ProotCommand.HOME)) { openConfig() }.apply {
+        addRow(g, row(getString(R.string.appearance_open_config), subtitle = "~" + SettingsStore.ENV_CONFIG_PATH.removePrefix(dev.antty.sandbox.ProotCommand.HOME)) { openConfig() }.apply {
             // 说明是路径，用等宽字
             ((getChildAt(0) as LinearLayout).getChildAt(1) as TextView).apply { typeface = Fonts.mono(context); textSize = 12f }
         })
@@ -258,7 +268,7 @@ private fun SettingsActivity.themeGrid(body: LinearLayout, themes: List<Theme>, 
                 isClickable = true
                 isSelected = on
                 background = pressable(null, 12f)
-                contentDescription = "主题 ${t.name}" + if (on) "，当前" else ""
+                contentDescription = getString(if (on) R.string.appearance_theme_cd_current else R.string.appearance_theme_cd, t.name)
                 // 选中：缩略图外面隔 2dp 一圈 2dp 强调色
                 addView(FrameLayout(context).apply {
                     setPadding(dp(4), dp(4), dp(4), dp(4))
@@ -311,13 +321,18 @@ private class ThemeShot(context: Context, private val t: Theme) : View(context) 
     }
 }
 
-private val ANSI_NAMES = listOf("黑", "红", "绿", "黄", "蓝", "品红", "青", "白")
+private val COLOR_NAMES = intArrayOf(
+    R.string.appearance_color_0, R.string.appearance_color_1, R.string.appearance_color_2, R.string.appearance_color_3,
+    R.string.appearance_color_4, R.string.appearance_color_5, R.string.appearance_color_6, R.string.appearance_color_7,
+    R.string.appearance_color_8, R.string.appearance_color_9, R.string.appearance_color_10, R.string.appearance_color_11,
+    R.string.appearance_color_12, R.string.appearance_color_13, R.string.appearance_color_14, R.string.appearance_color_15,
+)
 
-private fun colorName(key: String): String = when (key) {
-    "background" -> "背景"
-    "foreground" -> "文字"
-    "cursor" -> "光标"
-    else -> key.removePrefix("color").toInt().let { i -> (if (i >= 8) "亮" else "") + ANSI_NAMES[i % 8] }
+private fun SettingsActivity.colorName(key: String): String = when (key) {
+    "background" -> getString(R.string.appearance_color_background)
+    "foreground" -> getString(R.string.appearance_color_foreground)
+    "cursor" -> getString(R.string.appearance_color_cursor)
+    else -> getString(COLOR_NAMES[key.removePrefix("color").toInt()])
 }
 
 /** 主题给的默认值（不算用户覆盖）。 */
@@ -349,7 +364,7 @@ private fun SettingsActivity.ansiGrid(overrides: Map<String, String>): View = co
             line.addView(FrameLayout(context).apply {
                 tag = "color:$key"
                 background = pressable(rounded(c, 8f, Themes.blend(Palette.RAISED, Palette.TEXT, 0.12f), strokeDp = 1f), 8f)
-                contentDescription = "$key ${colorName(key)} ${Settings.formatHexColor(c)}" + if (changed) "，改过" else ""
+                contentDescription = getString(if (changed) R.string.appearance_ansi_cd_changed else R.string.appearance_ansi_cd, key, colorName(key), Settings.formatHexColor(c))
                 if (changed) addView(View(context).apply {
                     background = GradientDrawable().apply {
                         shape = GradientDrawable.OVAL
@@ -368,10 +383,10 @@ private fun SettingsActivity.ansiGrid(overrides: Map<String, String>): View = co
 private fun SettingsActivity.colorRow(key: String, overrides: Map<String, String>): View {
     val c = currentColor(key)
     val changed = key in overrides
-    return row(colorName(key), subtitle = if (changed) "改过 · 默认 ${Settings.formatHexColor(defaultColor(key))}" else null,
+    return row(colorName(key), subtitle = if (changed) getString(R.string.appearance_changed_default, Settings.formatHexColor(defaultColor(key))) else null,
         value = Settings.formatHexColor(c), valueMono = true, key = "color:$key") { editColor(key) }.apply {
         addView(colorChip(c), 0, lp(dp(24), dp(24), end = dp(14)))
-        contentDescription = "${colorName(key)} ${Settings.formatHexColor(c)}，" + (if (changed) "改过" else "主题默认") + "，点按修改"
+        contentDescription = getString(if (changed) R.string.appearance_color_cd_changed else R.string.appearance_color_cd_default, colorName(key), Settings.formatHexColor(c))
     }
 }
 
@@ -414,7 +429,7 @@ private fun SettingsActivity.openAccentPicker() {
     val hsv = Hsv(FloatArray(3).also { Color.colorToHSV(saved, it) })
     var live = saved
     var settingText = false
-    val sheet = Sheet(this, bottom = true).title("强调色")
+    val sheet = Sheet(this, bottom = true).title(getString(R.string.appearance_section_accent))
 
     val edge: Int? = if (Palette.DARK) null else Palette.STROKE
     val swatch = View(this).apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
@@ -431,7 +446,7 @@ private fun SettingsActivity.openAccentPicker() {
         live = c
         swatch.background = rounded(c, 12f, edge, strokeDp = 1f)
         rgb.text = "${Color.red(c)}\n${Color.green(c)}\n${Color.blue(c)}"
-        rgb.contentDescription = "RGB ${Color.red(c)}、${Color.green(c)}、${Color.blue(c)}"
+        rgb.contentDescription = getString(R.string.appearance_rgb_cd, Color.red(c), Color.green(c), Color.blue(c))
         if (!fromHex) {
             settingText = true
             input.setText(hexUpper(c))
@@ -488,7 +503,7 @@ private fun SettingsActivity.openAccentPicker() {
     input.setOnEditorActionListener { _, id, _ ->
         if (id != EditorInfo.IME_ACTION_DONE) return@setOnEditorActionListener false
         if (Settings.parseHexColor(input.text.toString()) == null) {
-            error.text = "要写成 #RRGGBB，比如 #39C5BB"
+            error.text = getString(R.string.appearance_hex_error)
             error.visibility = View.VISIBLE
         } else {
             getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(input.windowToken, 0)
@@ -516,7 +531,7 @@ private fun SettingsActivity.openAccentPicker() {
     // 最近用过：32dp 圆点，点了只是换到这个颜色（还要点「应用」）
     val history = s.appearance.accentHistory.mapNotNull { h -> Settings.parseHexColor(h) }
     if (history.isNotEmpty()) {
-        sheet.content.addView(text("最近用过", 13f, Palette.TEXT_DIM, weight = 500), lp(top = dp(16)))
+        sheet.content.addView(text(getString(R.string.appearance_recent), 13f, Palette.TEXT_DIM, weight = 500), lp(top = dp(16)))
         val line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         history.forEach { c ->
             line.addView(FrameLayout(this).apply {
@@ -524,7 +539,7 @@ private fun SettingsActivity.openAccentPicker() {
                 addView(View(context).apply { background = rounded(c, 16f, edge, strokeDp = 1f) },
                     FrameLayout.LayoutParams(dp(32), dp(32), Gravity.CENTER))
                 background = pressable(null, 22f)
-                contentDescription = "最近用过 ${hexUpper(c)}" + if (c == saved) "，当前" else ""
+                contentDescription = getString(if (c == saved) R.string.appearance_recent_cd_current else R.string.appearance_recent_cd, hexUpper(c))
                 setOnClickListener {
                     Color.colorToHSV(c, hsv.values)
                     show(c, false)
@@ -536,8 +551,8 @@ private fun SettingsActivity.openAccentPicker() {
         sheet.content.addView(line, lp(top = dp(4), start = -dp(4), end = -dp(4)))
     }
     sheet.buttons(
-        Triple("取消", BtnStyle.TONAL) {},
-        Triple("应用", BtnStyle.PRIMARY) {
+        Triple(getString(R.string.common_cancel), BtnStyle.TONAL) {},
+        Triple(getString(R.string.common_apply), BtnStyle.PRIMARY) {
             val now = store.settings.value.appearance
             if (live != Settings.parseHexColor(now.accentColor) || now.accent != Settings.Accent.CUSTOM) commitAccent(live)
         },
@@ -557,79 +572,82 @@ private const val BLINK_SAVE = "cursorBlinkPeriodMs"
 internal fun SettingsActivity.buildCursor(body: LinearLayout) {
     val s = store.settings.value
     val t = s.terminal
-    terminalPreview(body, badge = if (t.engine == Settings.Engine.NEW) "新引擎" else "经典引擎", maxSizeDp = PREVIEW_MAX_DP)
+    terminalPreview(body, badge = getString(if (t.engine == Settings.Engine.NEW) R.string.appearance_engine_new else R.string.appearance_engine_classic), maxSizeDp = PREVIEW_MAX_DP)
 
-    section(body, "形状")
+    section(body, getString(R.string.appearance_section_shape))
     val cursor = t.cursorStyle
     // 预览已经画出形状（「自动」在块和竖线之间切换），不再配说明
-    fun shape(label: String, v: Settings.CursorStyle) =
-        OptCard(label, "", cursor == v, CursorPreview.Look.Shape(v)) { setCursor(v) }
-    optionCards(body, "光标形状", listOf(
-        shape("自动", Settings.CursorStyle.AUTO),
-        shape("块", Settings.CursorStyle.BLOCK),
-        shape("柔和", Settings.CursorStyle.SOFT),
-        shape("竖线", Settings.CursorStyle.BAR),
-        shape("下划线", Settings.CursorStyle.UNDERLINE),
-    ))
+    // tag 的键（"光标形状"、"自动" 等）是控件 ID，本轮不改
+    fun shape(label: Int, id: String, v: Settings.CursorStyle) =
+        OptCard(getString(label), "", cursor == v, CursorPreview.Look.Shape(v), id) { setCursor(v) }
+    optionCards(body, getString(R.string.appearance_cursor_shape), listOf(
+        shape(R.string.appearance_shape_auto, "自动", Settings.CursorStyle.AUTO),
+        shape(R.string.appearance_shape_block, "块", Settings.CursorStyle.BLOCK),
+        shape(R.string.appearance_shape_soft, "柔和", Settings.CursorStyle.SOFT),
+        shape(R.string.appearance_shape_bar, "竖线", Settings.CursorStyle.BAR),
+        shape(R.string.appearance_shape_underline, "下划线", Settings.CursorStyle.UNDERLINE),
+    ), tagKey = "光标形状")
 
-    section(body, "闪烁")
+    section(body, getString(R.string.appearance_section_blink))
     group(body).let { g ->
-        addRow(g, toggleRow("光标闪烁", null, t.cursorBlink) { on ->
+        addRow(g, toggleRow(getString(R.string.appearance_cursor_blink), null, t.cursorBlink) { on ->
             updateSettings { it.copy(terminal = it.terminal.copy(cursorBlink = on)) }
         })
         // 一格 100ms；左边是 0.4 秒一次（快），右边是 3 秒一次（慢）
         val preview = CursorPreview(this, CursorPreview.Look.Blink(cursor, t.cursorBlinkPeriodMs.toLong()))
-        addRow(g, sliderRow("闪烁周期", BLINK_SAVE, Settings.BLINK_PERIOD_MIN / 100, Settings.BLINK_PERIOD_MAX / 100,
-            t.cursorBlinkPeriodMs / 100, { "%.1f 秒".format(java.util.Locale.ROOT, it / 10f) },
-            scale = "0.4 秒" to "3 秒", leading = preview, enabled = t.cursorBlink,
+        addRow(g, sliderRow(getString(R.string.appearance_blink_period), BLINK_SAVE, Settings.BLINK_PERIOD_MIN / 100, Settings.BLINK_PERIOD_MAX / 100,
+            t.cursorBlinkPeriodMs / 100, { getString(R.string.appearance_seconds, it / 10f) },
+            scale = getString(R.string.appearance_seconds, 0.4f) to getString(R.string.appearance_seconds_int, 3), leading = preview, enabled = t.cursorBlink,
             live = { preview.blinkPeriodMs = it * 100L },
         ) { p -> updateSettings { it.copy(terminal = it.terminal.copy(cursorBlinkPeriodMs = p * 100)) } })
     }
 
-    section(body, "移动")
+    section(body, getString(R.string.appearance_section_move))
     val animated = t.cursorAnimation
     group(body).let { g ->
-        addRow(g, toggleRow("移动动画", null, animated) { on ->
+        addRow(g, toggleRow(getString(R.string.appearance_move_animation), null, animated) { on ->
             updateSettings { it.copy(terminal = it.terminal.copy(cursorAnimation = on)) }
         })
         // 拖尾依赖移动动画：动画关着时不可用
-        addRow(g, toggleRow("拖尾", if (animated) null else "要先打开移动动画",
+        addRow(g, toggleRow(getString(R.string.appearance_trail), if (animated) null else getString(R.string.appearance_need_move_animation),
             t.cursorTrail && animated, enabled = animated) { on ->
             updateSettings { it.copy(terminal = it.terminal.copy(cursorTrail = on)) }
         })
-        addRow(g, sliderRow("拖尾长度", TRAIL_LENGTH_SAVE, 0, 100, t.cursorTrailLength, { "$it%" },
-            scale = "短" to "长", enabled = animated && t.cursorTrail,
+        addRow(g, sliderRow(getString(R.string.appearance_trail_length), TRAIL_LENGTH_SAVE, 0, 100, t.cursorTrailLength, { "$it%" },
+            scale = getString(R.string.appearance_short) to getString(R.string.appearance_long), enabled = animated && t.cursorTrail,
         ) { p -> updateSettings { it.copy(terminal = it.terminal.copy(cursorTrailLength = p)) } })
     }
 
-    section(body, "特效")
+    section(body, getString(R.string.appearance_section_effect))
     val effect = t.cursorEffect
-    fun fx(label: String, caption: String, v: Settings.CursorEffect) =
-        OptCard(label, caption, effect == v, CursorPreview.Look.Effect(cursor, v)) { setCursorEffect(v) }
-    optionCards(body, "光标特效", listOf(
-        fx("无", "", Settings.CursorEffect.NONE),
-        fx("彩虹", "", Settings.CursorEffect.RAINBOW),
-        fx("脉冲", "", Settings.CursorEffect.PULSE),
-    ))
+    // tag 的键（"光标特效"、"无" 等）是控件 ID，本轮不改
+    fun fx(label: Int, id: String, v: Settings.CursorEffect) =
+        OptCard(getString(label), "", effect == v, CursorPreview.Look.Effect(cursor, v), id) { setCursorEffect(v) }
+    optionCards(body, getString(R.string.appearance_cursor_effect), listOf(
+        fx(R.string.appearance_effect_none, "无", Settings.CursorEffect.NONE),
+        fx(R.string.appearance_effect_rainbow, "彩虹", Settings.CursorEffect.RAINBOW),
+        fx(R.string.appearance_effect_pulse, "脉冲", Settings.CursorEffect.PULSE),
+    ), tagKey = "光标特效")
     // 光晕和特效分开调，默认关（0）
     group(body, top = 12).let { g ->
-        addRow(g, sliderRow("光晕", GLOW_SAVE, 0, 100, t.cursorGlow, { if (it == 0) "关" else "$it%" }, scale = "关" to "强") { p ->
+        addRow(g, sliderRow(getString(R.string.appearance_glow), GLOW_SAVE, 0, 100, t.cursorGlow, { if (it == 0) getString(R.string.common_off) else "$it%" },
+            scale = getString(R.string.common_off) to getString(R.string.appearance_strong)) { p ->
             updateSettings { it.copy(terminal = it.terminal.copy(cursorGlow = p)) }
         })
     }
 
-    section(body, "颜色")
+    section(body, getString(R.string.appearance_section_color))
     group(body).let { g ->
         val c = currentColor("cursor")
         val changed = "cursor" in s.appearance.colors
-        addRow(g, row("光标颜色", subtitle = if (changed) "改过 · 默认 ${Settings.formatHexColor(defaultColor("cursor"))}" else null,
+        addRow(g, row(getString(R.string.appearance_cursor_color), subtitle = if (changed) getString(R.string.appearance_changed_default, Settings.formatHexColor(defaultColor("cursor"))) else null,
             value = Settings.formatHexColor(c), valueMono = true, key = "row:光标颜色") { editColor("cursor") }.apply {
             addView(colorChip(c), 0, lp(dp(24), dp(24), end = dp(14)))
-            contentDescription = "光标颜色 ${Settings.formatHexColor(c)}，" + (if (changed) "改过" else "主题默认") + "，点按修改"
+            contentDescription = getString(if (changed) R.string.appearance_color_cd_changed else R.string.appearance_color_cd_default, getString(R.string.appearance_cursor_color), Settings.formatHexColor(c))
         })
     }
     // 只在经典引擎上提示：它不支持移动、特效和光晕
-    if (t.engine != Settings.Engine.NEW) note(body, "移动、特效和光晕只在新引擎上生效。")
+    if (t.engine != Settings.Engine.NEW) note(body, getString(R.string.appearance_note_classic))
 }
 
 private fun SettingsActivity.setCursor(c: Settings.CursorStyle) =
@@ -645,14 +663,14 @@ internal fun SettingsActivity.buildFont(body: LinearLayout) {
     val preview = terminalPreview(body)
     val current = s.terminal.font
 
-    section(body, "字体")
+    section(body, getString(R.string.appearance_section_font))
     group(body).let { g ->
         val builtin = current == Settings.FONT_BUILTIN || store.fontFile(current) == null
-        addRow(g, fontRow("JetBrains Mono", "内置", builtin, null) { selectFont(Settings.FONT_BUILTIN) })
+        addRow(g, fontRow("JetBrains Mono", getString(R.string.appearance_font_builtin), builtin, null) { selectFont(Settings.FONT_BUILTIN) })
         store.importedFonts().forEach { name ->
-            addRow(g, fontRow(name.substringBeforeLast('.'), "导入", name == current, name) { selectFont(name) })
+            addRow(g, fontRow(name.substringBeforeLast('.'), getString(R.string.appearance_font_imported), name == current, name) { selectFont(name) })
         }
-        addRow(g, row("导入字体…", ".ttf / .otf / .zip") { pickFont() }.apply {
+        addRow(g, row(getString(R.string.appearance_import_font), ".ttf / .otf / .zip") { pickFont() }.apply {
             // 一个强调色的加号，名字也用强调色：这是个动作，不是一项设置
             addView(ImageView(context).apply {
                 setImageDrawable(Icon(Icon.Kind.PLUS, Palette.ACCENT_FG, dp(20)))
@@ -664,12 +682,12 @@ internal fun SettingsActivity.buildFont(body: LinearLayout) {
         })
     }
     if (current != Settings.FONT_BUILTIN && store.fontFile(current) == null) {
-        note(body, "找不到字体「$current」，正在用内置字体。")
+        note(body, getString(R.string.appearance_font_missing, current))
     }
 
-    section(body, "字号")
+    section(body, getString(R.string.appearance_font_size))
     group(body).let { g ->
-        addRow(g, sliderRow("字号", FONT_SIZE_SAVE, Settings.FONT_SIZE_MIN, Settings.FONT_SIZE_MAX, s.terminal.fontSize, { "$it" },
+        addRow(g, sliderRow(getString(R.string.appearance_font_size), FONT_SIZE_SAVE, Settings.FONT_SIZE_MIN, Settings.FONT_SIZE_MAX, s.terminal.fontSize, { "$it" },
             scale = "${Settings.FONT_SIZE_MIN}" to "${Settings.FONT_SIZE_MAX}",
             live = { preview.setTextSize(TypedValue.COMPLEX_UNIT_DIP, it.toFloat()) },
         ) { p -> saveFontSize(p) })
@@ -691,7 +709,7 @@ private fun SettingsActivity.fontRow(title: String, subtitle: String, selected: 
             setImageDrawable(Icon(Icon.Kind.TRASH, Palette.TEXT_DIM, dp(20), strokeWidth = 1.75f))
             scaleType = ImageView.ScaleType.CENTER
             background = pressable(null, 12f)
-            contentDescription = "删除字体 $title"
+            contentDescription = getString(R.string.appearance_delete_font_cd, title)
             setOnClickListener { deleteFont(name, title) }
         }
     }
@@ -702,12 +720,12 @@ private fun SettingsActivity.fontRow(title: String, subtitle: String, selected: 
         } else {
             removeViewAt(childCount - 1) // 单选行不要箭头
         }
-        contentDescription = "$title，$subtitle" + if (selected) "，当前字体" else ""
+        contentDescription = getString(if (selected) R.string.appearance_font_cd_current else R.string.appearance_font_cd, title, subtitle)
     }
 }
 
 private fun SettingsActivity.deleteFont(name: String, title: String) {
-    confirm("删除字体「$title」？", if (store.settings.value.terminal.font == name) "正在使用，删除后改用内置字体。" else name, "删除", danger = true) {
+    confirm(getString(R.string.appearance_delete_font_title, title), if (store.settings.value.terminal.font == name) getString(R.string.appearance_delete_font_in_use) else name, getString(R.string.common_delete), danger = true) {
         if (store.settings.value.terminal.font == name) selectFont(Settings.FONT_BUILTIN)
         ui.launch {
             withContext(Dispatchers.IO) { store.fontFile(name)?.delete() }
@@ -723,10 +741,11 @@ private fun SettingsActivity.pickFont() {
     runCatching {
         @Suppress("DEPRECATION")
         startActivityForResult(intent, pickFontRequest)
-    }.onFailure { toast("没有可用的文件选择器") }
+    }.onFailure { toast(getString(R.string.appearance_no_picker)) }
 }
 
-private class ImportError(message: String) : IOException(message)
+/** 导入失败：[res] 是给人看的原因（字符串资源），在有 Context 的地方再取字。 */
+private class ImportError(val res: Int) : IOException()
 
 private data class ZipFontEntry(
     val entryName: String,
@@ -751,9 +770,9 @@ internal fun SettingsActivity.importFont(uri: Uri) {
 private fun SettingsActivity.finishFontImport(result: Result<String>) {
     result.onSuccess { name ->
         selectFont(name)
-        toast("已导入并使用 ${name.substringBeforeLast('.')}")
+        toast(getString(R.string.appearance_imported_using, name.substringBeforeLast('.')))
     }.onFailure {
-        toast(if (it is ImportError) it.message.orEmpty() else "导入失败：${it.message ?: it.javaClass.simpleName}")
+        toast(if (it is ImportError) getString(it.res) else getString(R.string.appearance_import_failed, it.message ?: it.javaClass.simpleName))
     }
     requestRender()
 }
@@ -763,10 +782,10 @@ private fun SettingsActivity.importFontZip(uri: Uri) {
         val tmpZip = File(cacheDir, "font-import-${System.nanoTime()}.zip.tmp")
         val scan = withContext(Dispatchers.IO) {
             runCatching {
-                val input = contentResolver.openInputStream(uri) ?: throw ImportError("读不了这个文件")
-                input.use { ins -> copyBounded(ins, tmpZip, MAX_ZIP_BYTES, "压缩包太大（超过 128 MB）") }
+                val input = contentResolver.openInputStream(uri) ?: throw ImportError(R.string.appearance_err_read)
+                input.use { ins -> copyBounded(ins, tmpZip, MAX_ZIP_BYTES, R.string.appearance_err_zip_large) }
                 scanZipFonts(tmpZip).also {
-                    if (it.isEmpty()) throw ImportError("压缩包里没有 .ttf / .otf 字体文件")
+                    if (it.isEmpty()) throw ImportError(R.string.appearance_err_zip_empty)
                 }
             }
         }
@@ -794,8 +813,8 @@ private fun SettingsActivity.importFontZip(uri: Uri) {
 private fun SettingsActivity.pickZipFont(tmpZip: File, entries: List<ZipFontEntry>) {
     var picked = false
     val sheet = Sheet(this, bottom = true)
-        .title("选择要导入的字体")
-        .message("共 ${entries.size} 个，推荐 Regular / Mono")
+        .title(getString(R.string.appearance_pick_font_title))
+        .message(resources.getQuantityString(R.plurals.appearance_pick_font_msg, entries.size, entries.size))
         .onCancel { ui.launch(Dispatchers.IO) { tmpZip.delete() } }
     val list = column()
     entries.forEachIndexed { i, entry ->
@@ -816,7 +835,7 @@ private fun SettingsActivity.pickZipFont(tmpZip: File, entries: List<ZipFontEntr
         }, lp(top = if (i > 0) dp(2) else 0))
     }
     sheet.content.addView(list, lp())
-    sheet.buttons(Triple("取消", BtnStyle.TONAL) {
+    sheet.buttons(Triple(getString(R.string.common_cancel), BtnStyle.TONAL) {
         if (!picked) ui.launch(Dispatchers.IO) { tmpZip.delete() }
     })
     sheet.show()
@@ -872,24 +891,24 @@ private fun SettingsActivity.extractZipFont(zipFile: File, entry: ZipFontEntry):
     val dir = store.fontsDir.apply { mkdirs() }
     return validateAndSaveFont(dir, entry.safeName) { tmp ->
         ZipFile(zipFile).use { zip ->
-            val ze = zip.getEntry(entry.entryName) ?: throw ImportError("压缩包里找不到这个字体")
+            val ze = zip.getEntry(entry.entryName) ?: throw ImportError(R.string.appearance_err_zip_missing)
             zip.getInputStream(ze).use { ins ->
-                copyBounded(ins, tmp, MAX_FONT_BYTES, "字体文件太大（超过 64 MB）")
+                copyBounded(ins, tmp, MAX_FONT_BYTES, R.string.appearance_err_font_large)
             }
         }
     }
 }
 
 private fun SettingsActivity.copyFont(uri: Uri, display: String): String {
-    val name = safeFontName(display) ?: throw ImportError("只支持 .ttf / .otf / .zip 文件")
+    val name = safeFontName(display) ?: throw ImportError(R.string.appearance_err_type)
     val dir = store.fontsDir.apply { mkdirs() }
     return validateAndSaveFont(dir, name) { tmp ->
-        val input = contentResolver.openInputStream(uri) ?: throw ImportError("读不了这个文件")
-        input.use { ins -> copyBounded(ins, tmp, MAX_FONT_BYTES, "字体文件太大（超过 64 MB）") }
+        val input = contentResolver.openInputStream(uri) ?: throw ImportError(R.string.appearance_err_read)
+        input.use { ins -> copyBounded(ins, tmp, MAX_FONT_BYTES, R.string.appearance_err_font_large) }
     }
 }
 
-private fun copyBounded(ins: InputStream, dst: File, maxBytes: Long, tooLargeMsg: String) {
+private fun copyBounded(ins: InputStream, dst: File, maxBytes: Long, tooLargeMsg: Int) {
     dst.outputStream().use { out ->
         val buf = ByteArray(64 * 1024)
         var total = 0L
@@ -908,12 +927,12 @@ private fun validateAndSaveFont(dir: File, name: String, writeTo: (File) -> Unit
     try {
         writeTo(tmp)
         // 先用平台的字体解析器严格检查一遍，再按终端的方式加载
-        runCatching { Font.Builder(tmp).build() }.getOrElse { throw ImportError("这个文件不是能用的字体") }
+        runCatching { Font.Builder(tmp).build() }.getOrElse { throw ImportError(R.string.appearance_err_not_font) }
         val target = uniqueFile(dir, name)
-        if (!tmp.renameTo(target)) throw ImportError("保存字体失败")
+        if (!tmp.renameTo(target)) throw ImportError(R.string.appearance_err_save)
         if (runCatching { Typeface.createFromFile(target) }.isFailure) {
             target.delete()
-            throw ImportError("这个字体加载不了")
+            throw ImportError(R.string.appearance_err_load)
         }
         return target.name
     } finally {

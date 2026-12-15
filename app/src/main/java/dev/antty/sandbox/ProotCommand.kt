@@ -63,6 +63,7 @@ object ProotCommand {
      * termux 的子进程会先 clearenv() 再逐个 putenv，所以这里给出的就是完整环境。
      * [trueColor] 对应设置里的「真彩色」（terminal.trueColor）：关掉时不设 COLORTERM，程序会退回 256 色。
      * [shell] 写进 SHELL：没有 login 程序替我们设，Agent（Claude Code 等）靠它找 shell。
+     * [userLang] 写进 ANTTY_USER_LANG（en / zh-Hans / zh-Hant）：告诉 Agent 用户用什么语言，antty 自己的输出固定英文。
      */
     fun env(
         dirs: SandboxDirs,
@@ -71,6 +72,7 @@ object ProotCommand {
         sessionId: String,
         trueColor: Boolean = true,
         shell: String = loginShell(dirs),
+        userLang: String = "en",
     ): Array<String> =
         linkedMapOf(
             "PROOT_LOADER" to dirs.prootLoader.path,
@@ -90,6 +92,7 @@ object ProotCommand {
             "ANTTY_BRIDGE" to bridgeName,
             "ANTTY_TOKEN" to token,
             "ANTTY_SESSION" to sessionId,
+            "ANTTY_USER_LANG" to userLang,
         ).mapNotNull { (k, v) -> v?.let { "$k=$it" } }.toTypedArray()
 
     /**

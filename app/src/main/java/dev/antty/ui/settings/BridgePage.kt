@@ -2,12 +2,14 @@ package dev.antty.ui.settings
 
 import android.content.Intent
 import android.net.Uri
+import android.text.format.DateFormat
 import android.os.PowerManager
 import android.provider.Settings as SystemSettings
 import android.widget.LinearLayout
 import dev.antty.settings.BridgeConfig
 import dev.antty.ui.Icon
 import dev.antty.ui.Palette
+import dev.antty.R
 import dev.antty.ui.dp
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -24,24 +26,24 @@ internal fun SettingsActivity.buildBridge(body: LinearLayout) {
     val bridge = store.bridge.value
     val remembered = manager.approvals.remembered.value
 
-    section(body, "运行身份", top = 12)
+    section(body, getString(R.string.bridge_section_identity), top = 12)
     group(body).let { g ->
-        addRow(g, row("环境里没有真 root", icon = Icon.Kind.USER, trailing = tag("强制")))
+        addRow(g, row(getString(R.string.bridge_no_real_root), icon = Icon.Kind.USER, trailing = tag(getString(R.string.bridge_tag_enforced))))
     }
 
-    section(body, "桥接")
+    section(body, getString(R.string.bridge_section_bridges))
     group(body).let { g ->
-        addRow(g, row("Root 桥接", icon = Icon.Kind.SHIELD, trailing = tag("每次批准")))
-        addRow(g, row("ADB 桥接", icon = Icon.Kind.PHONE, todo = true))
+        addRow(g, row(getString(R.string.bridge_root), icon = Icon.Kind.SHIELD, trailing = tag(getString(R.string.bridge_tag_each_time))))
+        addRow(g, row(getString(R.string.bridge_adb), icon = Icon.Kind.PHONE, todo = true))
     }
 
-    section(body, "已记住的授权")
+    section(body, getString(R.string.bridge_section_grants))
     group(body).let { g ->
-        val time = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
+        val time = SimpleDateFormat(DateFormat.getBestDateTimePattern(Locale.getDefault(), "MMddHHmm"), Locale.getDefault())
         var any = false
         remembered.global.sorted().forEach { key ->
             any = true
-            val at = bridge.globalGrants[key]?.let { "记住于 " + time.format(Date(it)) } ?: "记住时间不明"
+            val at = bridge.globalGrants[key]?.let { getString(R.string.bridge_remembered_at, time.format(Date(it))) } ?: getString(R.string.bridge_remembered_unknown)
             addRow(g, grantRow(key, at, "global", global = true) { manager.approvals.revoke(null, key) })
         }
         // 会话按主屏标签上的名字叫（「Debian 2」），按主屏顺序排；已关闭的排最后
@@ -49,43 +51,43 @@ internal fun SettingsActivity.buildBridge(body: LinearLayout) {
         fun indexOf(session: String) = openSessions.indexOfFirst { it.id == session }.let { if (it < 0) Int.MAX_VALUE else it }
         remembered.sessions.entries.sortedWith(compareBy({ indexOf(it.key) }, { it.key })).forEach { (session, keys) ->
             val i = indexOf(session)
-            val name = if (i == Int.MAX_VALUE) "已关闭的会话" else openSessions[i].name
+            val name = if (i == Int.MAX_VALUE) getString(R.string.bridge_closed_session) else openSessions[i].name
             keys.sorted().forEach { key ->
                 any = true
-                addRow(g, grantRow(key, "仅本会话 · $name", session, idNote = "会话编号 $session") {
+                addRow(g, grantRow(key, getString(R.string.bridge_scope_session, name), session, idNote = getString(R.string.bridge_session_id, session)) {
                     manager.approvals.revoke(session, key)
                 })
             }
         }
-        if (!any) addRow(g, row("暂无"))
+        if (!any) addRow(g, row(getString(R.string.bridge_none)))
     }
 
-    section(body, "等待批准")
+    section(body, getString(R.string.bridge_section_waiting))
     group(body).let { g ->
-        addRow(g, row("超时时间", value = formatTimeout(bridge.timeoutSec)) { pickTimeout() })
+        addRow(g, row(getString(R.string.bridge_timeout), value = formatTimeout(bridge.timeoutSec)) { pickTimeout() })
     }
 
-    section(body, "后台运行")
+    section(body, getString(R.string.bridge_section_background))
     group(body).let { g ->
         val ignoring = runCatching { getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName) }.getOrDefault(false)
         addRow(g, row(
-            "电池优化",
-            if (ignoring) null else "后台会话可能被系统结束",
+            getString(R.string.bridge_battery),
+            if (ignoring) null else getString(R.string.bridge_battery_warn),
             icon = Icon.Kind.BATTERY,
-            value = if (ignoring) "不受限" else "受限",
+            value = getString(if (ignoring) R.string.bridge_battery_unrestricted else R.string.bridge_battery_restricted),
         ) { openBatterySettings() })
-        addRow(g, row("存储", icon = Icon.Kind.FOLDER, todo = true))
+        addRow(g, row(getString(R.string.bridge_storage), icon = Icon.Kind.FOLDER, todo = true))
     }
 
     // 危险操作：标题用危险色、图标是危险色淡底，不画虚线框
-    section(body, "危险操作", color = Palette.DANGER)
+    section(body, getString(R.string.bridge_section_danger), color = Palette.DANGER)
     group(body).let { g ->
-        addRow(g, toggleRow("允许记住为「全局」", null, bridge.allowGlobal,
+        addRow(g, toggleRow(getString(R.string.bridge_allow_global), null, bridge.allowGlobal,
             icon = Icon.Kind.ALERT, iconTone = Tone.DANGER) { on ->
             if (on) enableGlobal() else disableGlobal()
         })
     }
-    note(body, "这一页不在配置文件里，Agent 改不了。")
+    note(body, getString(R.string.bridge_note_private))
 }
 
 /**
@@ -95,30 +97,31 @@ internal fun SettingsActivity.buildBridge(body: LinearLayout) {
  */
 private fun SettingsActivity.grantRow(command: String, scope: String, owner: String, idNote: String? = null, global: Boolean = false, onRevoke: () -> Unit) =
     row(command, if (global) null else scope, titleMono = true, key = "grant:$owner:$command",
-        trailing = button("撤销", BtnStyle.GHOST) { onRevoke() }.apply {
+        trailing = button(getString(R.string.common_revoke), BtnStyle.GHOST) { onRevoke() }.apply {
             tag = "revoke:$owner:$command"
-            contentDescription = "撤销 $command（" + (if (global) "全局，" else "") + "$scope）"
+            contentDescription = getString(if (global) R.string.bridge_revoke_cd_global else R.string.bridge_revoke_cd, command, scope)
         }).apply {
         setPadding(paddingLeft, paddingTop, dp(4), paddingBottom)
         if (global) (getChildAt(0) as LinearLayout).addView(LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = android.view.Gravity.CENTER_VERTICAL
-            addView(tag("全局", Tone.DANGER), lp(WRAP, WRAP, end = dp(6)))
+            addView(tag(getString(R.string.bridge_tag_global), Tone.DANGER), lp(WRAP, WRAP, end = dp(6)))
             addView(text(scope, 13f, Palette.TEXT_DIM))
         }, lp(top = dp(4)))
-        contentDescription = "$command，" + (if (global) "全局，" else "") + scope + if (idNote != null) "，$idNote" else ""
+        contentDescription = getString(if (global) R.string.bridge_grant_cd_global else R.string.bridge_grant_cd, command, scope) +
+            if (idNote != null) ", $idNote" else ""
     }
 
-internal fun formatTimeout(sec: Int): String = when {
-    sec < 60 -> "$sec 秒"
-    sec % 60 == 0 -> "${sec / 60} 分钟"
-    else -> "${sec / 60} 分 ${sec % 60} 秒"
+internal fun SettingsActivity.formatTimeout(sec: Int): String = when {
+    sec < 60 -> getString(R.string.bridge_seconds, sec)
+    sec % 60 == 0 -> getString(R.string.bridge_minutes, sec / 60)
+    else -> getString(R.string.bridge_min_sec, sec / 60, sec % 60)
 }
 
 private fun SettingsActivity.pickTimeout() {
     val cur = store.bridge.value.timeoutSec
     val choices = BridgeConfig.TIMEOUT_CHOICES
-    choose("等待批准超时", "超时即拒绝",
+    choose(getString(R.string.bridge_timeout_title), getString(R.string.bridge_timeout_note),
         choices.map { formatTimeout(it) }, choices.indexOf(cur)) { i ->
         store.updateBridge { it.copy(timeoutSec = choices[i]) }
     }
@@ -126,9 +129,9 @@ private fun SettingsActivity.pickTimeout() {
 
 private fun SettingsActivity.enableGlobal() {
     confirm(
-        "允许记住为「全局」？",
-        "记成「全局」的命令，之后任何会话（包括 Agent）执行都不再问你，重启后仍有效。高风险操作仍然每次都问。",
-        "仍然打开",
+        getString(R.string.bridge_enable_title),
+        getString(R.string.bridge_enable_msg),
+        getString(R.string.bridge_enable_confirm),
         danger = true,
         onCancel = { requestRender() },
     ) { store.updateBridge { it.copy(allowGlobal = true) } }
@@ -141,9 +144,9 @@ private fun SettingsActivity.disableGlobal() {
         return
     }
     confirm(
-        "关闭「全局」？",
-        "会清除 $n 条全局授权，之后这些命令要重新批准。",
-        "关闭并清除",
+        getString(R.string.bridge_disable_title),
+        resources.getQuantityString(R.plurals.bridge_disable_msg, n, n),
+        getString(R.string.bridge_disable_confirm),
         danger = true,
         onCancel = { requestRender() },
     ) { store.updateBridge { it.copy(allowGlobal = false) } }
@@ -154,5 +157,5 @@ private fun SettingsActivity.openBatterySettings() {
     val ok = runCatching { startActivity(Intent(SystemSettings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }.isSuccess
     if (!ok) runCatching {
         startActivity(Intent(SystemSettings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
-    }.onFailure { toast("打不开系统设置") }
+    }.onFailure { toast(getString(R.string.bridge_cannot_open_settings)) }
 }

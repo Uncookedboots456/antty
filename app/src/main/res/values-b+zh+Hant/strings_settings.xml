@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_title_home">設定</string>
+    <string name="settings_title_appearance">主題與配色</string>
+    <string name="settings_title_font">字型</string>
+    <string name="settings_title_cursor">游標</string>
+    <string name="settings_title_keyboard">鍵盤與輸入</string>
+    <string name="settings_title_daemon">工作階段守護</string>
+    <string name="settings_title_env">環境與外掛程式</string>
+    <string name="settings_title_bridge">權限與橋接</string>
+    <string name="settings_title_repair">環境檢查與修復</string>
+    <string name="settings_search">搜尋設定</string>
+    <string name="settings_error_title">設定檔有錯誤</string>
+    <string name="settings_error_body">%1$s
+正在使用上一份可用的設定。在此變更任何一項都會覆寫此檔案。</string>
+    <string name="settings_open_config">開啟設定檔</string>
+    <string name="settings_repair_harmless">不影響使用</string>
+    <string name="settings_repair_harmless_size">不影響使用，可省出 %1$s</string>
+    <string name="settings_env_damaged">Linux 環境有損壞</string>
+    <string name="settings_env_leftovers">Linux 環境有殘留檔案</string>
+    <string name="settings_view_repair">檢視並修復</string>
+    <string name="settings_not_yet_toast">%1$s 尚未實作</string>
+    <string name="settings_todo_desc">%1$s，尚未實作</string>
+    <string name="settings_announce_on">已開啟</string>
+    <string name="settings_announce_off">已關閉</string>
+    <string name="settings_current_desc">%1$s，目前</string>
+    <string name="settings_hex_desc">%1$s 的顏色，十六進位</string>
+    <string name="settings_hex_error">格式須為 #RRGGBB，例如 #7aa2f7</string>
+    <string name="settings_default_hex">預設 %1$s</string>
+    <string name="settings_restore_default">恢復預設</string>
+    <string name="settings_cfg_empty">設定檔是空的，未生效。想還原預設值，在設定頁隨意變更一項就會重新寫出完整的檔案。</string>
+    <string name="settings_cfg_symlink">設定檔是符號連結，不予讀取。請改為一般檔案。</string>
+    <string name="settings_cfg_open_failed">無法開啟設定檔：%1$s</string>
+    <string name="settings_cfg_not_regular">設定檔不是一般檔案，不予讀取。</string>
+    <string name="settings_cfg_too_big">設定檔太大（超過 %1$d KB），不予讀取。</string>
+    <string name="settings_cfg_invalid">設定檔格式錯誤，未生效：%1$s</string>
+    <string name="settings_cfg_write_failed">寫入設定檔失敗：%1$s</string>
+    <string name="settings_cfg_read_failed">無法讀取設定檔：%1$s</string>
+</resources>

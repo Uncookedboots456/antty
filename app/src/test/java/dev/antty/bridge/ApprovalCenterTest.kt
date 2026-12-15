@@ -122,7 +122,8 @@ class ApprovalCenterTest {
     @Test fun userDenies() = runBlocking {
         val p = center.check("s1", "adb", listOf("shell", "pm", "uninstall", "x"))!!
         assertEquals(Risk.HIGH, p.risk)
-        assertEquals("卸载应用", p.assessment.reason)
+        assertEquals("Uninstall app", p.assessment.reason)
+        assertEquals("uninstall_app", p.assessment.code)
         val w = async { center.claim(p.id, "s1") }
         delay(50)
         center.decide(p.id, Decision.DENY)
@@ -153,6 +154,13 @@ class ApprovalCenterTest {
         // 参数边界不同就是不同的命令
         assertNotEquals(ApprovalCenter.grantKey("adb", listOf("shell", "a b")), ApprovalCenter.grantKey("adb", listOf("shell", "a", "b")))
         assertEquals("su -c 'id; whoami'", ApprovalCenter.grantKey("su", listOf("-c", "id; whoami")))
+    }
+
+    @Test fun classifyGivesCodes() {
+        assertEquals("run_as_root", ApprovalCenter.classify("su", listOf("-c", "id")).code)
+        assertEquals("Run as root", ApprovalCenter.classify("su", listOf("-c", "id")).reason)
+        assertEquals("manage_packages", ApprovalCenter.classify("adb", listOf("shell", "pm", "list")).code)
+        assertEquals(null, ApprovalCenter.classify("adb", listOf("devices")).code)
     }
 
     @Test fun classifySeesWordsInsideQuotedArgs() {

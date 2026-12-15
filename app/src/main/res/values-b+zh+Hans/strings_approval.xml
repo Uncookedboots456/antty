@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="approval_title_su">以 root 身份执行</string>
+    <string name="approval_title_adb">通过 ADB 桥接执行</string>
+    <string name="approval_title_other">通过 %1$s 桥接执行</string>
+    <string name="approval_meta">%1$s · %2$s 桥接 · 请求 #%3$d</string>
+    <string name="approval_session_fallback">会话 %1$s</string>
+    <string name="approval_queue">1 / %1$d</string>
+    <string name="approval_queue_desc">第 1 个，共 %1$d 个</string>
+    <string name="approval_remember">允许并记住</string>
+    <string name="approval_allow_once">允许一次</string>
+    <string name="approval_countdown">%1$d:%2$02d 后自动拒绝</string>
+    <string name="approval_countdown_desc">%1$d 分 %2$d 秒后自动拒绝</string>
+    <string name="approval_high_risk">高风险 · 不能记住</string>
+    <string name="approval_high_risk_why">高风险：%1$s · 不能记住</string>
+    <string name="approval_scope_label">记住</string>
+    <string name="approval_scope_session">仅本会话</string>
+    <string name="approval_scope_global">全局</string>
+    <string name="approval_scope_global_off">全局 · 未开启</string>
+    <string name="approval_remember_global_desc">允许并记住到全局</string>
+    <string name="approval_remember_session_desc">允许并记住到本会话</string>
+    <string name="approval_scope_desc">记住范围：%1$s</string>
+    <string name="approval_scope_selected_suffix">，已选</string>
+    <string name="approval_scope_disabled_suffix">，不可用，要在设置的「权限与桥接」里开启</string>
+    <string name="approval_channel">审批请求</string>
+    <string name="approval_channel_desc">环境里的 su / adb 请求，App 不在前台时提醒你批准</string>
+    <string name="approval_notif_title_su">请求以 root 身份执行</string>
+    <string name="approval_notif_title_adb">请求通过 ADB 执行</string>
+    <string name="approval_notif_title_other">请求通过 %1$s 桥接执行</string>
+    <string name="approval_notif_title">%1$s · #%2$d</string>
+    <string name="approval_notif_public">有请求等待批准</string>
+    <string name="approval_notif_public_text">解锁后查看</string>
+    <string name="approval_notif_risk">高风险（%1$s） · 不能记住</string>
+    <string name="approval_notif_risk_plain">高风险 · 不能记住</string>
+    <string name="approval_notif_detail">会话 %1$s · 超时自动拒绝</string>
+    <string name="approval_service_channel">会话</string>
+    <string name="approval_risk_run_as_root">以 root 身份执行</string>
+    <string name="approval_risk_uninstall_app">卸载应用</string>
+    <string name="approval_risk_delete_files">删除文件</string>
+    <string name="approval_risk_reboot_device">重启设备</string>
+    <string name="approval_risk_wipe_data">清除数据</string>
+    <string name="approval_risk_format">格式化存储</string>
+    <string name="approval_risk_raw_device_write">直接写入块设备</string>
+    <string name="approval_risk_set_system_property">修改系统属性</string>
+    <string name="approval_risk_change_system_settings">修改系统设置</string>
+    <string name="approval_risk_manage_packages">管理软件包</string>
+</resources>

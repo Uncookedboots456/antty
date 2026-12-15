@@ -88,7 +88,7 @@ class BridgeServer(
         return when (req.method) {
             "info" -> Reply(
                 status = "done", exit = 0,
-                stdout = "session=$sessionId\nbridges: su=需要批准 adb=未实现\ntimeout=${approvals.timeoutSec}s\n",
+                stdout = "session=$sessionId\nbridges: su=needs approval adb=not implemented\ntimeout=${approvals.timeoutSec}s\n",
             )
             "run" -> run(sessionId, req)
             "wait" -> {

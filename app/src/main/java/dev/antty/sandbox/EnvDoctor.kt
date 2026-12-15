@@ -74,16 +74,25 @@ class EnvDoctor(
     }
 
     class Outcome(
-        /** 宿主上已经做完的事，一条一句。 */
-        val done: List<String>,
+        /** 宿主上已经做完的事，一条一件；界面按种类查资源渲染。 */
+        val done: List<Done>,
         /** 要在环境的终端里接着跑的命令（一行），没有时为 null。 */
         val command: String?,
         /** 备份放在环境里的哪儿；什么都没动时为 null。 */
         val backup: String?,
     )
 
+    /** 宿主上做完的一件事（结构化，不带文字）。 */
+    sealed interface Done {
+        /** 用 [from]（文件名，`status-new` 或 `status-old`）恢复了 [path]。 */
+        data class RestoredDb(val from: String, val path: String) : Done
+        data class RemovedLinks(val count: Int) : Done
+        data class RemovedTmp(val count: Int) : Done
+        data class RemovedOrphans(val count: Int) : Done
+    }
+
     /** dpkg 或 apt 正在运行（数据库的锁被占着），这时不能修。 */
-    class BusyException : IOException("dpkg 正在运行")
+    class BusyException : IOException("dpkg is running")
 
     // ---------- 检查 ----------
 
@@ -202,7 +211,7 @@ class EnvDoctor(
      * 期间拿着 dpkg 的两把锁，apt / dpkg 这时起不来；dpkg 正在运行时抛 [BusyException]，什么也不动。
      */
     fun repair(report: Report, fixes: Set<Fix>, stamp: String): Outcome {
-        val done = ArrayList<String>()
+        val done = ArrayList<Done>()
         val backupGuest = "$BACKUP_DIR/$stamp"
         val manifest = StringBuilder()
         var backedUp = false
@@ -223,7 +232,7 @@ class EnvDoctor(
                 RootPath.writeFile(root, f.path, bytes)
                 // -new 是 dpkg 写好还没换上去的那份，换上去之后就不该再在了（和 dpkg 自己 rename 的结果一样）
                 if (from.endsWith("-new")) RootPath.deleteTree(host(from))
-                done += "已用 ${from.substringAfterLast('/')} 恢复 ${f.path}"
+                done += Done.RestoredDb(from.substringAfterLast('/'), f.path)
             }
             val links = buildSet {
                 if (Fix.LINKS in fixes) addAll(report.brokenLinks)
@@ -239,7 +248,7 @@ class EnvDoctor(
                 Files.delete(p)
                 removed++
             }
-            if (removed > 0) done += "已删除 $removed 个断掉的链接"
+            if (removed > 0) done += Done.RemovedLinks(removed)
             if (Fix.TMP in fixes) {
                 var n = 0
                 for (path in report.leftoverTmp) {
@@ -250,7 +259,7 @@ class EnvDoctor(
                     RootPath.deleteTree(p)
                     n++
                 }
-                if (n > 0) done += "已删除 $n 个残留的 .dpkg-tmp"
+                if (n > 0) done += Done.RemovedTmp(n)
                 var o = 0
                 for (path in report.orphans) {
                     val p = host(path)
@@ -259,7 +268,7 @@ class EnvDoctor(
                     RootPath.deleteTree(p)
                     o++
                 }
-                if (o > 0) done += "已删除 $o 个没人用的 .l2s 文件"
+                if (o > 0) done += Done.RemovedOrphans(o)
             }
             if (manifest.isNotEmpty()) {
                 RootPath.writeText(root, "$backupGuest/README", MANIFEST_HEADER + manifest)
@@ -276,7 +285,7 @@ class EnvDoctor(
             commands += "apt-get update && apt-get install --reinstall " + report.damaged.keys.joinToString(" ")
         }
         // 用 ; 接：configure 失败（比如某个包的脚本要的文件丢了）时，重装往往正好能修好它
-        val command = if (commands.isEmpty()) null else commands.joinToString("; ") + "; dpkg --audit && echo '修复完成'"
+        val command = if (commands.isEmpty()) null else commands.joinToString("; ") + "; dpkg --audit && echo 'Repair complete'"
         return Outcome(done, command, backupGuest.takeIf { backedUp })
     }
 
@@ -380,8 +389,10 @@ class EnvDoctor(
         private val SKIP_DIRS = setOf("/proc", "/sys", "/dev", "/root/.config/antty")
 
         private val MANIFEST_HEADER = """
-            |antty 环境修复的记录。这次修复动过的文件：恢复数据库前的副本在本目录下（按原路径），
-            |删掉的是内容已经丢失的链接（列出了它原来指向哪儿）和原文件还在的 .dpkg-tmp。
+            |Record of an antty environment repair. Files touched by this repair:
+            |copies made before restoring the database are in this directory (under their original paths);
+            |removed items are links whose content was already lost (with the target they pointed to)
+            |and .dpkg-tmp files whose original file still exists.
             |
             |""".trimMargin()
 

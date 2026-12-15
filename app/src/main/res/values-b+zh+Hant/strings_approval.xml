@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="approval_title_su">以 root 身分執行</string>
+    <string name="approval_title_adb">透過 ADB 橋接執行</string>
+    <string name="approval_title_other">透過 %1$s 橋接執行</string>
+    <string name="approval_meta">%1$s · %2$s 橋接 · 請求 #%3$d</string>
+    <string name="approval_session_fallback">工作階段 %1$s</string>
+    <string name="approval_queue">1 / %1$d</string>
+    <string name="approval_queue_desc">第 1 個，共 %1$d 個</string>
+    <string name="approval_remember">允許並記住</string>
+    <string name="approval_allow_once">允許一次</string>
+    <string name="approval_countdown">%1$d:%2$02d 後自動拒絕</string>
+    <string name="approval_countdown_desc">%1$d 分 %2$d 秒後自動拒絕</string>
+    <string name="approval_high_risk">高風險 · 不能記住</string>
+    <string name="approval_high_risk_why">高風險：%1$s · 不能記住</string>
+    <string name="approval_scope_label">記住</string>
+    <string name="approval_scope_session">僅此工作階段</string>
+    <string name="approval_scope_global">全域</string>
+    <string name="approval_scope_global_off">全域 · 未開啟</string>
+    <string name="approval_remember_global_desc">允許並記住到全域</string>
+    <string name="approval_remember_session_desc">允許並記住到此工作階段</string>
+    <string name="approval_scope_desc">記住範圍：%1$s</string>
+    <string name="approval_scope_selected_suffix">，已選</string>
+    <string name="approval_scope_disabled_suffix">，不可用，要在設定的「權限與橋接」裡開啟</string>
+    <string name="approval_channel">批准請求</string>
+    <string name="approval_channel_desc">環境裡的 su / adb 請求，App 不在前景時提醒你批准</string>
+    <string name="approval_notif_title_su">請求以 root 身分執行</string>
+    <string name="approval_notif_title_adb">請求透過 ADB 執行</string>
+    <string name="approval_notif_title_other">請求透過 %1$s 橋接執行</string>
+    <string name="approval_notif_title">%1$s · #%2$d</string>
+    <string name="approval_notif_public">有請求等待批准</string>
+    <string name="approval_notif_public_text">解鎖後查看</string>
+    <string name="approval_notif_risk">高風險（%1$s） · 不能記住</string>
+    <string name="approval_notif_risk_plain">高風險 · 不能記住</string>
+    <string name="approval_notif_detail">工作階段 %1$s · 逾時自動拒絕</string>
+    <string name="approval_service_channel">工作階段</string>
+    <string name="approval_risk_run_as_root">以 root 身分執行</string>
+    <string name="approval_risk_uninstall_app">解除安裝應用程式</string>
+    <string name="approval_risk_delete_files">刪除檔案</string>
+    <string name="approval_risk_reboot_device">重新啟動裝置</string>
+    <string name="approval_risk_wipe_data">清除資料</string>
+    <string name="approval_risk_format">格式化儲存空間</string>
+    <string name="approval_risk_raw_device_write">直接寫入區塊裝置</string>
+    <string name="approval_risk_set_system_property">修改系統屬性</string>
+    <string name="approval_risk_change_system_settings">修改系統設定</string>
+    <string name="approval_risk_manage_packages">管理套件</string>
+</resources>
