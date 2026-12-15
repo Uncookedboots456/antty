@@ -21,10 +21,53 @@ pub struct Theme {
     pub palette: [Rgb; 256],
 }
 
+/// XTGETTCAP 的 TN（终端名）：和环境里的 TERM 一致（ProotCommand 设的是 xterm-256color）
+const TERMINFO_NAME: &str = "xterm-256color";
+
+unsafe extern "C" fn on_size(
+    _t: sys::GhosttyTerminal,
+    userdata: *mut c_void,
+    out: *mut sys::GhosttySizeReportSize,
+) -> bool {
+    // SAFETY: 同 on_write_pty；out 由库提供，有效
+    unsafe {
+        let fx = &*(userdata as *const Effects);
+        if fx.size.cell_width == 0 || fx.size.cell_height == 0 {
+            return false;
+        }
+        *out = fx.size;
+    }
+    true
+}
+
+unsafe extern "C" fn on_color_scheme(
+    _t: sys::GhosttyTerminal,
+    userdata: *mut c_void,
+    out: *mut sys::GhosttyColorScheme,
+) -> bool {
+    // SAFETY: 同 on_write_pty；out 由库提供，有效
+    unsafe {
+        let fx = &*(userdata as *const Effects);
+        let Some(dark) = fx.dark else {
+            return false;
+        };
+        *out = if dark {
+            sys::GhosttyColorScheme::GHOSTTY_COLOR_SCHEME_DARK
+        } else {
+            sys::GhosttyColorScheme::GHOSTTY_COLOR_SCHEME_LIGHT
+        };
+    }
+    true
+}
+
 /// 回调能碰到的状态。放在 Box 里，地址不随 Terminal 移动而变。
 struct Effects {
     /// 程序查询的回应（光标位置、设备属性、模式查询……），等调用方写回 PTY
     responses: Vec<u8>,
+    /// 回答 XTWINOPS 尺寸查询（CSI 14/16/18 t）和 mode 2048；格子像素为 0 时（还没有 Surface）不回答
+    size: sys::GhosttySizeReportSize,
+    /// 回答配色查询（CSI ? 996 n）：由默认背景的亮度决定；还没设主题时不回答
+    dark: Option<bool>,
 }
 
 /// 一个终端：VT 解析、网格、回滚都在 libghostty-vt 里。
@@ -60,6 +103,13 @@ impl Terminal {
             raw,
             effects: Box::new(Effects {
                 responses: Vec::new(),
+                size: sys::GhosttySizeReportSize {
+                    rows,
+                    columns: cols,
+                    cell_width: 0,
+                    cell_height: 0,
+                },
+                dark: None,
             }),
         };
         let ud = &mut *t.effects as *mut Effects as *const c_void;
@@ -75,6 +125,28 @@ impl Terminal {
                 t.raw,
                 sys::GhosttyTerminalOption::GHOSTTY_TERMINAL_OPT_WRITE_PTY,
                 cb.map_or(ptr::null(), |f| f as *const c_void),
+            ))?;
+            let size_cb: sys::GhosttyTerminalSizeFn = Some(on_size);
+            check(sys::ghostty_terminal_set(
+                t.raw,
+                sys::GhosttyTerminalOption::GHOSTTY_TERMINAL_OPT_SIZE,
+                size_cb.map_or(ptr::null(), |f| f as *const c_void),
+            ))?;
+            let scheme_cb: sys::GhosttyTerminalColorSchemeFn = Some(on_color_scheme);
+            check(sys::ghostty_terminal_set(
+                t.raw,
+                sys::GhosttyTerminalOption::GHOSTTY_TERMINAL_OPT_COLOR_SCHEME,
+                scheme_cb.map_or(ptr::null(), |f| f as *const c_void),
+            ))?;
+            // 字符串会被拷进终端
+            let name = sys::GhosttyString {
+                ptr: TERMINFO_NAME.as_ptr(),
+                len: TERMINFO_NAME.len(),
+            };
+            check(sys::ghostty_terminal_set(
+                t.raw,
+                sys::GhosttyTerminalOption::GHOSTTY_TERMINAL_OPT_TERMINFO_NAME,
+                &name as *const sys::GhosttyString as *const c_void,
             ))?;
         }
         Ok(t)
@@ -100,6 +172,13 @@ impl Terminal {
         cell_w_px: u32,
         cell_h_px: u32,
     ) -> Result<(), Error> {
+        // 先更新尺寸回调用的数据：mode 2048 的尺寸报告在 resize 里就会发
+        self.effects.size = sys::GhosttySizeReportSize {
+            rows,
+            columns: cols,
+            cell_width: cell_w_px,
+            cell_height: cell_h_px,
+        };
         // SAFETY: 句柄有效
         check(unsafe { sys::ghostty_terminal_resize(self.raw, cols, rows, cell_w_px, cell_h_px) })
     }
@@ -160,12 +239,28 @@ impl Terminal {
         Ok(tracking)
     }
 
+    /// 程序用 `CSI > flags u` 打开的 Kitty 键盘协议标志（0 = 没开，按传统方式编码）
+    pub fn kitty_keyboard_flags(&self) -> Result<u8, Error> {
+        let mut flags: u8 = 0;
+        unsafe {
+            check(sys::ghostty_terminal_get(
+                self.raw,
+                sys::GhosttyTerminalData::GHOSTTY_TERMINAL_DATA_KITTY_KEYBOARD_FLAGS,
+                &mut flags as *mut _ as *mut c_void,
+            ))?;
+        }
+        Ok(flags)
+    }
+
     /// 设默认前景、背景、光标色和调色板（程序用 OSC 改过的颜色不受影响）
     pub fn set_theme(&mut self, theme: &Theme) -> Result<(), Error> {
         let fg: sys::GhosttyColorRgb = theme.foreground.into();
         let bg: sys::GhosttyColorRgb = theme.background.into();
         let cursor: Option<sys::GhosttyColorRgb> = theme.cursor.map(Into::into);
         let palette: [sys::GhosttyColorRgb; 256] = theme.palette.map(Into::into);
+        let b = theme.background;
+        let luma = 0.2126 * b.r as f32 + 0.7152 * b.g as f32 + 0.0722 * b.b as f32;
+        self.effects.dark = Some(luma < 128.0);
         use sys::GhosttyTerminalOption as O;
         // SAFETY: 非指针类型的选项传值的指针，库会拷走
         unsafe {

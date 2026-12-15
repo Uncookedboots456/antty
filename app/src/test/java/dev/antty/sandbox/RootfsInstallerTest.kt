@@ -439,4 +439,12 @@ class RootfsInstallerTest {
         assertTrue("~/alpine-home" in p)
         assertTrue("command_not_found_handle" in p)
     }
+
+    @Test fun profileBannerOnlyForInteractiveShells() {
+        val p = RootfsInstaller.PROFILE
+        val gate = p.indexOf("case \"\$-\" in *i*)")
+        assertTrue("提示要放在交互式判断里", gate >= 0)
+        assertTrue("bash -lc 不应打印提示", p.indexOf("antty: 环境说明") > gate)
+        assertTrue(p.lastIndexOf("esac") > p.indexOf("antty: 环境说明"))
+    }
 }

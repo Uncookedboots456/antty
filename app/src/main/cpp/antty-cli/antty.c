@@ -19,6 +19,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 #include <errno.h>
+#include <poll.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -174,7 +175,8 @@ static int parse_reply(const char *s, reply_t *r) {
 
 /* ---------- 连接 App ---------- */
 
-static char *request(const char *line) {
+/* banner 不为空时：App 过一会儿还没回复（要等人批准）才打出来。已记住的授权、用法错误、拒绝都是立刻回复的，不该先说「等待批准」。 */
+static char *request(const char *line, const char *banner) {
 	const char *name = getenv("ANTTY_BRIDGE");
 	if (!name || !*name) {
 		fprintf(stderr, "antty: 没有找到桥接（ANTTY_BRIDGE 未设置）。只能在 antty 的会话里使用。\n");
@@ -198,6 +200,12 @@ static char *request(const char *line) {
 		ssize_t w = write(fd, line + off, total - off);
 		if (w < 0) { if (errno == EINTR) continue; perror("antty: write"); exit(EXIT_UNAVAILABLE); }
 		off += (size_t)w;
+	}
+	if (banner) {
+		struct pollfd p = { .fd = fd, .events = POLLIN };
+		int pr;
+		do pr = poll(&p, 1, 300); while (pr < 0 && errno == EINTR);
+		if (pr == 0) fputs(banner, stderr);
 	}
 	buf_t out = {0};
 	char chunk[8192];
@@ -252,6 +260,7 @@ static int report(const reply_t *r, const char *display) {
 		const char *why = r->reason ? r->reason : "";
 		if (!strcmp(why, "timeout")) fprintf(stderr, "[bridge] #%ld 已拒绝：等待超时。用户回来后可以重新发起。\n", r->id);
 		else if (!strcmp(why, "user_denied")) fprintf(stderr, "[bridge] #%ld 已拒绝：用户拒绝。请不要换写法重试同一操作。\n", r->id);
+		else if (!strcmp(why, "unknown_request")) fprintf(stderr, "[bridge] #%ld 领取不到：编号不存在、已经领取过、已过期，或不是这个会话发出的请求。\n", r->id);
 		else fprintf(stderr, "[bridge] #%ld 已拒绝：%s\n", r->id, why);
 		return EXIT_DENIED;
 	}
@@ -310,9 +319,8 @@ int main(int argc, char **argv) {
 		return EXIT_USAGE;
 	}
 
-	if (should_wait() && strcmp(cmd, "info") != 0 && strcmp(cmd, "wait") != 0)
-		fprintf(stderr, "[bridge] 等待你在 antty 里批准…\n");
-	char *raw = request(line);
+	int blocking = should_wait() && strcmp(cmd, "info") != 0 && strcmp(cmd, "wait") != 0;
+	char *raw = request(line, blocking ? "[bridge] 等待你在 antty 里批准…\n" : NULL);
 	reply_t r;
 	if (parse_reply(raw, &r) != 0) { fprintf(stderr, "antty: 看不懂 App 的回复\n"); return EXIT_UNAVAILABLE; }
 	return report(&r, display.p);

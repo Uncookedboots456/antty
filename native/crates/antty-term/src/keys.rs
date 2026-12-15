@@ -145,8 +145,29 @@ impl KeyEncoder {
             );
             check(r)?;
             buf.truncate(written);
-            Ok(buf)
+            Ok(legacy_ctrl_fallback(term, buf))
         }
+    }
+}
+
+/// libghostty 按 fixterms 把 Ctrl+I / Ctrl+M / Ctrl+[（以及加 Alt）编成 CSI u（`ESC [ 105;5 u` 等），
+/// 以便和 Tab / 回车 / ESC 区分。但程序没开 Kitty 键盘协议时，bash、cat、vi 都不认 CSI u：
+/// Ctrl+M 提交不了一行、Ctrl+[ 不是 ESC。这时按 xterm 的传统方式发 C0 字节（Alt 加 ESC 前缀）。
+/// 程序开了 Kitty 键盘协议就保留 CSI u；modifyOtherKeys 2 下 libghostty 发的是 `CSI 27;…~`，不会走到这里。
+fn legacy_ctrl_fallback(term: &Terminal, encoded: Vec<u8>) -> Vec<u8> {
+    let byte = match encoded.as_slice() {
+        b"\x1b[105;5u" | b"\x1b[105;7u" => 0x09,
+        b"\x1b[109;5u" | b"\x1b[109;7u" => 0x0d,
+        b"\x1b[91;5u" | b"\x1b[91;7u" => 0x1b,
+        _ => return encoded,
+    };
+    if term.kitty_keyboard_flags().unwrap_or(0) != 0 {
+        return encoded;
+    }
+    if encoded.ends_with(b";7u") {
+        vec![0x1b, byte]
+    } else {
+        vec![byte]
     }
 }
 

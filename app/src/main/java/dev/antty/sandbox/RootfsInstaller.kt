@@ -431,10 +431,13 @@ class RootfsInstaller(private val dirs: SandboxDirs) {
             |else
             |  PS1='$ '
             |fi
-            |if [ -z "${'$'}{ANTTY_QUIET-}" ]; then
-            |  [ -f "${'$'}HOME/AGENTS.md" ] && echo "antty: 环境说明见 ~/AGENTS.md，桥接命令用 antty --help"
-            |  [ -d "${'$'}HOME/${oldHomeName("alpine")}" ] && echo "antty: 换成 Debian 之前的主目录在 ~/${oldHomeName("alpine")}"
-            |fi
+            |# 提示只给交互式 shell：Agent 常用 bash -lc '命令' 跑命令（非交互的登录 shell），打出来会混进命令的输出
+            |case "${'$'}-" in *i*)
+            |  if [ -z "${'$'}{ANTTY_QUIET-}" ]; then
+            |    [ -f "${'$'}HOME/AGENTS.md" ] && echo "antty: 环境说明见 ~/AGENTS.md，桥接命令用 antty --help"
+            |    [ -d "${'$'}HOME/${oldHomeName("alpine")}" ] && echo "antty: 换成 Debian 之前的主目录在 ~/${oldHomeName("alpine")}"
+            |  fi
+            |esac
             |true
             |""".trimMargin()
 

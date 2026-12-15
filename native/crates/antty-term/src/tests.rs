@@ -166,6 +166,77 @@ fn key_encoding_follows_terminal_modes() {
     );
 }
 
+#[test]
+fn ctrl_i_m_bracket_are_c0_unless_kitty_keyboard() {
+    let mut t = Terminal::new(20, 5).unwrap();
+    let mut enc = KeyEncoder::new().unwrap();
+    let none = Mods::default();
+    let ctrl = Mods { ctrl: true, ..none };
+    let ctrl_alt = Mods {
+        ctrl: true,
+        alt: true,
+        ..none
+    };
+    let mut press = |t: &Terminal, key, mods, text: &str| {
+        enc.encode(
+            t,
+            KeyAction::Press,
+            key,
+            mods,
+            none,
+            text,
+            text.chars().next(),
+        )
+        .unwrap()
+    };
+    assert_eq!(t.kitty_keyboard_flags().unwrap(), 0);
+    assert_eq!(press(&t, Key::GHOSTTY_KEY_I, ctrl, "i"), b"\t");
+    assert_eq!(press(&t, Key::GHOSTTY_KEY_M, ctrl, "m"), b"\r");
+    assert_eq!(press(&t, Key::GHOSTTY_KEY_BRACKET_LEFT, ctrl, "["), b"\x1b");
+    assert_eq!(press(&t, Key::GHOSTTY_KEY_M, ctrl_alt, "m"), b"\x1b\r");
+    // 其他 Ctrl 组合不受影响
+    assert_eq!(press(&t, Key::GHOSTTY_KEY_S, ctrl, "s"), b"\x13");
+    // 程序打开 Kitty 键盘协议（消歧义）后交给 libghostty
+    t.write(b"\x1b[>1u");
+    assert_eq!(t.kitty_keyboard_flags().unwrap(), 1);
+    assert_eq!(press(&t, Key::GHOSTTY_KEY_M, ctrl, "m"), b"\x1b[109;5u");
+    t.write(b"\x1b[<u");
+    assert_eq!(press(&t, Key::GHOSTTY_KEY_M, ctrl, "m"), b"\r");
+}
+
+#[test]
+fn size_color_scheme_and_terminfo_queries() {
+    let mut t = Terminal::new(20, 5).unwrap();
+    // 还没有格子像素、没设主题：不回答
+    t.write(b"\x1b[14t\x1b[?996n");
+    assert_eq!(t.take_responses(), b"");
+    t.resize(40, 10, 8, 16).unwrap();
+    t.write(b"\x1b[18t");
+    assert_eq!(t.take_responses(), b"\x1b[8;10;40t");
+    t.write(b"\x1b[16t");
+    assert_eq!(t.take_responses(), b"\x1b[6;16;8t");
+    t.write(b"\x1b[14t");
+    assert_eq!(t.take_responses(), b"\x1b[4;160;320t");
+    let mut theme = Theme {
+        foreground: Rgb::hex(0xc0caf5),
+        background: Rgb::hex(0x1a1b26),
+        cursor: None,
+        palette: [Rgb::hex(0); 256],
+    };
+    t.set_theme(&theme).unwrap();
+    t.write(b"\x1b[?996n");
+    assert_eq!(t.take_responses(), b"\x1b[?997;1n");
+    theme.background = Rgb::hex(0xe1e2e7);
+    t.set_theme(&theme).unwrap();
+    t.write(b"\x1b[?996n");
+    assert_eq!(t.take_responses(), b"\x1b[?997;2n");
+    // XTGETTCAP TN（"544e"）→ xterm-256color 的十六进制
+    t.write(b"\x1bP+q544e\x1b\\");
+    let r = String::from_utf8(t.take_responses()).unwrap();
+    let hex: String = "xterm-256color".bytes().map(|b| format!("{b:02X}")).collect();
+    assert!(r.contains(&hex), "{r:?}");
+}
+
 #[cfg(target_os = "android")]
 const SH: &str = "/system/bin/sh";
 #[cfg(not(target_os = "android"))]

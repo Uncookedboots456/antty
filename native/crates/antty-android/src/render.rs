@@ -36,8 +36,28 @@ struct Gl {
     _window: NativeWindow,
 }
 
+impl Gl {
+    /// 让自己的上下文在本线程 current。渲染线程全进程共用、每个视图一个上下文：
+    /// 别的视图建表面或析构时会换掉 / 解除 current（装包后 Activity 重开时就是这样），
+    /// 不切回来，之后的 GL 调用落到别人的上下文或空处，交换缓冲报 EGL_BAD_SURFACE。
+    fn bind(&self) -> bool {
+        if self.context.is_current() {
+            return true;
+        }
+        match self.context.make_current(&self.surface) {
+            Ok(()) => true,
+            Err(e) => {
+                log::warn!("make_current 失败：{e}");
+                false
+            }
+        }
+    }
+}
+
 impl Drop for Gl {
     fn drop(&mut self) {
+        // 删 GL 对象前先切到自己的上下文，免得删到别的视图的对象上
+        self.bind();
         // SAFETY: renderer 只在这里放一次，之后不再用
         unsafe { ManuallyDrop::drop(&mut self.renderer) };
         if let Err(e) = self.context.make_not_current_in_place() {
@@ -154,6 +174,7 @@ impl RenderCtx {
 
     pub fn surface_changed(&mut self, w: u32, h: u32) {
         if let Some(gl) = &mut self.gl {
+            gl.bind();
             if let (Some(nw), Some(nh)) = (NonZeroU32::new(w), NonZeroU32::new(h)) {
                 gl.surface.resize(&gl.context, nw, nh);
             }
@@ -176,6 +197,7 @@ impl RenderCtx {
     pub fn set_focused(&mut self, f: bool) {
         self.focused = f;
         if let Some(gl) = &mut self.gl {
+            gl.bind();
             gl.renderer.set_focused(f);
         }
     }
@@ -191,6 +213,9 @@ impl RenderCtx {
         let Some(raster) = (unsafe { JniRasterizer::new(rasterizer) }) else {
             return false;
         };
+        if !gl.bind() {
+            return false;
+        }
         gl.renderer.set_rasterizer(Box::new(raster));
         self.grid = (0, 0);
         self.regrid();
@@ -224,6 +249,7 @@ impl RenderCtx {
             0.0
         };
         if let Some(gl) = &mut self.gl {
+            gl.bind();
             gl.renderer.set_options(self.options);
         }
     }
@@ -239,6 +265,7 @@ impl RenderCtx {
     pub fn set_selection_color(&mut self, color: Rgb) {
         self.options.selection_color = color;
         if let Some(gl) = &mut self.gl {
+            gl.bind();
             gl.renderer.set_options(self.options);
         }
     }
@@ -297,6 +324,9 @@ impl RenderCtx {
         let (Some(gl), Some(s)) = (&mut self.gl, &self.session) else {
             return -1;
         };
+        if !gl.bind() {
+            return -1;
+        }
         s.pending.store(false, Ordering::Release);
         let now = Instant::now();
         // 闲了很久之后的第一帧按一帧算，免得动画一步跳完
@@ -320,7 +350,10 @@ impl RenderCtx {
             }
         };
         if let Err(e) = gl.surface.swap_buffers(&gl.context) {
+            // 不按 vsync 重试：表面坏了每帧都会失败，白白占满 GPU。等下一次输出或 Surface 事件
             log::warn!("交换缓冲失败：{e}");
+            self.last_frame = None;
+            return -1;
         }
         if next != NextFrame::Vsync {
             // 弹簧停了：下次动画从一帧的步长开始
