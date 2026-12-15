@@ -50,16 +50,16 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
         fun onCollapse()
     }
 
-    private enum class Mod { CTRL, ALT, SHIFT }
-    private enum class Latch { OFF, ONCE, LOCKED }
-    private enum class Act { COPY, PASTE, COLLAPSE }
+    internal enum class Mod { CTRL, ALT, SHIFT }
+    internal enum class Latch { OFF, ONCE, LOCKED }
+    internal enum class Act { COPY, PASTE, COLLAPSE }
 
     /** 键帽样式：工具行透明键、符号行暗色块、字母数字色块、强调色实底的功能键（⇧ ⌫ ⇥ ↵）。 */
     /** 键的样子：工具行（透明）、符号行、字母数字、修饰键（⇧ ⌫ ⇥，中性色）、回车（强调色，界面 v1.0 只有它用强调色）。 */
-    private enum class Look { TOOL, SYMBOL, CAP, MOD, FN }
+    internal enum class Look { TOOL, SYMBOL, CAP, MOD, FN }
 
     /** 键按下去做什么。 */
-    private sealed interface Does {
+    internal sealed interface Does {
         /** 打一个字符；[long] 是长按时打的字符（「[ ]」这类成对的键）。 */
         data class Ch(val ch: Char, val long: Char? = null) : Does
         data class Code(val code: Int, val repeat: Boolean = false) : Does
@@ -67,7 +67,7 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
         data class Action(val act: Act) : Does
     }
 
-    private data class Key(
+    internal data class Key(
         val does: Does,
         val label: String,
         val look: Look,
@@ -81,7 +81,83 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
     )
 
     /** 一行：键帽高度（不含阴影）、字号、键间距。 */
-    private class Row(val keys: List<Key>, val height: Int, val textDp: Float, val gap: Int = 4)
+    internal class Row(val keys: List<Key>, val height: Int, val textDp: Float, val gap: Int = 4)
+
+    /**
+     * 软键盘修饰键状态与按键派发逻辑（纯 Kotlin，便于 JVM 单测直接覆盖）。
+     *
+     * ⇧ 有两档生效态：
+     * - [Latch.ONCE]（单次 Shift）：作用于下一个字符或支持 Shift 的功能键（如 ↵ 换行、⇥ Backtab、方向键选区），用完回到 [Latch.OFF]。
+     * - [Latch.LOCKED]（大写锁定 / Caps Lock）：持续生效直到再次点击 ⇧，仅修饰可打印字符（不含空格），不给 ↵ / ESC / ⌫ / ⇥ / 方向键加 Shift。
+     *
+     * ESC 与 ⌫（退格）在内置键盘上永远不携带 Shift：新引擎 `libghostty-vt` 会把 Shift+Esc / Shift+Backspace
+     * 编成 `CSI 27;2;...~` 或 Kitty `CSI u` 序列，导致编辑器和 shell 里的 ESC / 退格失效。
+     */
+    internal class KeyState(private val onChanged: (Mod) -> Unit = {}) {
+        private val latches = mutableMapOf(Mod.CTRL to Latch.OFF, Mod.ALT to Latch.OFF, Mod.SHIFT to Latch.OFF)
+
+        fun latch(mod: Mod): Latch = latches.getValue(mod)
+
+        fun consume(mod: Mod): Boolean {
+            val l = latches.getValue(mod)
+            if (l == Latch.ONCE) set(mod, Latch.OFF)
+            return l != Latch.OFF
+        }
+
+        private fun set(mod: Mod, latch: Latch) {
+            latches[mod] = latch
+            onChanged(mod)
+        }
+
+        fun press(does: Does, long: Boolean, onKey: (Int, Int) -> Unit, onAction: (Act) -> Unit) {
+            when (does) {
+                is Does.Ch -> {
+                    val ch = if (long && does.long != null) does.long else does.ch
+                    val (code, shifted) = US_LAYOUT[ch] ?: return
+                    val l = latches.getValue(Mod.SHIFT)
+                    if (l == Latch.ONCE) set(Mod.SHIFT, Latch.OFF)
+                    // 本身就要 Shift 的符号（! " ~ …）固定带 Shift；
+                    // 空格在单次 ⇧（ONCE）与大写锁定（LOCKED）下均不带 Shift，避免 Kitty 协议下误发 Shift+Space 且保持行为一致
+                    val meta = when {
+                        shifted -> SHIFT
+                        ch == ' ' -> 0
+                        l != Latch.OFF -> SHIFT
+                        else -> 0
+                    }
+                    onKey(code, meta)
+                }
+                is Does.Code -> {
+                    val l = latches.getValue(Mod.SHIFT)
+                    if (l == Latch.ONCE) set(Mod.SHIFT, Latch.OFF)
+                    // ESC 与退格不带 Shift；其余功能键仅在单次 ⇧（ONCE）时允许带 Shift（如 Shift+Enter 换行、Shift+Tab）
+                    val allowOnceShift = does.code != KeyEvent.KEYCODE_ESCAPE && does.code != KeyEvent.KEYCODE_DEL
+                    val meta = if (allowOnceShift && l == Latch.ONCE) SHIFT else 0
+                    onKey(does.code, meta)
+                }
+                is Does.Modifier -> {
+                    val now = latches.getValue(does.mod)
+                    set(does.mod, when {
+                        now == Latch.OFF -> Latch.ONCE
+                        now == Latch.ONCE && does.mod == Mod.SHIFT -> Latch.LOCKED
+                        else -> Latch.OFF
+                    })
+                }
+                is Does.Action -> onAction(does.act)
+            }
+        }
+
+        /**
+         * 预览里显示的东西 = 这一下真正会发出去的：按 ⇧ 换成上档字符（字母不按 ⇧ 时是小写），
+         * CTRL 亮着写成 ^C，ALT 亮着写成 M-x，两个都亮是 M-^C（和 `cat -v` 的写法一样）。
+         */
+        fun previewText(d: Does.Ch, long: Boolean): String {
+            val base = if (long && d.long != null) d.long else d.ch
+            val needsShift = US_LAYOUT[base]?.second ?: false
+            val c = if (!needsShift && latches.getValue(Mod.SHIFT) != Latch.OFF) SHIFTED[base] ?: base else base
+            val core = if (latches.getValue(Mod.CTRL) != Latch.OFF) "^" + c.uppercaseChar() else c.toString()
+            return if (latches.getValue(Mod.ALT) != Latch.OFF) "M-$core" else core
+        }
+    }
 
     /** 按键振动（设置里的 keyboard.haptics）。 */
     var haptics = true
@@ -90,8 +166,8 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
     var keyPreview = true
         set(v) { field = v; if (!v) preview.hide() }
 
-    private val latches = mutableMapOf(Mod.CTRL to Latch.OFF, Mod.ALT to Latch.OFF, Mod.SHIFT to Latch.OFF)
     private val modViews = mutableMapOf<Mod, MutableList<KeyView>>()
+    private val state = KeyState { mod -> modViews[mod]?.forEach { it.refresh() } }
     private val preview = KeyPreview(context)
 
     private val roboto = Fonts.keyboard(context)
@@ -114,61 +190,22 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
     }
 
     /** 终端读 CTRL：亮着就用掉。实体键盘按键时也会来读，所以屏幕上的 CTRL 能和实体键盘组合。 */
-    fun consumeCtrl(): Boolean = consume(Mod.CTRL)
-    fun consumeAlt(): Boolean = consume(Mod.ALT)
-
-    private fun consume(mod: Mod): Boolean {
-        val l = latches.getValue(mod)
-        if (l == Latch.ONCE) set(mod, Latch.OFF)
-        return l != Latch.OFF
-    }
-
-    private fun shiftMeta(): Int {
-        val l = latches.getValue(Mod.SHIFT)
-        if (l == Latch.ONCE) set(Mod.SHIFT, Latch.OFF)
-        return if (l != Latch.OFF) SHIFT else 0
-    }
-
-    private fun set(mod: Mod, latch: Latch) {
-        latches[mod] = latch
-        modViews[mod]?.forEach { it.refresh() }
-    }
+    fun consumeCtrl(): Boolean = state.consume(Mod.CTRL)
+    fun consumeAlt(): Boolean = state.consume(Mod.ALT)
 
     private fun press(key: Key, long: Boolean) {
-        when (val d = key.does) {
-            is Does.Ch -> {
-                val (code, shifted) = US_LAYOUT[if (long && d.long != null) d.long else d.ch] ?: return
-                // 字母和数字跟随 ⇧；本身就要 Shift 的符号（! " ~ …）固定带 Shift
-                val meta = if (shifted) { shiftMeta(); SHIFT } else shiftMeta()
-                listener.onKey(code, meta)
-            }
-            is Does.Code -> listener.onKey(d.code, shiftMeta())
-            is Does.Modifier -> {
-                val now = latches.getValue(d.mod)
-                set(d.mod, when {
-                    now == Latch.OFF -> Latch.ONCE
-                    now == Latch.ONCE && d.mod == Mod.SHIFT -> Latch.LOCKED
-                    else -> Latch.OFF
-                })
-            }
-            is Does.Action -> when (d.act) {
-                Act.COPY -> listener.onCopy()
-                Act.PASTE -> listener.onPaste()
-                Act.COLLAPSE -> listener.onCollapse()
-            }
-        }
-    }
-
-    /**
-     * 预览里显示的东西 = 这一下真正会发出去的：按 ⇧ 换成上档字符（字母不按 ⇧ 时是小写），
-     * CTRL 亮着写成 ^C，ALT 亮着写成 M-x，两个都亮是 M-^C（和 `cat -v` 的写法一样）。
-     */
-    private fun previewText(d: Does.Ch, long: Boolean): String {
-        val base = if (long && d.long != null) d.long else d.ch
-        val needsShift = US_LAYOUT[base]?.second ?: false
-        val c = if (!needsShift && latches.getValue(Mod.SHIFT) != Latch.OFF) SHIFTED[base] ?: base else base
-        val core = if (latches.getValue(Mod.CTRL) != Latch.OFF) "^" + c.uppercaseChar() else c.toString()
-        return if (latches.getValue(Mod.ALT) != Latch.OFF) "M-$core" else core
+        state.press(
+            key.does,
+            long,
+            onKey = { code, meta -> listener.onKey(code, meta) },
+            onAction = { act ->
+                when (act) {
+                    Act.COPY -> listener.onCopy()
+                    Act.PASTE -> listener.onPaste()
+                    Act.COLLAPSE -> listener.onCollapse()
+                }
+            },
+        )
     }
 
     override fun onAttachedToWindow() {
@@ -237,7 +274,7 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
         private val longPress = Runnable {
             longFired = true
             if (haptics) performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-            if (previewable && keyPreview) preview.show(this, height - shadow, previewText(key.does as Does.Ch, long = true))
+            if (previewable && keyPreview) preview.show(this, height - shadow, state.previewText(key.does as Does.Ch, long = true))
             press(key, long = true)
         }
 
@@ -254,7 +291,7 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
                         longFired = false
                         refresh()
                         if (haptics) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                        if (previewable && keyPreview) preview.show(this, height - shadow, previewText(key.does as Does.Ch, long = false))
+                        if (previewable && keyPreview) preview.show(this, height - shadow, state.previewText(key.does as Does.Ch, long = false))
                         val d = key.does
                         when {
                             d is Does.Code && d.repeat -> handler.postDelayed(repeat, ViewConfiguration.getLongPressTimeout().toLong())
@@ -287,7 +324,7 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
         }
 
         fun refresh() {
-            val latch = (key.does as? Does.Modifier)?.let { latches.getValue(it.mod) } ?: Latch.OFF
+            val latch = (key.does as? Does.Modifier)?.let { state.latch(it.mod) } ?: Latch.OFF
             val on = latch != Latch.OFF && !down
             val (face, shade, ink) = when (key.look) {
                 // 工具行：透明；CTRL / ALT 亮着时强调色淡底 + 强调色字
@@ -404,7 +441,7 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
         override fun getOpacity() = PixelFormat.TRANSLUCENT
     }
 
-    private companion object {
+    internal companion object {
         const val SHIFT = KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON
         const val REPEAT_MS = 50L
         /** 键帽圆角（设计稿 8px）。 */

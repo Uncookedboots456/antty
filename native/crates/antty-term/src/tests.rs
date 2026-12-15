@@ -426,3 +426,17 @@ fn selection_word_adjust_render_and_copy() {
     assert_eq!(t.selected_text().unwrap(), None);
     assert_eq!(t.selection_viewport_bounds().unwrap(), None);
 }
+
+#[test]
+fn pty_enables_iutf8_and_disables_xon_xoff() {
+    let pty = Pty::spawn(&sh("read dummy"), 80, 24).unwrap();
+    let mut tio: libc::termios = unsafe { core::mem::zeroed() };
+    // SAFETY: master_fd 在 pty 存活期间有效，termios 是纯数据
+    let rc = unsafe { libc::tcgetattr(pty.master_fd(), &mut tio) };
+    assert_eq!(rc, 0, "tcgetattr failed: {}", std::io::Error::last_os_error());
+    assert_ne!(tio.c_iflag & libc::IUTF8, 0);
+    assert_eq!(tio.c_iflag & libc::IXON, 0);
+    assert_eq!(tio.c_iflag & libc::IXOFF, 0);
+    pty.write_all(b"\n").unwrap();
+    assert_eq!(pty.wait().unwrap(), 0);
+}

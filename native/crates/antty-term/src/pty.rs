@@ -111,12 +111,13 @@ impl Pty {
                 flags | libc::FD_CLOEXEC,
             ))?;
         }
-        // UTF-8 模式：退格按字符删，不按字节
+        // UTF-8 模式：退格按字符删，不按字节；关掉 IXON/IXOFF 软件流控，避免 Ctrl+S 冻住终端输出
         // SAFETY: fd 有效；termios 是纯数据
         unsafe {
             let mut tio: libc::termios = core::mem::zeroed();
             if libc::tcgetattr(slave.as_raw_fd(), &mut tio) == 0 {
                 tio.c_iflag |= libc::IUTF8;
+                tio.c_iflag &= !(libc::IXON | libc::IXOFF);
                 libc::tcsetattr(slave.as_raw_fd(), libc::TCSANOW, &tio);
             }
         }
