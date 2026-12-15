@@ -6,7 +6,7 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class HostExecutorTest {
-    private val executor = HostExecutor()
+    private val executor = HostExecutor(dev.antty.priv.HostRouter(emptyList()))
 
     @Test fun suAcceptsOneCommandAfterDashC() {
         assertNull(executor.validate("su", listOf("-c", "id; whoami")))

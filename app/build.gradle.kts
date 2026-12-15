@@ -67,6 +67,9 @@ android.sourceSets["main"].jniLibs.srcDir(engineJniLibs)
 tasks.named("preBuild") { dependsOn(buildEngine) }
 
 dependencies {
+    // 特权来源：App 只认 :priv 里的接口；来源模块只在运行时出现（ServiceLoader），App 的代码引用不到它们
+    implementation(project(":priv"))
+    runtimeOnly(project(":priv-root"))
     implementation(libs.coroutines.android)
     implementation(libs.serialization.json)
     implementation(libs.commons.compress)

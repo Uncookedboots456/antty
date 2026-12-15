@@ -70,3 +70,8 @@ Roboto 3.016 — https://github.com/googlefonts/roboto-3-classic
   Copyright 2011 The Roboto Project Authors, SIL Open Font License 1.1 (licenses/OFL-1.1-Roboto.txt).
   Roboto is a trademark of Google. Bundled unmodified as app/src/main/assets/fonts/Roboto-Bold.ttf
   (the release's android/static build) for the key labels of the built-in keyboard.
+
+libsu 6.0.0 — https://github.com/topjohnwu/libsu
+  Copyright 2024 John "topjohnwu" Wu, Apache License 2.0 (licenses/Apache-2.0-libsu.txt).
+  Used unmodified (core and service modules, from JitPack) by the root privilege source in priv-root/:
+  RootService starts antty's privileged helper as root.

@@ -79,9 +79,16 @@ class HostProcess private constructor(private val handle: Long) {
         fun spawn(
             program: String, argv: List<String>, env: List<String>, cwd: String, stdio: Stdio,
             creds: Credentials? = null,
+        ): HostProcess = spawn(program, argv, env, cwd, stdio.fds(), creds)
+
+        /** 同上，0 / 1 / 2 直接给 fd（仍归调用方，起完就可以关）。特权 helper 用它接 binder 传来的 ParcelFileDescriptor。 */
+        fun spawn(
+            program: String, argv: List<String>, env: List<String>, cwd: String, fds: List<Int>,
+            creds: Credentials? = null,
         ): HostProcess {
+            require(fds.size == 3) { "need exactly three fds" }
             load()
-            val (fd0, fd1, fd2) = stdio.fds()
+            val (fd0, fd1, fd2) = fds
             val err = IntArray(1)
             // 句柄是带标签的堆指针，可能是负数，只有 0 表示失败
             val h = hostSpawn(
@@ -131,6 +138,12 @@ class Stdio private constructor(private val pfds: List<ParcelFileDescriptor>) : 
     fun fds(): List<Int> {
         check(!closed) { "stdio already closed" }
         return pfds.map { it.fd }
+    }
+
+    /** 三个 fd 本身（经 binder 交给特权 helper；binder 会复制一份，这边照样要 [close]）。 */
+    fun parcelFds(): List<ParcelFileDescriptor> {
+        check(!closed) { "stdio already closed" }
+        return pfds
     }
 
     override fun close() {

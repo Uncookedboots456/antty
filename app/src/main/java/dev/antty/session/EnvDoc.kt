@@ -56,7 +56,7 @@ object EnvDoc {
         |${oldHomeLine(oldHome)}
         |# Bridge
         |
-        |- su   runs through the host's su. High risk: the user must approve every time, it cannot be remembered, and the host's su manager asks once more
+        |- su   runs the command as root on the host (`sh -c`, through antty's root helper). High risk: the user must approve every time and it cannot be remembered. Needs a rooted device (Magisk / KernelSU / APatch); the su manager asks once when antty first needs root
         |- adb  not implemented yet
         |
         |Just run `su -c 'command'` or `adb ...` and it goes through the bridge; `antty su <command>` works too. `su` and `adb` resolve to `/.antty/bin`, which is first on PATH.

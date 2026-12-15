@@ -8,6 +8,8 @@ xz = "1.10"
 # Termux 终端库（GPLv3，与 antty 同授权）。JitPack 上的版本号就是 termux-app 的 tag，首次同步前请确认这个 tag 存在。
 termux = "v0.118.1"
 junit = "4.13.2"
+# root 特权来源（:priv-root）：libsu 的 RootService（Apache-2.0，JitPack）
+libsu = "6.0.0"
 
 [libraries]
 coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
@@ -17,8 +19,11 @@ xz = { module = "org.tukaani:xz", version.ref = "xz" }
 termux-terminal-view = { module = "com.github.termux.termux-app:terminal-view", version.ref = "termux" }
 termux-terminal-emulator = { module = "com.github.termux.termux-app:terminal-emulator", version.ref = "termux" }
 junit = { module = "junit:junit", version.ref = "junit" }
+libsu-core = { module = "com.github.topjohnwu.libsu:core", version.ref = "libsu" }
+libsu-service = { module = "com.github.topjohnwu.libsu:service", version.ref = "libsu" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
+android-library = { id = "com.android.library", version.ref = "agp" }
 kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
 kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
