@@ -361,6 +361,7 @@ class SessionManager private constructor(context: Context) {
     fun create(client: TerminalSessionClient, env: EnvDirs = envs.defaultEnv()): Entry {
         val id = UUID.randomUUID().toString().take(8)
         val token = prepare(id, env)
+        dev.antty.bridge.HostProcess.lockDown()
         val session = TerminalSession(
             dirs.proot.path,
             // cwd 是宿主路径（termux 在子进程里 chdir），环境里的工作目录由 proot 的 -w 决定
@@ -390,6 +391,7 @@ class SessionManager private constructor(context: Context) {
             val name = SessionNames.next(envName(env), _sessions.map { it.name })
             Entry.engine(id, name, env.id)
         }
+        dev.antty.bridge.HostProcess.lockDown()
         val h = NativeEngine.sessionStart(
             dirs.proot.path,
             ProotCommand.args(dirs, env),

@@ -60,6 +60,22 @@ class HostProcess private constructor(private val handle: Long) {
             return HostProcess(h)
         }
 
+        /**
+         * 把 App 进程设成不可 dump：同 uid 的进程（环境里的一切）不能再打开 `/proc/<App>/{fd,mem,root,…}`，
+         * 不能 ptrace、process_vm_readv App，App 手里的 binder 就不会被环境拿走。
+         * debug 包的 zygote 会把它设成可 dump，所以要自己关；每次起环境之前再关一次，万一被系统改回去了。
+         * 关不掉时返回 false 并记日志（不阻止启动：PRoot 补丁 0014 还有一层）。
+         */
+        fun lockDown(): Boolean {
+            if (hostGetDumpable() == 0) return true
+            val err = hostSetDumpable(false)
+            val ok = err == 0 && hostGetDumpable() == 0
+            if (!ok) android.util.Log.w("antty", "could not make the app process non-dumpable (errno $err)")
+            return ok
+        }
+
+        @JvmStatic private external fun hostSetDumpable(on: Boolean): Int
+        @JvmStatic private external fun hostGetDumpable(): Int
         @JvmStatic private external fun hostSpawn(
             program: String, argv: Array<String>, env: Array<String>, cwd: String, fd0: Int, fd1: Int, fd2: Int,
             err: IntArray,

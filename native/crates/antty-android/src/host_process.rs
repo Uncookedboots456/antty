@@ -47,7 +47,7 @@ pub unsafe extern "system" fn Java_dev_antty_bridge_HostProcess_hostSpawn(
     }
 }
 
-/// 拿不到 errno 时用 EIO（这个 crate 不直接依赖 libc）
+/// 拿不到 errno 时用 EIO
 const EIO: i32 = 5;
 
 /// `hostPid(h): Int`
@@ -122,4 +122,30 @@ pub unsafe extern "system" fn Java_dev_antty_bridge_HostProcess_hostFree(
     if h != 0 {
         drop(unsafe { Box::from_raw(h as *mut Child) });
     }
+}
+
+/// `hostSetDumpable(on): Int`：设本进程（App 主进程）的 dumpable 标志，返回 0 或 errno。
+///
+/// 关掉以后，同 uid 的进程（也就是环境里的进程）不能再打开 `/proc/<App>/fd/*`、`mem`、`root` 等，
+/// 也不能 ptrace / process_vm_readv App：App 手里的 binder 不会被环境拿走（release 包本来就是关的，debug 包要自己关）。
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_antty_bridge_HostProcess_hostSetDumpable(
+    _env: *mut JNIEnv,
+    _class: jobject,
+    on: jni_sys::jboolean,
+) -> jint {
+    // SAFETY: prctl(PR_SET_DUMPABLE) 只改本进程的一个标志
+    if unsafe { libc::prctl(libc::PR_SET_DUMPABLE, libc::c_ulong::from(on), 0, 0, 0) } == 0 {
+        0
+    } else {
+        std::io::Error::last_os_error().raw_os_error().unwrap_or(EIO)
+    }
+}
+
+/// `hostGetDumpable(): Int`：0 / 1，失败时 -errno。
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_antty_bridge_HostProcess_hostGetDumpable(_env: *mut JNIEnv, _class: jobject) -> jint {
+    // SAFETY: 只读本进程的标志
+    let r = unsafe { libc::prctl(libc::PR_GET_DUMPABLE, 0, 0, 0, 0) };
+    if r >= 0 { r } else { -std::io::Error::last_os_error().raw_os_error().unwrap_or(EIO) }
 }
