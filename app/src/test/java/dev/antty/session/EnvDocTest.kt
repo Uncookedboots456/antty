@@ -36,22 +36,24 @@ class EnvDocTest {
 
     /** AGENTS.md 不再写进根文件系统；旧主目录在不在照样能查出来，/root 是指向宿主的链接时不跟着出去查。 */
     @Test fun textDoesNotWriteRootfs() {
-        val rootfs = tmp.newFolder("rootfs")
+        val env = dev.antty.sandbox.EnvDirs("debian", tmp.newFolder("env"))
+        val rootfs = env.rootfs.apply { mkdirs() }
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         try {
             val approvals = ApprovalCenter(scope)
             File(rootfs, "root").mkdirs()
-            assertTrue("# Environment" in EnvDoc.text(rootfs, approvals))
+            assertTrue("# Environment" in EnvDoc.text(env, approvals))
+            assertTrue("Environment id: `debian`" in EnvDoc.text(env, approvals))
             assertFalse(File(rootfs, "root/AGENTS.md").exists())
 
             File(rootfs, "root/alpine-home").mkdirs()
-            assertTrue("`~/alpine-home`" in EnvDoc.text(rootfs, approvals))
+            assertTrue("`~/alpine-home`" in EnvDoc.text(env, approvals))
 
             // /root 是绝对链接：按环境里的意思解析，宿主上同名的目录不算
             File(tmp.root, "elsewhere/alpine-home").mkdirs()
             File(rootfs, "root").deleteRecursively()
             Files.createSymbolicLink(File(rootfs, "root").toPath(), Paths.get(tmp.root.path + "/elsewhere"))
-            assertFalse("`~/alpine-home`" in EnvDoc.text(rootfs, approvals))
+            assertFalse("`~/alpine-home`" in EnvDoc.text(env, approvals))
         } finally {
             scope.cancel()
         }

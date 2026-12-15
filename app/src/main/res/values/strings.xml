@@ -4,6 +4,8 @@
     <string name="installing">Preparing the Linux environment…</string>
     <string name="unsupported_abi">This device is not arm64. The Linux environment is not supported yet</string>
     <string name="install_failed">Linux environment install failed: %1$s</string>
+    <string name="env_migrating">Moving the Linux environment to its new location…</string>
+    <string name="env_migrate_failed">Could not move the Linux environment: %1$s</string>
     <plurals name="session_notification">
         <item quantity="one">%1$d session running</item>
         <item quantity="other">%1$d sessions running</item>

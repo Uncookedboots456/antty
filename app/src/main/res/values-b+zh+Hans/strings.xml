@@ -4,6 +4,8 @@
     <string name="installing">正在准备 Linux 环境…</string>
     <string name="unsupported_abi">这台设备不是 arm64，暂不支持 Linux 环境</string>
     <string name="install_failed">Linux 环境安装失败：%1$s</string>
+    <string name="env_migrating">正在迁移 Linux 环境…</string>
+    <string name="env_migrate_failed">Linux 环境迁移失败：%1$s</string>
     <plurals name="session_notification">
         <item quantity="other">%1$d 个会话运行中</item>
     </plurals>

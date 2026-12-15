@@ -58,6 +58,13 @@
     <string name="session_env_installed">Installed</string>
     <string name="session_env_not_installed">Not installed</string>
     <string name="session_env_repair">Check and repair</string>
+    <string name="session_envs">Environments</string>
+    <string name="session_env_update">New version</string>
+    <string name="session_env_reset">Reset environment</string>
+    <string name="session_env_reset_to">Rebuild from %1$s</string>
+    <string name="session_env_reset_title">Reset %1$s?</string>
+    <string name="session_env_reset_msg">Its sessions are closed and the system is rebuilt from the built-in image. /root is kept; packages installed with apt need to be reinstalled (list in ~/antty-upgraded-packages.txt).</string>
+    <string name="session_env_reset_action">Reset</string>
     <string name="session_plugins">Plugins</string>
     <string name="session_vm_avf">Virtual machine (AVF)</string>
     <plurals name="session_daemon_running">

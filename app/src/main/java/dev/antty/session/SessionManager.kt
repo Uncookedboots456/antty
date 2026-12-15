@@ -9,9 +9,10 @@ import dev.antty.bridge.HostExecutor
 import dev.antty.engine.NativeEngine
 import dev.antty.sandbox.EnvDoctor
 import dev.antty.sandbox.AnttyOverlay
+import dev.antty.sandbox.EnvDirs
+import dev.antty.sandbox.EnvStore
 import dev.antty.sandbox.ProotCommand
 import dev.antty.sandbox.RootPath
-import dev.antty.sandbox.RootfsInstaller
 import dev.antty.sandbox.SandboxDirs
 import dev.antty.settings.SettingsStore
 import dev.antty.ui.AppLocale
@@ -26,6 +27,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
+import java.io.File
 import java.util.UUID
 
 /**
@@ -35,6 +37,8 @@ import java.util.UUID
 class SessionManager private constructor(context: Context) {
     private val appContext = context.applicationContext
     val dirs = SandboxDirs(appContext)
+    /** 环境列表（files/envs）。 */
+    val envs = EnvStore(dirs)
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val settings = SettingsStore(appContext.filesDir)
     val approvals = ApprovalCenter(
@@ -96,6 +100,11 @@ class SessionManager private constructor(context: Context) {
     fun requestOpenConfig() = requestCommand(OPEN_CONFIG_COMMAND)
     fun consumeCommand(): String? = pendingCommand.getAndSet(null)
 
+    /** 设置页要求重置的环境（一次性许可，和 [requestCommand] 一样：主屏收到 ACTION_RESET_ENV 时只认这里登记的）。 */
+    private val pendingReset = java.util.concurrent.atomic.AtomicReference<String?>(null)
+    fun requestReset(envId: String) = pendingReset.set(envId)
+    fun consumeReset(): String? = pendingReset.getAndSet(null)
+
     // ---------- 环境检查与修复 ----------
 
     /** 环境检查的状态（设置 › 环境检查与修复）。 */
@@ -113,28 +122,40 @@ class SessionManager private constructor(context: Context) {
     val envIssueNotified = java.util.concurrent.atomic.AtomicBoolean(false)
     private val doctorLock = kotlinx.coroutines.sync.Mutex()
 
-    private fun doctor(): EnvDoctor {
-        val rootfs = dirs.rootfs
-        // 旧版 PRoot 在假硬链接里写宿主上的绝对路径，同一个目录有好几种写法
+    /**
+     * 根文件系统 [rel]（相对 App 数据目录，比如 files/envs/debian/rootfs）在宿主上的各种写法：
+     * /data/user/0 是指向 /data/data 的链接，PRoot 写进假硬链接的是规范路径，App 自己拿到的是另一种。
+     */
+    private fun hostPaths(rel: String): List<String> {
         val pkg = appContext.packageName
         val user = android.os.Process.myUid() / 100000
-        val hostRoots = listOf(
-            rootfs.path,
-            runCatching { rootfs.canonicalPath }.getOrDefault(rootfs.path),
-            "/data/data/$pkg/files/sandbox/rootfs",
-            "/data/user/$user/$pkg/files/sandbox/rootfs",
-        )
-        return EnvDoctor(rootfs.toPath(), hostRoots)
+        val dataDir = appContext.filesDir.parentFile!!
+        return listOf(
+            File(dataDir, rel).path,
+            runCatching { File(dataDir, rel).canonicalPath }.getOrDefault(File(dataDir, rel).path),
+            "/data/data/$pkg/$rel",
+            "/data/user/$user/$pkg/$rel",
+        ).distinct()
     }
 
-    /** 检查环境（后台线程，只读）。正在查或正在修时不重复起。环境没装好时什么也不做。 */
+    /** 老版本的 files/sandbox 搬到 files/envs/debian（见 [EnvStore.migrateLegacy]）。要遍历整个根文件系统，在后台线程调。 */
+    fun migrateLegacyEnv() = envs.migrateLegacy(hostPaths(LEGACY_ROOTFS))
+
+    private fun doctor(env: EnvDirs): EnvDoctor {
+        // PRoot 在假硬链接里写宿主上的绝对路径：现在的位置，加上迁移之前的 files/sandbox/rootfs（改写漏掉的也认得）
+        val hostRoots = listOf(env.rootfs.path) + hostPaths("files/envs/${env.id}/rootfs") + hostPaths(LEGACY_ROOTFS)
+        return EnvDoctor(env.rootfs.toPath(), hostRoots)
+    }
+
+    /** 检查默认环境（后台线程，只读）。正在查或正在修时不重复起。环境没装好时什么也不做。 */
     fun checkEnv() {
-        if (!RootfsInstaller(dirs).isInstalled()) return
+        val env = envs.defaultEnv()
+        if (!envs.isReady(env)) return
         if (_envCheck.value == EnvCheck.Running) return
         _envCheck.value = EnvCheck.Running
         scope.launch(Dispatchers.IO) {
             _envCheck.value = doctorLock.withLock {
-                runCatching { EnvCheck.Done(doctor().scan(), System.currentTimeMillis()) }
+                runCatching { EnvCheck.Done(doctor(env).scan(), System.currentTimeMillis()) }
                     .getOrElse { EnvCheck.Failed(it.message ?: it.javaClass.simpleName) }
             }
         }
@@ -153,7 +174,7 @@ class SessionManager private constructor(context: Context) {
         kotlinx.coroutines.withContext(Dispatchers.IO) {
             val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.ROOT).format(java.util.Date())
             try {
-                doctorLock.withLock { doctor().repair(report, fixes, stamp) }
+                doctorLock.withLock { doctor(envs.defaultEnv()).repair(report, fixes, stamp) }
             } finally {
                 // 修了一部分就出错也要重查，界面显示的是现在的样子
                 _envCheck.value = EnvCheck.Idle
@@ -167,13 +188,15 @@ class SessionManager private constructor(context: Context) {
         android.content.res.Resources.getSystem().configuration.locales.get(0) ?: java.util.Locale.getDefault(),
     )
 
-    /** 环境还没装好时跳过，开会话时会再写。 */
+    /** 重写每个环境的 AGENTS.md。环境还没装好时跳过，开会话时会再写。 */
     private fun rewriteEnvDoc() {
-        if (RootfsInstaller(dirs).isInstalled()) runCatching { overlay.writeAgentsMd(EnvDoc.text(dirs.rootfs, approvals, userLang())) }
+        for (env in envs.list()) runCatching { overlay(env.dirs).writeAgentsMd(envDoc(env.dirs)) }
     }
 
+    private fun envDoc(env: EnvDirs): String = EnvDoc.text(env, approvals, userLang())
+
     /** 绑到环境 /.antty 的目录。 */
-    private val overlay get() = AnttyOverlay(dirs.overlay)
+    private fun overlay(env: EnvDirs) = AnttyOverlay(env.overlay)
 
     /**
      * 当前网络的 DNS（resolv.conf 用）。有的网络屏蔽公共 DNS，写死 1.1.1.1 会解析失败；拿不到时由 [AnttyOverlay] 退回公共 DNS。
@@ -186,11 +209,13 @@ class SessionManager private constructor(context: Context) {
 
     /**
      * 一个终端会话：经典引擎持有 [session]，新引擎持有受锁保护的 native 引用计数句柄。
-     * [name] 是标签上显示的名字（打磨稿 01）：发行版名，第一个是「Debian」，之后「Debian 2」「Debian 3」…。
+     * [name] 是标签上显示的名字（打磨稿 01）：环境名，第一个是「Debian」，之后「Debian 2」「Debian 3」…。
+     * [envId] 是会话所在的环境。
      */
     class Entry private constructor(
         val id: String,
         val name: String,
+        val envId: String,
         val session: TerminalSession?,
         engineHandle: Long,
     ) {
@@ -255,30 +280,30 @@ class SessionManager private constructor(context: Context) {
         }
 
         companion object {
-            fun classic(id: String, session: TerminalSession, name: String) = Entry(id, name, session, 0L)
-            fun engine(id: String, name: String) = Entry(id, name, null, 0L)
+            fun classic(id: String, session: TerminalSession, name: String, envId: String) = Entry(id, name, envId, session, 0L)
+            fun engine(id: String, name: String, envId: String) = Entry(id, name, envId, null, 0L)
         }
     }
 
     private val _sessions = mutableListOf<Entry>()
     val sessions: List<Entry> get() = synchronized(_sessions) { _sessions.toList() }
 
-    /** 新建经典引擎会话。[client] 是界面层的 TerminalSessionClient；会话结束时会收到 onSessionFinished。 */
-    fun create(client: TerminalSessionClient): Entry {
+    /** 新建经典引擎会话，开在环境 [env]（默认环境）里。[client] 是界面层的 TerminalSessionClient；会话结束时会收到 onSessionFinished。 */
+    fun create(client: TerminalSessionClient, env: EnvDirs = envs.defaultEnv()): Entry {
         val id = UUID.randomUUID().toString().take(8)
-        val token = prepare(id)
+        val token = prepare(id, env)
         val session = TerminalSession(
             dirs.proot.path,
             // cwd 是宿主路径（termux 在子进程里 chdir），环境里的工作目录由 proot 的 -w 决定
             appContext.filesDir.path,
-            ProotCommand.args(dirs),
-            ProotCommand.env(dirs, bridge.name, token, id, trueColor = settings.settings.value.terminal.trueColor, userLang = userLang()),
+            ProotCommand.args(dirs, env),
+            ProotCommand.env(dirs, env, bridge.name, token, id, trueColor = settings.settings.value.terminal.trueColor, userLang = userLang()),
             settings.settings.value.terminal.scrollbackRows,
             client,
         )
         val entry = synchronized(_sessions) {
-            val name = SessionNames.next(RootfsInstaller.DISTRO_NAME, _sessions.map { it.name })
-            Entry.classic(id, session, name).also { _sessions += it }
+            val name = SessionNames.next(envName(env), _sessions.map { it.name })
+            Entry.classic(id, session, name, env.id).also { _sessions += it }
         }
         changed()
         return entry
@@ -288,18 +313,18 @@ class SessionManager private constructor(context: Context) {
      * 新建新引擎会话（libghostty-vt + PTY），生命周期归 [SessionManager] 所有并由 [SessionService] 守护。
      * 启动失败返回 null（原因见 Logcat 的 antty-engine）。
      */
-    fun createEngine(): Entry? {
+    fun createEngine(env: EnvDirs = envs.defaultEnv()): Entry? {
         val id = UUID.randomUUID().toString().take(8)
-        val token = prepare(id)
+        val token = prepare(id, env)
         val t = settings.settings.value.terminal
         val entry = synchronized(_sessions) {
-            val name = SessionNames.next(RootfsInstaller.DISTRO_NAME, _sessions.map { it.name })
-            Entry.engine(id, name)
+            val name = SessionNames.next(envName(env), _sessions.map { it.name })
+            Entry.engine(id, name, env.id)
         }
         val h = NativeEngine.sessionStart(
             dirs.proot.path,
-            ProotCommand.args(dirs),
-            ProotCommand.env(dirs, bridge.name, token, id, trueColor = t.trueColor, userLang = userLang()),
+            ProotCommand.args(dirs, env),
+            ProotCommand.env(dirs, env, bridge.name, token, id, trueColor = t.trueColor, userLang = userLang()),
             appContext.filesDir.path,
             80,
             24,
@@ -331,19 +356,23 @@ class SessionManager private constructor(context: Context) {
         return entry
     }
 
+    /** 环境的显示名（清单里的 name），读不到时用发行版名。 */
+    fun envName(env: EnvDirs): String = envs.get(env.id)?.name ?: dev.antty.sandbox.RootfsInstaller.DISTRO_NAME
+
     /** 新建会话前的共同准备：目录、挂载点、桥接令牌（每个会话一个）、AGENTS.md。返回令牌。 */
-    private fun prepare(id: String): String {
+    private fun prepare(id: String, env: EnvDirs): String {
         // proot 的临时目录在 cacheDir 里，系统可能清掉它
         dirs.ensure()
+        val rootfs = env.rootfs.toPath()
         // 设置目录绑到 ~/.config/antty，挂载点先建好（在根文件系统里解析，不跟着环境里的链接建到宿主别处）
-        runCatching { RootPath.mkdirs(dirs.rootfs.toPath(), ProotCommand.CONFIG_DIR) }
+        runCatching { RootPath.mkdirs(rootfs, ProotCommand.CONFIG_DIR) }
         // profile.d、apt.conf.d 里的绑定目标要在列目录时看得见：放空的挂载点（见 AnttyOverlay.ensureMountPoints）
-        runCatching { AnttyOverlay.ensureMountPoints(dirs.rootfs.toPath(), apt = ProotCommand.isDir(dirs, "/etc/apt")) }
-        // 绑到 /dev/shm 的目录（在根文件系统旁边，见 ProotCommand.shmDir）
-        ProotCommand.shmDir(dirs).mkdirs()
+        runCatching { AnttyOverlay.ensureMountPoints(rootfs, apt = ProotCommand.isDir(env, "/etc/apt")) }
+        // 绑到 /dev/shm 的目录（在根文件系统旁边，见 EnvDirs.shm）
+        ProotCommand.shmDir(env).mkdirs()
         val token = bridge.openSession(id)
         // /.antty：小脚本、profile、resolv.conf（当前网络的 DNS）、AGENTS.md，每次开会话都重写
-        overlay.write(AnttyOverlay.Content(EnvDoc.text(dirs.rootfs, approvals, userLang()), dns = systemDns()))
+        overlay(env).write(AnttyOverlay.Content(envDoc(env), dns = systemDns()))
         return token
     }
 
@@ -381,8 +410,13 @@ class SessionManager private constructor(context: Context) {
     }
 
     /** 结束所有会话（「关闭界面后继续运行」关掉时，退出主屏调用）。 */
-    fun closeAll() {
-        val all = synchronized(_sessions) { _sessions.toList().also { _sessions.clear() } }
+    fun closeAll() = close { true }
+
+    /** 结束环境 [envId] 的所有会话（重置环境前）。 */
+    fun closeEnv(envId: String) = close { it.envId == envId }
+
+    private fun close(which: (Entry) -> Boolean) {
+        val all = synchronized(_sessions) { _sessions.filter(which).also { _sessions.removeAll(it) } }
         all.forEach {
             val classic = it.session
             if (classic != null) {
@@ -404,6 +438,9 @@ class SessionManager private constructor(context: Context) {
 
     companion object {
         @Volatile private var instance: SessionManager? = null
+
+        /** 老版本唯一的环境的根文件系统（相对 App 数据目录）。 */
+        private const val LEGACY_ROOTFS = "files/sandbox/rootfs"
 
         /** Debian slim 不带编辑器：没设 EDITOR 时用装了的 vi 或 nano；都没有就照样跑 vi，由环境提示用 apt 装。 */
         const val OPEN_CONFIG_COMMAND = "\${EDITOR:-\$(command -v vi || command -v nano || echo vi)} ${SettingsStore.ENV_CONFIG_PATH}"

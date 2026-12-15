@@ -58,6 +58,13 @@
     <string name="session_env_installed">已安装</string>
     <string name="session_env_not_installed">未安装</string>
     <string name="session_env_repair">检查与修复</string>
+    <string name="session_envs">环境</string>
+    <string name="session_env_update">有新版本</string>
+    <string name="session_env_reset">重置环境</string>
+    <string name="session_env_reset_to">用 %1$s 重建</string>
+    <string name="session_env_reset_title">重置 %1$s？</string>
+    <string name="session_env_reset_msg">会关掉它的会话，用内置镜像重建系统。/root 保留；用 apt 装的软件包要重装（清单在 ~/antty-upgraded-packages.txt）。</string>
+    <string name="session_env_reset_action">重置</string>
     <string name="session_plugins">插件</string>
     <string name="session_vm_avf">虚拟机（AVF）</string>
     <plurals name="session_daemon_running">

@@ -15,10 +15,11 @@ import java.nio.file.StandardOpenOption
 
 /**
  * 把 APK 里自带的 Debian 13（trixie）slim 根文件系统（assets/runtime/rootfs.tar.xz，
- * 由 tools/sandbox/build-rootfs.sh 从 Debian 官方的 debuerreotype 构建生成）解到 files/sandbox/rootfs。
- * 运行环境随 APK 发布、离线安装（照 Mika 的思路）。
+ * 由 tools/sandbox/build-rootfs.sh 从 Debian 官方的 debuerreotype 构建生成）解到一个环境的 rootfs（files/envs/<id>/rootfs）。
+ * 运行环境随 APK 发布、离线安装（照 Mika 的思路）。完成后写环境的清单（env.json）。
  *
- * 解压先进 staging 目录，全部成功后再换上去，中途失败不会留下半套环境。换版本时用户的主目录（/root）不丢：
+ * 只在两种时候用：新建环境；用户在设置里点「重置」（App 升级不会自动重装已有环境，见 [EnvStore]）。
+ * 解压先进 staging 目录，全部成功后再换上去，中途失败不会留下半套环境。重置时用户的主目录（/root）不丢：
  * 同一个发行版直接搬到新环境的 /root；换了发行版（之前是 Alpine）就搬到新环境的 /root/alpine-home。
  * 每一步都能从中断里恢复，见 [recover]。
  *
@@ -27,23 +28,22 @@ import java.nio.file.StandardOpenOption
  *
  * 只用 java.nio（不用 android.system.Os），可以在 JVM 上做单元测试。
  */
-class RootfsInstaller(private val dirs: SandboxDirs) {
+class RootfsInstaller(private val env: EnvDirs) {
 
     /** 换版本时上一套环境先挪到这里，搬完主目录再删。 */
-    private val previous: File get() = File(dirs.root, "rootfs.old")
+    private val previous: File get() = env.previous
 
-    fun isInstalled(): Boolean = dirs.rootfs.isDirectory && installedVersion() == BUNDLED_VERSION
-
-    private fun installedVersion(): String? =
-        dirs.installedMarker.takeIf { it.isFile }?.readText()?.trim()
+    /** 清单里记的来源版本（重置前的环境是哪个版本）。 */
+    private fun installedVersion(): String? = EnvManifest.read(env.manifest)?.source?.version?.trim()
 
     /** [open] 打开 assets 里的 rootfs.tar.xz；[onProgress] 收到已解出的条目数。 */
     fun install(open: () -> InputStream, onProgress: (Int) -> Unit = {}) {
-        dirs.ensure()
+        Files.createDirectories(env.root.toPath())
+        val previousManifest = EnvManifest.read(env.manifest)
         val oldVersion = installedVersion().orEmpty()
         recover(oldVersion)
 
-        val staging = dirs.rootfsStaging.toPath()
+        val staging = env.rootfsStaging.toPath()
         RootPath.deleteTree(staging)
         Files.createDirectories(staging)
 
@@ -59,7 +59,7 @@ class RootfsInstaller(private val dirs: SandboxDirs) {
         }
 
         // 上一套环境（如果有）已经在 rootfs.old；新的换上去，再把主目录搬过来
-        val rootfs = dirs.rootfs.toPath()
+        val rootfs = env.rootfs.toPath()
         Files.move(staging, rootfs)
         val old = previous.toPath()
         if (Files.isDirectory(old, NOFOLLOW_LINKS)) {
@@ -71,7 +71,7 @@ class RootfsInstaller(private val dirs: SandboxDirs) {
             }
             RootPath.deleteTree(old)
         }
-        writeMarker(BUNDLED_VERSION)
+        EnvManifest.write(env.manifest, EnvStore.manifestFor(env, BUNDLED_VERSION, System.currentTimeMillis(), previousManifest))
         onProgress(count)
     }
 
@@ -83,7 +83,7 @@ class RootfsInstaller(private val dirs: SandboxDirs) {
      * - 没有 rootfs.old：rootfs 就是上一套环境，挪到 rootfs.old。
      */
     private fun recover(oldVersion: String) {
-        val rootfs = dirs.rootfs.toPath()
+        val rootfs = env.rootfs.toPath()
         val old = previous.toPath()
         if (Files.exists(old, NOFOLLOW_LINKS)) {
             val oldHome = old.resolve("root")
@@ -101,7 +101,7 @@ class RootfsInstaller(private val dirs: SandboxDirs) {
      * 上一套环境的 `/root` 在新环境里放在哪：
      * - 同一个发行版就是新环境的 `/root`；
      * - 换了发行版是 `/root/<旧发行版>-home`；
-     * - `installed-version` 缺失/为空且 `os-release` 也无法识别时（[distro] 为 `null`），
+     * - 清单里的来源版本（老版本的 `installed-version`）缺失/为空且 `os-release` 也无法识别时（[distro] 为 `null`），
      *   兜底迁入新环境的 `/root`，避免旧主目录随 `deleteTree(old)` 被误删（[moveHome] 仅在旧 `/root` 非空时才替换）。
      */
     private fun homeDestination(rootfs: Path, distro: String?): Path =
@@ -136,7 +136,7 @@ class RootfsInstaller(private val dirs: SandboxDirs) {
     }
 
     /**
-     * 推断旧环境的发行版名：优先使用 `installed-version`；缺失或为空时，
+     * 推断旧环境的发行版名：优先使用清单里的来源版本；缺失或为空时，
      * 通过 [RootPath] 安全读取旧根里的 `etc/os-release` / `usr/lib/os-release`（不跳出 [old]）。
      */
     private fun resolveOldDistro(old: Path, oldVersion: String): String? =
@@ -269,12 +269,6 @@ class RootfsInstaller(private val dirs: SandboxDirs) {
         return null
     }
 
-    private fun writeMarker(version: String) {
-        val tmp = File(dirs.root, "installed-version.tmp")
-        tmp.writeText(version)
-        Files.move(tmp.toPath(), dirs.installedMarker.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-    }
-
     /**
      * 解一个条目。路径全部经 [RootPath] 在根里解析：`bin -> usr/bin` 这样的合并 /usr 链接、
      * `var/run -> /run` 这样的绝对链接都按环境里的意思走，不会顺着链接写到宿主的同名目录。
@@ -331,7 +325,7 @@ class RootfsInstaller(private val dirs: SandboxDirs) {
         const val DISTRO_NAME = "Debian"
 
         /**
-         * 换了 assets 里的 rootfs.tar.xz 就改这个值，已安装的设备会重新解压。
+         * 换了 assets 里的 rootfs.tar.xz 就改这个值。已有环境不会重新解压，只在设置里提示有新版本（[EnvStore.bundledUpdate]）。
          * 格式「发行版-版本-修订号」：第一段用来判断换没换发行版（决定旧主目录搬到哪）。
          * Debian 版本号见 tools/sandbox/rootfs.lock 的 debian_version。
          */

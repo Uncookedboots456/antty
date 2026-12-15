@@ -21,7 +21,7 @@ class RootfsInstallerTest {
 
     private val dirs by lazy {
         SandboxDirs(
-            root = File(tmp.root, "sandbox"),
+            files = File(tmp.root, "files"),
             tmp = File(tmp.root, "cache"),
             nativeDir = File(tmp.root, "native"),
             config = File(tmp.root, "config"),
@@ -78,14 +78,26 @@ class RootfsInstallerTest {
         *extra,
     )
 
-    private fun install(bytes: ByteArray) = RootfsInstaller(dirs).install({ bytes.inputStream() })
+    private val env by lazy { dirs.env("debian") }
 
-    private fun f(path: String) = File(dirs.rootfs, path)
+    private fun install(bytes: ByteArray) = RootfsInstaller(env).install({ bytes.inputStream() })
+
+    private fun installed() = EnvStore(dirs).isReady(env)
+
+    private fun version() = EnvManifest.read(env.manifest)!!.source.version
+
+    /** 已有环境的清单，来源版本是 [v]（相当于老版本的 installed-version）。 */
+    private fun setVersion(v: String) {
+        env.root.mkdirs()
+        EnvManifest.write(env.manifest, EnvManifest("debian", "Debian", EnvManifest.Source("bundled", v)))
+    }
+
+    private fun f(path: String) = File(env.rootfs, path)
 
     @Test fun installsDebianLayout() {
         install(debianLike())
-        assertTrue(RootfsInstaller(dirs).isInstalled())
-        assertEquals(RootfsInstaller.BUNDLED_VERSION, dirs.installedMarker.readText())
+        assertTrue(installed())
+        assertEquals(RootfsInstaller.BUNDLED_VERSION, version())
         assertEquals("usr/bin", Files.readSymbolicLink(f("bin").toPath()).toString())
         assertEquals("bash", f("bin/bash").readText())
         assertTrue(f("usr/bin/bash").canExecute())
@@ -102,8 +114,8 @@ class RootfsInstallerTest {
         assertFalse(f("dev/fd").exists())
         // 0555 的目录照样能写进去（自己总有 rwx）
         assertTrue(f("proc").canWrite())
-        assertFalse(File(dirs.root, "rootfs.staging").exists())
-        assertFalse(File(dirs.root, "rootfs.old").exists())
+        assertFalse(env.rootfsStaging.exists())
+        assertFalse(env.previous.exists())
     }
 
     /** 发行版自己的 su 不动：不做 dpkg 转移，也不在 rootfs 里放小脚本。 */
@@ -151,7 +163,7 @@ class RootfsInstallerTest {
         } catch (e: IOException) {
             // 预期
         }
-        assertFalse(RootfsInstaller(dirs).isInstalled())
+        assertFalse(installed())
     }
 
     @Test fun keepsAlpineHomeWhenSwitchingDistro() {
@@ -164,7 +176,7 @@ class RootfsInstallerTest {
         Files.createSymbolicLink(f("root/link").toPath(), outside.toPath())
         f("etc").mkdirs()
         Files.createSymbolicLink(f("etc/evil").toPath(), outside.toPath())
-        dirs.installedMarker.writeText("alpine-3.22-1")
+        setVersion("alpine-3.22-1")
 
         install(debianLike())
 
@@ -176,14 +188,27 @@ class RootfsInstallerTest {
         assertEquals("# skel", f("root/.bashrc").readText())
         // 删旧环境时不跟随链接
         assertEquals("p", File(outside, "precious").readText())
-        assertFalse(File(dirs.root, "rootfs.old").exists())
-        assertEquals(RootfsInstaller.BUNDLED_VERSION, dirs.installedMarker.readText())
+        assertFalse(env.previous.exists())
+        assertEquals(RootfsInstaller.BUNDLED_VERSION, version())
+    }
+
+    /** 重置：清单换成新版本，名字和建立时间不变。 */
+    @Test fun resetKeepsManifestIdentity() {
+        f("root").mkdirs()
+        env.root.mkdirs()
+        EnvManifest.write(env.manifest, EnvManifest("debian", "My Debian", EnvManifest.Source("bundled", "debian-13.7-1"), createdAt = 42))
+        install(debianLike(E.Reg("./etc/os-release", "ID=debian\nVERSION_ID=13\n")))
+        val m = EnvManifest.read(env.manifest)!!
+        assertEquals("My Debian", m.name)
+        assertEquals(42L, m.createdAt)
+        assertEquals(RootfsInstaller.BUNDLED_VERSION, m.source.version)
+        assertEquals("debian", m.os?.id)
     }
 
     @Test fun keepsHomeWithinSameDistro() {
         f("root").mkdirs()
         f("root/notes.txt").writeText("n")
-        dirs.installedMarker.writeText("debian-13.7-1")
+        setVersion("debian-13.7-1")
         install(debianLike())
         assertEquals("n", f("root/notes.txt").readText())
         assertFalse(f("root/.bashrc").exists())
@@ -192,17 +217,17 @@ class RootfsInstallerTest {
 
     @Test fun recoversFromInterruptedUpgrade() {
         // 上次换到一半：旧环境在 rootfs.old，主目录已经搬进没装完的新环境，标记还是旧版本
-        val old = File(dirs.root, "rootfs.old").apply { mkdirs() }
+        val old = env.previous.apply { mkdirs() }
         File(old, "etc").mkdirs()
         f("root/alpine-home").mkdirs()
         f("root/alpine-home/work.txt").writeText("w")
-        dirs.installedMarker.writeText("alpine-3.22-1")
+        setVersion("alpine-3.22-1")
 
         install(debianLike())
 
         assertEquals("w", f("root/alpine-home/work.txt").readText())
         assertFalse(old.exists())
-        assertTrue(RootfsInstaller(dirs).isInstalled())
+        assertTrue(installed())
     }
 
     @Test fun freshInstallHasNoOldHome() {
@@ -247,12 +272,12 @@ class RootfsInstallerTest {
         // BUG-P0-01：installed-version 缺失且没有 os-release，但旧 /root 非空时绝不能被删
         f("root").mkdirs()
         f("root/important.txt").writeText("keep-me")
-        assertFalse(dirs.installedMarker.exists())
+        assertFalse(env.manifest.exists())
 
         install(debianLike())
 
         assertEquals("keep-me", f("root/important.txt").readText())
-        assertTrue(RootfsInstaller(dirs).isInstalled())
+        assertTrue(installed())
     }
 
     @Test fun keepsHomeWhenVersionMarkerBlank() {
@@ -263,12 +288,12 @@ class RootfsInstallerTest {
         f("usr/lib/os-release").writeText("PRETTY_NAME=\"Debian GNU/Linux 13\"\nID=debian\n")
         f("etc").mkdirs()
         Files.createSymbolicLink(f("etc/os-release").toPath(), Paths.get("/usr/lib/os-release"))
-        dirs.installedMarker.writeText("   \n")
+        setVersion("   \n")
 
         install(debianLike())
 
         assertEquals("hello", f("root/work.md").readText())
-        assertTrue(RootfsInstaller(dirs).isInstalled())
+        assertTrue(installed())
     }
 
     @Test fun detectsAlpineViaOsReleaseWhenMarkerMissing() {
@@ -289,7 +314,7 @@ class RootfsInstallerTest {
 
     @Test fun emptyOldRootWithoutMarkerKeepsFreshSkeleton() {
         f("root").mkdirs()
-        assertFalse(dirs.installedMarker.exists())
+        assertFalse(env.manifest.exists())
 
         install(debianLike())
 
@@ -324,7 +349,7 @@ class RootfsInstallerTest {
             |Status: install ok installed
             """.trimMargin(),
         )
-        dirs.installedMarker.writeText("debian-13.7-1")
+        setVersion("debian-13.7-1")
 
         install(
             debianLike(
@@ -358,7 +383,7 @@ class RootfsInstallerTest {
         f("root/notes.txt").writeText("n")
         f("var/lib/dpkg").mkdirs()
         Files.createSymbolicLink(f("var/lib/dpkg/status").toPath(), outside.toPath())
-        dirs.installedMarker.writeText("debian-13.7-1")
+        setVersion("debian-13.7-1")
 
         install(debianLike())
 
@@ -376,7 +401,7 @@ class RootfsInstallerTest {
         )
         Files.createSymbolicLink(f("var/lib/dpkg/.l2s.status0001").toPath(), Paths.get(".l2s.status0001.0002"))
         Files.createSymbolicLink(f("var/lib/dpkg/status").toPath(), Paths.get(".l2s.status0001"))
-        dirs.installedMarker.writeText("debian-13.7-1")
+        setVersion("debian-13.7-1")
 
         install(debianLike())
 
@@ -388,14 +413,14 @@ class RootfsInstallerTest {
     }
 
     @Test fun exportsPackagesThroughHostPrefixedLink2SymlinkChain() {
-        // 真实 PRoot link2symlink 写入的是带原 dirs.rootfs 绝对路径的两跳软链，且新 rootfs 也有同名但不同内容的 status
+        // 真实 PRoot link2symlink 写入的是带原 env.rootfs 绝对路径的两跳软链，且新 rootfs 也有同名但不同内容的 status
         f("root").mkdirs()
         f("root/notes.txt").writeText("n")
         f("var/lib/dpkg").mkdirs()
         f("var/lib/dpkg/.l2s.status0001.0002").writeText(
             "Package: ripgrep\nStatus: install ok installed\n\nPackage: jq\nStatus: install ok installed\n",
         )
-        val rootfsPrefix = dirs.rootfs.toPath().toAbsolutePath().normalize().toString()
+        val rootfsPrefix = env.rootfs.toPath().toAbsolutePath().normalize().toString()
         Files.createSymbolicLink(
             f("var/lib/dpkg/.l2s.status0001").toPath(),
             Paths.get("$rootfsPrefix/var/lib/dpkg/.l2s.status0001.0002"),
@@ -404,7 +429,7 @@ class RootfsInstallerTest {
             f("var/lib/dpkg/status").toPath(),
             Paths.get("$rootfsPrefix/var/lib/dpkg/.l2s.status0001"),
         )
-        dirs.installedMarker.writeText("debian-13.7-1")
+        setVersion("debian-13.7-1")
 
         install(
             debianLike(

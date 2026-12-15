@@ -47,6 +47,7 @@ import dev.antty.engine.EngineView
 import dev.antty.engine.GlyphRasterizer
 import dev.antty.engine.NativeEngine
 import dev.antty.engine.SelectionOverlay
+import dev.antty.sandbox.EnvDirs
 import dev.antty.sandbox.RootfsInstaller
 import dev.antty.session.SessionManager
 import dev.antty.settings.Settings
@@ -142,6 +143,8 @@ class MainActivity : Activity() {
     private var appliedTerminal: Settings.Terminal? = null
     /** 环境装好、会话接上之后才为 true。 */
     private var envReady = false
+    /** 正在重置环境（关会话、重新解压）。 */
+    private var resetting = false
     /** 设置页要求在新会话里跑的命令（打开配置文件、环境修复），环境还没装好时先记着，装好后再开。 */
     private var pendingCommand: String? = null
     /** 界面重建前显示的会话，接上会话时优先回到它。 */
@@ -286,7 +289,7 @@ class MainActivity : Activity() {
         root.addView(column, FrameLayout.LayoutParams(MATCH, MATCH))
 
         // 「+」：选单展开时盖住下面，所以和选单一起放在浮层里，顶栏里只留同样大的空位（见 topBar）
-        plusMenu = PlusMenu(this, RootfsInstaller.DISTRO_NAME, onNew = { newSession() }, onSsh = { notYet(getString(R.string.main_ssh_host)) }).apply {
+        plusMenu = PlusMenu(this, manager.envName(manager.envs.defaultEnv()), onNew = { newSession() }, onSsh = { notYet(getString(R.string.main_ssh_host)) }).apply {
             onCollapsed = { restoreTerminalFocus() }
         }
         root.addView(plusMenu, FrameLayout.LayoutParams(MATCH, MATCH))
@@ -370,6 +373,8 @@ class MainActivity : Activity() {
             textSize = 13f
             gravity = Gravity.CENTER
             text = getString(R.string.installing)
+            // 重置环境时盖住旧会话留下的画面
+            setBackgroundColor(Palette.TERMINAL_BG)
         }
         frame.addView(installStatus, FrameLayout.LayoutParams(MATCH, MATCH))
         addView(frame, FrameLayout.LayoutParams(MATCH, MATCH))
@@ -537,21 +542,42 @@ class MainActivity : Activity() {
             installStatus.text = getString(R.string.unsupported_abi)
             return
         }
-        val installer = RootfsInstaller(dirs)
-        if (!installer.isInstalled()) {
-            val error = withContext(Dispatchers.IO) {
-                runCatching {
-                    installer.install({ assets.open(RootfsInstaller.ASSET_PATH) }) { n ->
-                        ui.launch { installStatus.text = getString(R.string.installing) + " $n" }
-                    }
-                }.exceptionOrNull()
-            }
+        // 老版本的 files/sandbox 搬到 files/envs/debian：要改写根文件系统里的链接，在后台做，可以中断后接着做
+        if (manager.envs.needsMigration()) {
+            installStatus.text = getString(R.string.env_migrating)
+            val error = withContext(Dispatchers.IO) { runCatching { manager.migrateLegacyEnv() }.exceptionOrNull() }
             if (error != null) {
-                Log.e(TAG, "rootfs install failed", error)
-                installStatus.text = getString(R.string.install_failed, error.message ?: error.javaClass.simpleName)
+                Log.e(TAG, "environment migration failed", error)
+                installStatus.text = getString(R.string.env_migrate_failed, error.message ?: error.javaClass.simpleName)
                 return
             }
         }
+        // 默认环境不在（新装）或上次重置被打断时才解压；APK 里的版本变了不重装（环境是用户的数据，设置里提示有新版本）
+        val env = manager.envs.defaultEnv()
+        if (!manager.envs.isReady(env) && !installEnv(env)) return
+        attachSessions()
+    }
+
+    /** 把内置的根文件系统装进 [env]（新建，或者重置时保留 /root）。失败时在界面上说原因，返回 false。 */
+    private suspend fun installEnv(env: EnvDirs): Boolean {
+        installStatus.text = getString(R.string.installing)
+        installStatus.visibility = View.VISIBLE
+        val error = withContext(Dispatchers.IO) {
+            runCatching {
+                RootfsInstaller(env).install({ assets.open(RootfsInstaller.ASSET_PATH) }) { n ->
+                    ui.launch { installStatus.text = getString(R.string.installing) + " $n" }
+                }
+            }.exceptionOrNull()
+        }
+        if (error != null) {
+            Log.e(TAG, "rootfs install failed", error)
+            installStatus.text = getString(R.string.install_failed, error.message ?: error.javaClass.simpleName)
+            return false
+        }
+        return true
+    }
+
+    private fun attachSessions() {
         installStatus.visibility = View.GONE
         // 界面被系统销毁又重建时，会话还在服务里跑：把回调换成新界面的
         manager.sessions.forEach { bindSessionCallbacks(it) }
@@ -563,6 +589,29 @@ class MainActivity : Activity() {
         } else {
             val sessions = manager.sessions
             show(sessions.firstOrNull { it.id == restoreSessionId } ?: sessions.firstOrNull() ?: createSession())
+        }
+    }
+
+    /**
+     * 设置页点了「重置环境」：关掉这个环境的会话，用内置的根文件系统重建（保留 /root，导出包清单），再开一个新会话。
+     * 重置期间关会话不退出主屏（见 [onSessionFinishedUi]）。
+     */
+    private fun resetEnv(id: String) {
+        if (resetting || !envReady) return
+        resetting = true
+        envReady = false
+        installStatus.text = getString(R.string.installing)
+        installStatus.visibility = View.VISIBLE
+        manager.closeEnv(id)
+        refreshTabs()
+        ui.launch {
+            // 关会话是发信号，proot（带 --kill-on-exit）和环境里的进程退出要一点时间，退完再动根文件系统
+            delay(RESET_SETTLE_MS)
+            val ok = installEnv(manager.dirs.env(id))
+            resetting = false
+            if (!ok) return@launch
+            manager.checkEnv()
+            attachSessions()
         }
     }
 
@@ -606,6 +655,8 @@ class MainActivity : Activity() {
     }
 
     private fun onSessionFinishedUi() {
+        // 重置环境时是我们自己关的会话，不退出主屏
+        if (resetting) return
         val next = manager.sessions.firstOrNull()
         if (next == null) {
             engineView.attach(0L)
@@ -621,6 +672,12 @@ class MainActivity : Activity() {
      * 等环境装好后开一个新会话，把命令打进去。
      */
     private fun handleIntent(intent: Intent?) {
+        if (intent?.action == ACTION_RESET_ENV) {
+            intent.action = null
+            // 和 OPEN_CONFIG 一样：只认设置页在进程内登记过的那一次
+            manager.consumeReset()?.let { resetEnv(it) }
+            return
+        }
         if (intent?.action != ACTION_OPEN_CONFIG) return
         // 处理过就清掉，同一个 intent 不再处理第二次
         intent.action = null
@@ -1666,6 +1723,10 @@ class MainActivity : Activity() {
     companion object {
         /** 设置页要在终端里跑命令（编辑配置文件、环境修复）：打开主屏，新开一个会话跑 [SessionManager.consumeCommand] 给的命令。 */
         const val ACTION_OPEN_CONFIG = "dev.antty.action.OPEN_CONFIG"
+        /** 设置页要重置环境：打开主屏，重置 [SessionManager.consumeReset] 给的环境。 */
+        const val ACTION_RESET_ENV = "dev.antty.action.RESET_ENV"
+        /** 重置前等会话里的进程退出。 */
+        private const val RESET_SETTLE_MS = 1500L
 
         private const val TAG = "antty"
         private const val PINCH_SAVE_MS = 500L

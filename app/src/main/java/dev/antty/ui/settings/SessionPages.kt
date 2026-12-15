@@ -5,6 +5,7 @@ import android.view.View
 import android.widget.ImageView
 import android.widget.LinearLayout
 import dev.antty.R
+import dev.antty.sandbox.EnvStore
 import dev.antty.sandbox.RootfsInstaller
 import dev.antty.settings.Settings
 import dev.antty.ui.Fonts
@@ -216,16 +217,28 @@ internal fun SettingsActivity.buildDaemon(body: LinearLayout) {
 // ---------- 环境与插件 ----------
 
 internal fun SettingsActivity.buildEnv(body: LinearLayout) {
-    section(body, getString(R.string.session_env_builtin), top = 12)
+    section(body, getString(R.string.session_envs), top = 12)
     group(body).let { g ->
         val dirs = manager.dirs
-        val status = when {
-            !dirs.nativeReady() -> tag(getString(R.string.session_env_unsupported), Tone.DANGER)
-            RootfsInstaller(dirs).isInstalled() -> tag(getString(R.string.session_env_installed), Tone.ACCENT)
-            else -> tag(getString(R.string.session_env_not_installed))
+        val envs = manager.envs.list()
+        if (!dirs.nativeReady() || envs.isEmpty()) {
+            val status = if (!dirs.nativeReady()) tag(getString(R.string.session_env_unsupported), Tone.DANGER)
+            else tag(getString(R.string.session_env_not_installed))
+            addRow(g, row(RootfsInstaller.DISTRO_NAME, "${RootfsInstaller.BUNDLED_VERSION} · proot",
+                icon = Icon.Kind.LAYERS, iconTone = Tone.ACCENT, titleWeight = 600, trailing = status, minHeightDp = 72))
         }
-        addRow(g, row("${RootfsInstaller.DISTRO_NAME} 13 · trixie", "${RootfsInstaller.BUNDLED_VERSION} · proot",
-            icon = Icon.Kind.LAYERS, iconTone = Tone.ACCENT, titleWeight = 600, trailing = status, minHeightDp = 72))
+        for (env in envs) {
+            val update = manager.envs.bundledUpdate(env)
+            val m = env.manifest
+            val subtitle = listOfNotNull(m.os?.prettyName, m.source.version.ifEmpty { null }, "proot").joinToString(" · ")
+            val status = if (update != null) tag(getString(R.string.session_env_update), Tone.ACCENT)
+            else tag(getString(R.string.session_env_installed))
+            addRow(g, row(env.name, subtitle, icon = Icon.Kind.LAYERS, iconTone = Tone.ACCENT, titleWeight = 600,
+                trailing = status, minHeightDp = 72, key = "row:env:${env.id}"))
+            addRow(g, row(getString(R.string.session_env_reset),
+                update?.let { getString(R.string.session_env_reset_to, it) },
+                icon = Icon.Kind.ALERT, key = "row:env_reset:${env.id}") { confirmReset(env) })
+        }
         addRow(g, row(getString(R.string.session_env_repair), icon = Icon.Kind.PULSE, trailing = repairStatusTag(), key = "row:env_repair") { push(Screen.REPAIR) })
         addRow(g, row("SSH", icon = Icon.Kind.KEY, todo = true))
     }
@@ -234,5 +247,25 @@ internal fun SettingsActivity.buildEnv(body: LinearLayout) {
     group(body).let { g ->
         addRow(g, row("Android Shell", icon = Icon.Kind.PROMPT, todo = true))
         addRow(g, row(getString(R.string.session_vm_avf), icon = Icon.Kind.CUBE, todo = true))
+    }
+}
+
+/** 重置环境：确认后回到主屏，由主屏关会话、重新解压（保留 /root）。 */
+private fun SettingsActivity.confirmReset(env: EnvStore.Env) {
+    confirm(
+        getString(R.string.session_env_reset_title, env.name),
+        getString(R.string.session_env_reset_msg),
+        getString(R.string.session_env_reset_action),
+        danger = true,
+    ) {
+        if (isFinishing) return@confirm
+        // 主屏只认进程内先登记过的请求
+        manager.requestReset(env.id)
+        startActivity(
+            android.content.Intent(this, dev.antty.MainActivity::class.java)
+                .setAction(dev.antty.MainActivity.ACTION_RESET_ENV)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP),
+        )
+        finish()
     }
 }
