@@ -8,6 +8,7 @@ import dev.antty.bridge.BridgeServer
 import dev.antty.bridge.HostExecutor
 import dev.antty.engine.NativeEngine
 import dev.antty.sandbox.EnvDoctor
+import dev.antty.sandbox.AnttyOverlay
 import dev.antty.sandbox.ProotCommand
 import dev.antty.sandbox.RootPath
 import dev.antty.sandbox.RootfsInstaller
@@ -168,8 +169,20 @@ class SessionManager private constructor(context: Context) {
 
     /** 环境还没装好时跳过，开会话时会再写。 */
     private fun rewriteEnvDoc() {
-        if (RootfsInstaller(dirs).isInstalled()) runCatching { EnvDoc.write(dirs.rootfs, approvals, userLang()) }
+        if (RootfsInstaller(dirs).isInstalled()) runCatching { overlay.writeAgentsMd(EnvDoc.text(dirs.rootfs, approvals, userLang())) }
     }
+
+    /** 绑到环境 /.antty 的目录。 */
+    private val overlay get() = AnttyOverlay(dirs.overlay)
+
+    /**
+     * 当前网络的 DNS（resolv.conf 用）。有的网络屏蔽公共 DNS，写死 1.1.1.1 会解析失败；拿不到时由 [AnttyOverlay] 退回公共 DNS。
+     */
+    private fun systemDns(): List<String> = runCatching {
+        val cm = appContext.getSystemService(android.net.ConnectivityManager::class.java)
+        val lp = cm.getLinkProperties(cm.activeNetwork) ?: return emptyList()
+        lp.dnsServers.mapNotNull { it.hostAddress?.substringBefore('%') }
+    }.getOrDefault(emptyList())
 
     /**
      * 一个终端会话：经典引擎持有 [session]，新引擎持有受锁保护的 native 引用计数句柄。
@@ -324,10 +337,13 @@ class SessionManager private constructor(context: Context) {
         dirs.ensure()
         // 设置目录绑到 ~/.config/antty，挂载点先建好（在根文件系统里解析，不跟着环境里的链接建到宿主别处）
         runCatching { RootPath.mkdirs(dirs.rootfs.toPath(), ProotCommand.CONFIG_DIR) }
+        // profile.d、apt.conf.d 里的绑定目标要在列目录时看得见：放空的挂载点（见 AnttyOverlay.ensureMountPoints）
+        runCatching { AnttyOverlay.ensureMountPoints(dirs.rootfs.toPath(), apt = ProotCommand.isDir(dirs, "/etc/apt")) }
         // 绑到 /dev/shm 的目录（在根文件系统旁边，见 ProotCommand.shmDir）
         ProotCommand.shmDir(dirs).mkdirs()
         val token = bridge.openSession(id)
-        EnvDoc.write(dirs.rootfs, approvals, userLang())
+        // /.antty：小脚本、profile、resolv.conf（当前网络的 DNS）、AGENTS.md，每次开会话都重写
+        overlay.write(AnttyOverlay.Content(EnvDoc.text(dirs.rootfs, approvals, userLang()), dns = systemDns()))
         return token
     }
 

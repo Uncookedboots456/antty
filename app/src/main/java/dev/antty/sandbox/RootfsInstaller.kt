@@ -22,6 +22,9 @@ import java.nio.file.StandardOpenOption
  * 同一个发行版直接搬到新环境的 /root；换了发行版（之前是 Alpine）就搬到新环境的 /root/alpine-home。
  * 每一步都能从中断里恢复，见 [recover]。
  *
+ * 解出来的根文件系统保持发行版原样：su/adb 小脚本、profile、resolv.conf、apt 设置、AGENTS.md
+ * 都由 [AnttyOverlay] 在宿主上生成、开会话时绑进去，这里一个文件都不写。
+ *
  * 只用 java.nio（不用 android.system.Os），可以在 JVM 上做单元测试。
  */
 class RootfsInstaller(private val dirs: SandboxDirs) {
@@ -54,7 +57,6 @@ class RootfsInstaller(private val dirs: SandboxDirs) {
                 }
             }
         }
-        prepare(staging)
 
         // 上一套环境（如果有）已经在 rootfs.old；新的换上去，再把主目录搬过来
         val rootfs = dirs.rootfs.toPath()
@@ -324,62 +326,6 @@ class RootfsInstaller(private val dirs: SandboxDirs) {
         return target
     }
 
-    /** 解完之后、换上去之前对新环境做的改动。都写在这里（而不是 build-rootfs.sh 里），好在 JVM 上测。 */
-    private fun prepare(root: Path) {
-        writeHostFiles(root)
-        writeAptConfig(root)
-        writeShims(root)
-    }
-
-    /**
-     * Docker 镜像里 resolv.conf、hosts、hostname 是空的（容器运行时会挂进来），这里自己写。
-     * /dev 不整个绑进来（见 ProotCommand），fd / stdin 这几个链接和 /dev/shm 的挂载点放在根文件系统里。
-     */
-    private fun writeHostFiles(root: Path) {
-        RootPath.writeText(root, "etc/resolv.conf", "nameserver 1.1.1.1\nnameserver 8.8.8.8\n")
-        RootPath.writeText(root, "etc/hosts", "127.0.0.1 localhost $HOSTNAME\n::1 localhost ip6-localhost ip6-loopback\n")
-        RootPath.writeText(root, "etc/hostname", "$HOSTNAME\n")
-        RootPath.mkdirs(root, "dev")
-        for ((name, link) in mapOf(
-            "fd" to "/proc/self/fd", "stdin" to "/proc/self/fd/0",
-            "stdout" to "/proc/self/fd/1", "stderr" to "/proc/self/fd/2",
-        )) RootPath.symlink(root, "dev/$name", link)
-        RootPath.mkdirs(root, "dev/shm")
-        RootPath.writeText(root, "etc/profile.d/antty.sh", PROFILE)
-    }
-
-    /**
-     * apt 在 proot 里：环境里的 root 是 proot 的假 root（进程仍是 App 的 uid），apt 下载时降权成 _apt
-     * 没有任何隔离作用，反而要靠 proot 模拟 setgroups / setresuid 再切回来的语义，容易出错，所以直接以（假）root 下载。
-     * 不启动服务（usr/sbin/policy-rc.d 返回 101）、dpkg 不 fsync（force-unsafe-io）这两条 Debian 的 Docker 镜像里已经有了。
-     */
-    private fun writeAptConfig(root: Path) {
-        if (!Files.isDirectory(RootPath.resolve(root, "etc/apt"), NOFOLLOW_LINKS)) return
-        RootPath.writeText(
-            root, "etc/apt/apt.conf.d/99antty-proot",
-            """
-            |// antty (written by RootfsInstaller): the root under proot is fake, so dropping apt to _apt is pointless; downloads run as the fake root
-            |APT::Sandbox::User "root";
-            |""".trimMargin(),
-        )
-    }
-
-    /**
-     * 审批放在桥接入口，不在命令字符串上做匹配：环境里的 su 和 adb 都是转给 antty 的小脚本，
-     * 无论是用户手敲、写进脚本还是 Agent 用 sh -c 调用，都会走到同一个桥接（画布 06 屏）。
-     *
-     * 用绝对路径也绕不开：Debian 自己的 /usr/bin/su 用 dpkg 本地转移（diversion）改名成 su.distrib，
-     * 原处放同样的小脚本，util-linux 升级时 dpkg 会把新版本装到 su.distrib，不会把小脚本覆盖掉。
-     * /usr/bin/adb 也预先转移：以后 `apt install adb` 装的真 adb 落在 adb.distrib。
-     * su.distrib 本身在 proot 里只能切换环境里的假用户，碰不到宿主。
-     */
-    private fun writeShims(root: Path) {
-        for (path in DIVERTED) divert(root, path)
-        for ((path, bridge) in SHIMS) {
-            RootPath.writeText(root, path, "#!/bin/sh\nexec /usr/local/bin/antty $bridge \"\$@\"\n", 0x1ED) // 0755
-        }
-    }
-
     companion object {
         /** 发行版的显示名：会话标签用它起名（「Debian」「Debian 2」…）。 */
         const val DISTRO_NAME = "Debian"
@@ -391,55 +337,6 @@ class RootfsInstaller(private val dirs: SandboxDirs) {
          */
         const val BUNDLED_VERSION = "debian-13.8-1"
         const val ASSET_PATH = "runtime/rootfs.tar.xz"
-
-        /** 环境里的主机名（/etc/hostname、/etc/hosts）。 */
-        const val HOSTNAME = "antty"
-
-        /** 转给 antty 的小脚本：环境里的路径 → 桥接名。 */
-        val SHIMS = linkedMapOf(
-            "/usr/local/bin/su" to "su",
-            "/usr/local/bin/adb" to "adb",
-            "/usr/bin/su" to "su",
-            "/usr/bin/adb" to "adb",
-        )
-
-        /** 用 dpkg 本地转移让出位置的路径（build-rootfs.sh 会检查 rootfs 里的 su 只在这些位置）。 */
-        val DIVERTED = listOf("/usr/bin/su", "/usr/bin/adb")
-
-        internal val PROFILE = """
-            |# antty (written by RootfsInstaller, overwritten when the environment is reinstalled): prompt and hints for login shells.
-            |# /etc/profile reads this after bash.bashrc, so this PS1 wins. Not exported: /bin/sh is dash, which does not understand \w.
-            |if [ -n "${'$'}{BASH_VERSION-}" ]; then
-            |  PS1='\w \$ '
-            |  # Debian slim is minimal (no vi, nano, curl). On a missing command, suggest installing it with apt; the command-not-found package takes over if installed.
-            |  if ! declare -F command_not_found_handle >/dev/null; then
-            |    command_not_found_handle() {
-            |      local pkg
-            |      case "${'$'}1" in
-            |        vi|vim|view) pkg=vim ;;
-            |        python|pip|pip3) pkg="python3 python3-pip" ;;
-            |        node|npm|npx) pkg="nodejs npm" ;;
-            |        ps|top|free) pkg=procps ;;
-            |        ping) pkg=iputils-ping ;;
-            |        ip) pkg=iproute2 ;;
-            |        *) pkg="${'$'}1" ;;
-            |      esac
-            |      printf 'bash: %s: command not found. Try: apt update && apt install -y %s\n' "${'$'}1" "${'$'}pkg" >&2
-            |      return 127
-            |    }
-            |  fi
-            |else
-            |  PS1='$ '
-            |fi
-            |# Hints only for interactive shells: agents often run bash -lc 'command' (a non-interactive login shell), and the hints would mix into the command output
-            |case "${'$'}-" in *i*)
-            |  if [ -z "${'$'}{ANTTY_QUIET-}" ]; then
-            |    [ -f "${'$'}HOME/AGENTS.md" ] && echo "antty: see ~/AGENTS.md for this environment; bridge commands: antty --help"
-            |    [ -d "${'$'}HOME/${oldHomeName("alpine")}" ] && echo "antty: the home directory from before Debian is in ~/${oldHomeName("alpine")}"
-            |  fi
-            |esac
-            |true
-            |""".trimMargin()
 
         /** 同发行版升级前导出的旧已安装包清单文件名（位于新 `/root` 下）。 */
         const val UPGRADED_PACKAGES_FILE = "antty-upgraded-packages.txt"
@@ -545,27 +442,6 @@ class RootfsInstaller(private val dirs: SandboxDirs) {
             return packages.entries
                 .sortedBy { it.key }
                 .map { InstalledPackage(it.key, it.value) }
-        }
-
-        /**
-         * 给 dpkg 登记一条本地转移：[path] 改名成 [path].distrib，以后这个包装到 [path] 的文件都改装到 .distrib。
-         * 已经登记过就不动。没有 dpkg（不是 Debian 系）时什么也不做。
-         */
-        internal fun divert(root: Path, path: String) {
-            val dpkg = RootPath.resolve(root, "var/lib/dpkg")
-            if (!Files.isDirectory(dpkg, NOFOLLOW_LINKS)) return
-            val file = dpkg.resolve("diversions")
-            val text = if (Files.isRegularFile(file, NOFOLLOW_LINKS)) String(Files.readAllBytes(file)) else ""
-            val records = text.split('\n').dropLastWhile { it.isEmpty() }.chunked(3)
-            if (records.any { it.firstOrNull() == path }) return
-            val real = RootPath.resolve(root, path, followLast = false, create = true)
-            val diverted = real.resolveSibling(real.fileName.toString() + ".distrib")
-            if (Files.exists(real, NOFOLLOW_LINKS)) {
-                RootPath.deleteTree(diverted)
-                Files.move(real, diverted)
-            }
-            val sep = if (text.isEmpty() || text.endsWith("\n")) "" else "\n"
-            RootPath.writeText(root, "var/lib/dpkg/diversions", "$text$sep$path\n$path.distrib\n:\n")
         }
     }
 }

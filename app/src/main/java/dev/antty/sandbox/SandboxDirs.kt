@@ -30,11 +30,14 @@ class SandboxDirs(
     /** 记录已安装的运行环境版本；和 [RootfsInstaller.BUNDLED_VERSION] 不同时重新解压。 */
     val installedMarker: File get() = File(root, "installed-version")
 
+    /** 绑到环境里 /.antty 的目录（[AnttyOverlay]），放在根文件系统旁边，不在里面。 */
+    val overlay: File get() = File(root, "antty")
+
     fun lib(name: String): File = File(nativeDir, name)
 
     val proot: File get() = lib("libproot.so")
     val prootLoader: File get() = lib("libproot_loader.so")
-    /** 静态链接的 antty 命令，绑到环境里的 /usr/local/bin/antty。 */
+    /** 静态链接的 antty 命令，绑到环境里的 /.antty/bin/antty。 */
     val anttyCli: File get() = lib("libantty.so")
 
     /** 原生程序都在才算这台设备能跑 Linux 环境（目前只有 arm64 版本）。 */

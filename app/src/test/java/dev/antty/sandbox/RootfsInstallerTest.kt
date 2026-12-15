@@ -92,40 +92,27 @@ class RootfsInstallerTest {
         // 硬链接解成一份副本
         assertEquals("perl", f("usr/bin/perl5.40.1").readText())
         assertTrue(f("usr/bin/perl5.40.1").canExecute())
-        // 设备文件跳过；/dev 里的链接和 shm 挂载点由安装器放
+        // 设备文件跳过
         assertFalse(f("dev/null").exists())
-        assertEquals("/proc/self/fd", Files.readSymbolicLink(f("dev/fd").toPath()).toString())
-        assertTrue(f("dev/shm").isDirectory)
-        // resolv.conf 原来是指向 /run 的链接：换成普通文件，不顺着链接写
-        assertFalse(Files.isSymbolicLink(f("etc/resolv.conf").toPath()))
-        assertTrue("nameserver" in f("etc/resolv.conf").readText())
-        assertEquals("antty\n", f("etc/hostname").readText())
-        assertTrue("APT::Sandbox::User \"root\";" in f("etc/apt/apt.conf.d/99antty-proot").readText())
-        assertTrue("PS1='\\w \\$ '" in f("etc/profile.d/antty.sh").readText())
+        // 根文件系统保持原样：resolv.conf、hostname、apt 设置、profile、小脚本都在 /.antty 里绑进去（AnttyOverlay）
+        assertEquals("/run/systemd/resolve/stub-resolv.conf", Files.readSymbolicLink(f("etc/resolv.conf").toPath()).toString())
+        assertEquals("", f("etc/hostname").readText())
+        assertFalse(f("etc/apt/apt.conf.d/99antty-proot").exists())
+        assertFalse(f("etc/profile.d/antty.sh").exists())
+        assertFalse(f("dev/fd").exists())
         // 0555 的目录照样能写进去（自己总有 rwx）
         assertTrue(f("proc").canWrite())
         assertFalse(File(dirs.root, "rootfs.staging").exists())
         assertFalse(File(dirs.root, "rootfs.old").exists())
     }
 
-    @Test fun divertsSuAndInstallsShims() {
+    /** 发行版自己的 su 不动：不做 dpkg 转移，也不在 rootfs 里放小脚本。 */
+    @Test fun leavesDistroSuAlone() {
         install(debianLike())
-        // Debian 的 su 改名成 su.distrib，原处和 /usr/local/bin 都是转给 antty 的小脚本
-        assertEquals("real su", f("usr/bin/su.distrib").readText())
-        for ((path, bridge) in RootfsInstaller.SHIMS) {
-            val shim = f(path.removePrefix("/"))
-            assertEquals(path, "#!/bin/sh\nexec /usr/local/bin/antty $bridge \"\$@\"\n", shim.readText())
-            assertTrue(path, shim.canExecute())
-        }
-        assertEquals(
-            "/lib64\n/.lib64.usr-is-merged\nbase-files\n" +
-                "/usr/bin/su\n/usr/bin/su.distrib\n:\n" +
-                "/usr/bin/adb\n/usr/bin/adb.distrib\n:\n",
-            f("var/lib/dpkg/diversions").readText(),
-        )
-        // 再登记一次不会重复
-        RootfsInstaller.divert(dirs.rootfs.toPath(), "/usr/bin/su")
-        assertEquals(1, f("var/lib/dpkg/diversions").readText().split("\n").count { it == "/usr/bin/su" })
+        assertEquals("real su", f("usr/bin/su").readText())
+        assertFalse(f("usr/bin/su.distrib").exists())
+        assertFalse(f("usr/local/bin/su").exists())
+        assertFalse("/usr/bin/su" in f("var/lib/dpkg/diversions").readText())
     }
 
     @Test fun followsSymlinksInsideRootOnly() {
@@ -431,20 +418,5 @@ class RootfsInstallerTest {
         assertTrue("\njq\n" in text)
         assertTrue("\nripgrep\n" in text)
         assertFalse("不应读到新 rootfs 的 status", "new-only-pkg" in text)
-    }
-
-    @Test fun profileIsShellNeutral() {
-        val p = RootfsInstaller.PROFILE
-        assertFalse("不 export PS1：dash 认不得 \\w", "export PS1" in p)
-        assertTrue("~/alpine-home" in p)
-        assertTrue("command_not_found_handle" in p)
-    }
-
-    @Test fun profileBannerOnlyForInteractiveShells() {
-        val p = RootfsInstaller.PROFILE
-        val gate = p.indexOf("case \"\$-\" in *i*)")
-        assertTrue("提示要放在交互式判断里", gate >= 0)
-        assertTrue("bash -lc 不应打印提示", p.indexOf("antty: see ~/AGENTS.md") > gate)
-        assertTrue(p.lastIndexOf("esac") > p.indexOf("antty: see ~/AGENTS.md"))
     }
 }

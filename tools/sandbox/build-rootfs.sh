@@ -97,16 +97,9 @@ tar -xzpf dl/rootfs.tar.gz -C tree --no-same-owner --exclude='./dev/*' --exclude
 find tree/dev -mindepth 1 -delete 2>/dev/null || true
 
 # ---------- 检查 ----------
-# 这里不改 rootfs 的内容：resolv.conf、apt 设置、su/adb 小脚本、dpkg 转移等都由 RootfsInstaller 在设备上
-# 解压时写（那边有 JVM 单元测试，换 rootfs 也不会漏）。这里只检查它依赖的前提。
-#
-# su 必须全部经过桥接（CLAUDE.md「安全底线」2）：RootfsInstaller 把 Debian 的 /usr/bin/su 用 dpkg 本地转移
-# 改名成 su.distrib，再在原处放转给 antty 的小脚本（RootfsInstaller.DIVERTED）。这里确认 su 只在这个位置，
-# 出现新位置就停下，免得升级 Debian 后多出一条绕过桥接的路径。
-# （只看可执行文件和符号链接；/etc/pam.d/su、补全脚本这类同名文件不算。）
-SU_PATHS="$(cd tree && find . \( -name su -o -name 'su.*' -o -name sudo -o -name doas \) \( -type l -o -type f -perm /111 \) \
-	| sed 's|^\./||' | sort | tr '\n' ' ')"
-[ "$SU_PATHS" = "usr/bin/su " ] || die "su 的位置和 RootfsInstaller.DIVERTED 不一致：$SU_PATHS"
+# 这里不改 rootfs 的内容，设备上也不改：su/adb 小脚本、profile、resolv.conf、apt 设置都由 App 生成在 /.antty 里、
+# 开会话时用 proot 绑进去（AnttyOverlay）。环境里发行版自己的 su 只能切换 proot 里的假用户，碰不到宿主，
+# 不需要在这里检查它的位置（安全靠桥接，不靠环境里的文件）。这里只检查运行依赖的前提。
 [ -L tree/bin ] && [ "$(readlink tree/bin)" = usr/bin ] || die "不是 merged-usr（bin 应该是指向 usr/bin 的符号链接）"
 [ -x tree/bin/bash ] || die "没有 /bin/bash"
 

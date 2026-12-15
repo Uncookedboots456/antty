@@ -34,35 +34,33 @@ class EnvDocTest {
         assertTrue(doc, "move things out as needed.\n\n# Bridge" in doc)
     }
 
-    /** 环境里把 ~/AGENTS.md 或 /root 换成指向宿主路径的链接，App 也不会写到根文件系统外面。 */
-    @Test fun writeStaysInsideRootfs() {
+    /** AGENTS.md 不再写进根文件系统；旧主目录在不在照样能查出来，/root 是指向宿主的链接时不跟着出去查。 */
+    @Test fun textDoesNotWriteRootfs() {
         val rootfs = tmp.newFolder("rootfs")
-        val outside = tmp.newFile("outside.txt").apply { writeText("keep") }
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         try {
             val approvals = ApprovalCenter(scope)
             File(rootfs, "root").mkdirs()
-            Files.createSymbolicLink(File(rootfs, "root/AGENTS.md").toPath(), outside.toPath())
-            EnvDoc.write(rootfs, approvals)
-            assertEquals("keep", outside.readText())
-            assertFalse(Files.isSymbolicLink(File(rootfs, "root/AGENTS.md").toPath()))
-            assertTrue("# Environment" in File(rootfs, "root/AGENTS.md").readText())
+            assertTrue("# Environment" in EnvDoc.text(rootfs, approvals))
+            assertFalse(File(rootfs, "root/AGENTS.md").exists())
 
-            // /root 是绝对链接：按环境里的意思解析到 rootfs/home/x，而不是宿主的 /home/x
+            File(rootfs, "root/alpine-home").mkdirs()
+            assertTrue("`~/alpine-home`" in EnvDoc.text(rootfs, approvals))
+
+            // /root 是绝对链接：按环境里的意思解析，宿主上同名的目录不算
+            File(tmp.root, "elsewhere/alpine-home").mkdirs()
             File(rootfs, "root").deleteRecursively()
             Files.createSymbolicLink(File(rootfs, "root").toPath(), Paths.get(tmp.root.path + "/elsewhere"))
-            EnvDoc.write(rootfs, approvals)
-            assertFalse(File(tmp.root, "elsewhere").exists())
-            assertTrue(File(rootfs, tmp.root.path.removePrefix("/") + "/elsewhere/AGENTS.md").isFile)
-
-            // 搬进来的旧主目录会写进说明
-            File(rootfs, "root").delete()
-            File(rootfs, "root/alpine-home").mkdirs()
-            EnvDoc.write(rootfs, approvals)
-            assertTrue("`~/alpine-home`" in File(rootfs, "root/AGENTS.md").readText())
+            assertFalse("`~/alpine-home`" in EnvDoc.text(rootfs, approvals))
         } finally {
             scope.cancel()
         }
+    }
+
+    @Test fun pointsAgentsAtPathSu() {
+        val doc = EnvDoc.render(300, ApprovalCenter.Remembered())
+        assertTrue(doc, "/.antty/bin" in doc)
+        assertTrue(doc, "Do not call `/usr/bin/su` directly" in doc)
     }
 
     @Test fun listsRememberedGrants() {

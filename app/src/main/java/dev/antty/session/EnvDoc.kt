@@ -10,7 +10,7 @@ import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 
 /**
- * 生成环境里的 ~/AGENTS.md：告诉 Agent（和人）这是什么环境、有哪些桥接、被拦下时该怎么做（画布 10 屏）。
+ * 生成环境里的 ~/AGENTS.md（实际文件在 /.antty/AGENTS.md）：告诉 Agent（和人）这是什么环境、有哪些桥接、被拦下时该怎么做（画布 10 屏）。
  * 它只是说明，真正的拦截永远在桥接上：Agent 读错或不读这份文件，安全性都不受影响。
  * 给 Agent 看的文字固定英文（不跟 App 语言），只有开头的「用户语言」一行跟着变。
  */
@@ -19,15 +19,13 @@ object EnvDoc {
     private val OLD_HOME = RootfsInstaller.oldHomeName("alpine")
 
     /**
-     * 写 ~/AGENTS.md。主目录在环境里，环境里的进程能把它或 AGENTS.md 换成链接：
-     * 路径按根文件系统解析，AGENTS.md 本身不跟随链接（见 [RootPath]）。
+     * 生成 AGENTS.md 的全文。它写在 [dev.antty.sandbox.AnttyOverlay] 里、绑到环境的 ~/AGENTS.md，不写进根文件系统。
      * [userLang] 是用户界面语言的 BCP 47 标签（en / zh-Hans / zh-Hant）。
      */
-    fun write(rootfs: File, approvals: ApprovalCenter, userLang: String = "en") {
-        val root = rootfs.toPath()
-        val home = RootPath.mkdirs(root, ProotCommand.HOME)
-        val oldHome = OLD_HOME.takeIf { Files.isDirectory(home.resolve(it), NOFOLLOW_LINKS) }?.let { "~/$it" }
-        RootPath.writeText(root, "${ProotCommand.HOME}/AGENTS.md", render(approvals.timeoutSec, approvals.remembered.value, oldHome, userLang))
+    fun text(rootfs: File, approvals: ApprovalCenter, userLang: String = "en"): String {
+        val home = runCatching { RootPath.resolve(rootfs.toPath(), ProotCommand.HOME) }.getOrNull()
+        val oldHome = OLD_HOME.takeIf { home != null && Files.isDirectory(home.resolve(it), NOFOLLOW_LINKS) }?.let { "~/$it" }
+        return render(approvals.timeoutSec, approvals.remembered.value, oldHome, userLang)
     }
 
     /** 语言标签 → 英文语言名（给 Agent 看，固定英文，不进资源）。 */
@@ -52,7 +50,8 @@ object EnvDoc {
         |- su   runs through the host's su. High risk: the user must approve every time, it cannot be remembered, and the host's su manager asks once more
         |- adb  not implemented yet
         |
-        |Just run `su -c 'command'` or `adb ...` and it goes through the bridge; `antty su <command>` works too. Absolute paths such as `/usr/bin/su` reach the same bridge.
+        |Just run `su -c 'command'` or `adb ...` and it goes through the bridge; `antty su <command>` works too. `su` and `adb` resolve to `/.antty/bin`, which is first on PATH.
+        |Do not call `/usr/bin/su` directly: it may be the distribution's own su, which only switches between fake users inside proot and gives no Android privileges.
         |`su -c` takes exactly one argument: quote the whole command.
         |
         |# When a request is held

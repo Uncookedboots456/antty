@@ -16,7 +16,8 @@ import kotlin.math.abs
  * 以后加 chroot 加速时（需要真 Root），进入后必须立刻降成普通用户，见 CLAUDE.md 的「安全底线」。
  */
 object ProotCommand {
-    const val PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    /** /.antty/bin 在最前：su、adb 先找到转给桥接的小脚本（见 [AnttyOverlay]）。 */
+    const val PATH = "${AnttyOverlay.GUEST_BIN}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
     const val HOME = "/root"
     /** 环境里看到的设置目录，和 SettingsStore.ENV_CONFIG_DIR 一致。 */
     const val CONFIG_DIR = "$HOME/.config/antty"
@@ -34,6 +35,16 @@ object ProotCommand {
      */
     fun shmDir(dirs: SandboxDirs): File = File(dirs.root, "shm")
 
+    internal fun isDir(dirs: SandboxDirs, path: String): Boolean =
+        runCatching { Files.isDirectory(RootPath.resolve(dirs.rootfs.toPath(), path)) }.getOrDefault(false)
+
+    /** 老版本写进 rootfs 的小脚本还在（内容是转给 /usr/local/bin/antty）。 */
+    internal fun hasLegacyShims(dirs: SandboxDirs): Boolean = runCatching {
+        val f = RootPath.resolve(dirs.rootfs.toPath(), "/usr/local/bin/su", followLast = false)
+        Files.isRegularFile(f, java.nio.file.LinkOption.NOFOLLOW_LINKS) && Files.size(f) < 4096 &&
+            "/usr/local/bin/antty" in String(Files.readAllBytes(f))
+    }.getOrDefault(false)
+
     /** 登录 shell：Debian 有 bash 就用 bash，没有（被删了）退回 /bin/sh（dash）。 */
     fun loginShell(dirs: SandboxDirs): String =
         if (runCatching { Files.isRegularFile(RootPath.resolve(dirs.rootfs.toPath(), "/bin/bash")) }.getOrDefault(false)) "/bin/bash"
@@ -45,13 +56,24 @@ object ProotCommand {
      */
     fun args(dirs: SandboxDirs, shell: String = loginShell(dirs), exists: (String) -> Boolean = { File(it).exists() }): Array<String> =
         buildList {
+            fun bind(host: String, guest: String) = addAll(listOf("-b", "$host:$guest"))
             add("proot")
             addAll(listOf("--kill-on-exit", "--link2symlink", "-0", "-r", dirs.rootfs.path))
+            // 环境的 /dev 是 /.antty 里的 dev 目录（fd、stdin… 的链接和挂载点，见 AnttyOverlay），设备节点再一个个绑上去
+            bind(File(dirs.overlay, "dev").path, "/dev")
             DEVICE_BINDS.filter(exists).forEach { addAll(listOf("-b", it)) }
             addAll(listOf("-b", "/proc", "-b", "/sys"))
-            addAll(listOf("-b", "${shmDir(dirs).path}:/dev/shm"))
+            bind(shmDir(dirs).path, "/dev/shm")
+            // antty 放进环境的东西都在 /.antty（见 AnttyOverlay），rootfs 一个文件都不写
+            val o = dirs.overlay
+            bind(o.path, AnttyOverlay.GUEST_DIR)
             // antty 命令从 nativeLibraryDir 绑进来：数据目录里的副本不能执行
-            addAll(listOf("-b", "${dirs.anttyCli.path}:/usr/local/bin/antty"))
+            bind(dirs.anttyCli.path, AnttyOverlay.GUEST_ANTTY)
+            // 老版本在 rootfs 里写过转给 /usr/local/bin/antty 的小脚本（/usr/bin/su 等），那里也绑一份，老脚本照样能用
+            if (hasLegacyShims(dirs)) bind(dirs.anttyCli.path, "/usr/local/bin/antty")
+            for ((guest, file) in AnttyOverlay.ETC_BINDS) bind(File(o, file).path, guest)
+            if (isDir(dirs, "/etc/apt")) bind(File(o, AnttyOverlay.APT_FILE).path, AnttyOverlay.APT_GUEST)
+            bind(File(o, "AGENTS.md").path, "$HOME/AGENTS.md")
             // 普通设置（外观、终端、键盘）绑进来，人可以在终端里改；审批相关的设置在 App 私有目录，不绑
             addAll(listOf("-b", "${dirs.config.path}:$CONFIG_DIR"))
             addAll(listOf("-w", HOME))
