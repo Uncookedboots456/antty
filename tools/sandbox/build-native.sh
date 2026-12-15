@@ -5,7 +5,7 @@
 #   libantty.so         环境里的 antty 桥接命令(GPL-3.0-or-later),静态链接,在 Alpine/Debian 里都能直接跑
 #
 # 本脚本改编自 Mika(https://github.com/wangzan101/mika,Apache-2.0)的 tools/sandbox/build-native.sh,
-# patches/ 下的四个 PRoot 补丁也来自 Mika,跟随 PRoot 的 GPL-2.0-or-later。
+# patches/ 下的 proot-0001~0004 补丁来自 Mika，proot-0005 及之后为 antty 新增，均跟随 PRoot 的 GPL-2.0-or-later。
 #
 # 用法:tools/sandbox/build-native.sh [--check]
 #   --check  只重编并与仓库里的产物比较 SHA-256,不一致退出 1(不覆盖仓库文件)

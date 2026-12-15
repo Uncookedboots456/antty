@@ -10,7 +10,8 @@ Mika — https://github.com/wangzan101/mika
   Adapted: the PRoot argument set, nativeLibraryDir execution approach and time-zone mapping
   (app/src/main/java/dev/antty/sandbox), the bridge socket design (app/src/main/java/dev/antty/bridge),
   tools/sandbox/build-native.sh and tools/sandbox/sources.lock.
-  The files in tools/sandbox/patches/ are Mika's patches to PRoot and follow PRoot's license.
+  The files tools/sandbox/patches/proot-0001 through proot-0004 are Mika's patches to PRoot
+  (proot-0005 and later are antty's own patches); all PRoot patches follow PRoot's license.
 
 PRoot — https://github.com/proot-me/proot
   GPL-2.0-or-later (licenses/GPL-2.0.txt). Built from source by tools/sandbox/build-native.sh.

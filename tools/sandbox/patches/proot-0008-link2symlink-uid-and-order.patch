@@ -1,0 +1,59 @@
+修复 link2symlink 与 fake_id0 扩展链序及 stat 写回覆盖 uid/gid 的问题：
+
+1. 将 extension.c 中 new_extension() 的 LIST_INSERT_HEAD 改为尾插保序，
+   使初始化注册顺序（--link2symlink 先于 -0）及每次 fork 的 inherit_extensions()
+   均严格保持一致，不再随 fork 深度奇偶交替反转，确保 SYSCALL_EXIT_END 阶段
+   始终先执行 link2symlink 再执行 fake_id0。
+2. 在 link2symlink.c 的 stat/lstat/newfstatat 写回路径增加双保险：写回整块
+   finalStat 前先读取 tracee 原 struct stat，若 st_uid/st_gid 已被前置扩展
+   伪造，予以保留，避免暴露宿主 uid/gid。
+
+--- a/src/extension/extension.c
++++ b/src/extension/extension.c
+@@ -69,8 +69,15 @@
+ 		return NULL;
+ 	extension->callback = callback;
+ 
+-	/* Attach it to its tracee. */
+-	LIST_INSERT_HEAD(tracee->extensions, extension, link);
++	/* 尾插保序：确保初始注册顺序与 fork 继承链表始终一致，避免每次 fork 反转扩展顺序 */
++	if (LIST_EMPTY(tracee->extensions)) {
++		LIST_INSERT_HEAD(tracee->extensions, extension, link);
++	} else {
++		Extension *last = LIST_FIRST(tracee->extensions);
++		while (LIST_NEXT(last, link) != NULL)
++			last = LIST_NEXT(last, link);
++		LIST_INSERT_AFTER(last, extension, link);
++	}
+ 	talloc_set_destructor(extension, remove_extension);
+ 
+ 	return extension;
+--- a/src/extension/link2symlink/link2symlink.c
++++ b/src/extension/link2symlink/link2symlink.c
+@@ -395,9 +395,23 @@
+ 		else
+ 			sysarg_stat = SYSARG_2;
+ 
+-		status = write_data(tracee, peek_reg(tracee, ORIGINAL,  sysarg_stat), &finalStat, sizeof(finalStat));
+-		if (status < 0)
+-			return status;
++		{
++			word_t stat_addr = peek_reg(tracee, ORIGINAL, sysarg_stat);
++			struct stat curStat;
++
++			/* 双保险：若 fake_id0 先于 link2symlink 执行并已改写 st_uid/st_gid，
++			 * 覆盖写回整块 struct stat 前保留已伪造的 uid/gid。 */
++			if (read_data(tracee, &curStat, stat_addr, sizeof(curStat)) == 0) {
++				if (curStat.st_uid != getuid() && finalStat.st_uid == getuid())
++					finalStat.st_uid = curStat.st_uid;
++				if (curStat.st_gid != getgid() && finalStat.st_gid == getgid())
++					finalStat.st_gid = curStat.st_gid;
++			}
++
++			status = write_data(tracee, stat_addr, &finalStat, sizeof(finalStat));
++			if (status < 0)
++				return status;
++		}
+ 
+ 		return 0;
+ 	}

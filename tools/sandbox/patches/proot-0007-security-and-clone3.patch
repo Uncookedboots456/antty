@@ -1,0 +1,128 @@
+安全加固与 Android 17 clone3 兼容性补丁：
+
+1. 在 launch_process() 成功返回后、event_loop() 之前对 PRoot 父进程调用
+   prctl(PR_SET_DUMPABLE, 0)，防止同 UID 容器内非 root 进程读取 PRoot
+   自身的 /proc/<pid>/maps|mem 或访问其内存，同时避免 fork 出的首个 tracee
+   继承 dumpable=0 导致 execve 前读取参数失败。
+2. 修复 tracee/mem.c 中 read_data()/read_string() 回退 ptrace(PTRACE_PEEKDATA)
+   前未清 errno 导致残留 EPERM 误判为 -EFAULT 的上游隐患（同时兼容容器内主动
+   调用 PR_SET_DUMPABLE=0 的进程如 ssh-agent）。
+3. 将 process_vm_readv / process_vm_writev 加入 seccomp 过滤并在
+   translate_syscall_enter 中直接返回 -EPERM 拦截，阻断跨进程内存探测与篡改。
+4. 定义 arm64 clone3 (435) 并加入 seccomp 过滤，在 translate_syscall_enter 中
+   直接返回 -ENOSYS，避免 Android 17 seccomp 放行后返回 EINVAL，让 glibc 2.41
+   安全回退到 clone。
+
+--- a/src/cli/cli.c
++++ b/src/cli/cli.c
+@@ -31,6 +31,7 @@
+ #include <unistd.h>        /* getpid(2),  */
+ #include <errno.h>         /* errno(3), */
+ #include <limits.h>        /* INT_MAX, */
++#include <sys/prctl.h>     /* prctl(2), PR_SET_DUMPABLE, */
+ 
+ /* execinfo.h is GNU extension, disable it not using glibc */
+ #if defined(__GLIBC__)
+@@ -480,6 +481,9 @@
+ 		goto error;
+ 	}
+ 
++	/* 禁止同 UID 容器内进程读取 PRoot 自身的 /proc/<pid>/maps|mem 或通过 process_vm_* 访问内存 */
++	(void) prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
++
+ 	/* Start tracing the first tracee and all its children.  */
+ 	exit(event_loop());
+ 
+--- a/src/tracee/mem.c
++++ b/src/tracee/mem.c
+@@ -229,6 +229,7 @@
+ 
+ 	/* Copy one word by one word, except for the last one. */
+ 	for (i = 0; i < nb_full_words; i++) {
++		errno = 0;
+ 		word = ptrace(PTRACE_PEEKDATA, tracee->pid, src + i, NULL);
+ 		if (errno != 0) {
+ 			note(tracee, WARNING, SYSTEM, "ptrace(PEEKDATA)");
+@@ -243,6 +244,7 @@
+ 	/* Copy the bytes from the last word carefully since we have
+ 	 * to not overwrite the bytes lying beyond @dest_tracer. */
+ 
++	errno = 0;
+ 	word = ptrace(PTRACE_PEEKDATA, tracee->pid, src + i, NULL);
+ 	if (errno != 0) {
+ 		note(tracee, WARNING, SYSTEM, "ptrace(PEEKDATA)");
+@@ -356,6 +358,7 @@
+ 
+ 	/* Copy one word by one word, except for the last one. */
+ 	for (i = 0; i < nb_full_words; i++) {
++		errno = 0;
+ 		word = ptrace(PTRACE_PEEKDATA, tracee->pid, src + i, NULL);
+ 		if (errno != 0)
+ 			return -EFAULT;
+@@ -372,6 +375,7 @@
+ 	/* Copy the bytes from the last word carefully since we have
+ 	 * to not overwrite the bytes lying beyond @dest_tracer. */
+ 
++	errno = 0;
+ 	word = ptrace(PTRACE_PEEKDATA, tracee->pid, src + i, NULL);
+ 	if (errno != 0)
+ 		return -EFAULT;
+ 
+--- a/src/syscall/enter.c
++++ b/src/syscall/enter.c
+@@ -470,6 +470,18 @@
+ 		status = -ENOSYS;
+ 		break;
+ 
++	/* Android 17 seccomp 放行 clone3 并返回 EINVAL 而非 ENOSYS，
++	 * 拦截并返回 -ENOSYS 让 glibc 2.41 确定性回退到 clone。 */
++	case PR_clone3:
++		status = -ENOSYS;
++		break;
++
++	/* 禁止容器内进程通过跨进程内存读写探测或篡改 PRoot 及其他进程 */
++	case PR_process_vm_readv:
++	case PR_process_vm_writev:
++		status = -EPERM;
++		break;
++
+ 	case PR_inotify_add_watch:
+ 		flags = peek_reg(tracee, CURRENT, SYSARG_3);
+ 
+--- a/src/syscall/seccomp.c
++++ b/src/syscall/seccomp.c
+@@ -340,6 +340,7 @@
+ 	{ PR_chown,		0 },
+ 	{ PR_chown32,		0 },
+ 	{ PR_chroot,		0 },
++	{ PR_clone3,		0 },
+ 	{ PR_connect,		0 },
+ 	{ PR_creat,		0 },
+ 	{ PR_execve,		FILTER_SYSEXIT },
+@@ -379,6 +380,8 @@
+ 	{ PR_pivot_root,	0 },
+ 	{ PR_prctl, 		0 },
+ 	{ PR_prlimit64,		FILTER_SYSEXIT },
++	{ PR_process_vm_readv,	0 },
++	{ PR_process_vm_writev,	0 },
+ 	{ PR_ptrace,		FILTER_SYSEXIT },
+ 	{ PR_readlink,		FILTER_SYSEXIT },
+ 	{ PR_readlinkat,	FILTER_SYSEXIT },
+--- a/src/syscall/sysnums-arm64.h
++++ b/src/syscall/sysnums-arm64.h
+@@ -269,6 +269,7 @@
+ 	[ 428 ] = PR_open_tree,
+ 	[ 429 ] = PR_move_mount,
+ 	[ 433 ] = PR_fspick,
++	[ 435 ] = PR_clone3,
+ 	[ 437 ] = PR_openat2,
+ 	[ 439 ] = PR_faccessat2,
+ 	[ 442 ] = PR_mount_setattr,
+--- a/src/syscall/sysnums.list
++++ b/src/syscall/sysnums.list
+@@ -446,3 +446,4 @@
+ SYSNUM(open_tree_attr)
+ SYSNUM(file_getattr)
+ SYSNUM(file_setattr)
++SYSNUM(clone3)
+
