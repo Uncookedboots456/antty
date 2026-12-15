@@ -1,10 +1,12 @@
 # 新终端引擎（2026-12-09 定，见 CLAUDE.md「终端引擎」）：libghostty-vt 做内核，Rust 写渲染和胶水。
 #   ghostty-vt-sys  libghostty-vt 的 FFI 绑定（bindings.rs 由 tools/terminal/gen-bindings.sh 生成后提交）
-#   antty-term      安全封装：终端、渲染快照；以后加 PTY。不依赖 Android
+#   antty-proc      fork / exec 小工具（PTY 和桥接共用，可以带身份 exec），不依赖 libghostty
+#   antty-term      安全封装：终端、渲染快照、PTY。不依赖 Android
+#   antty-host      桥接在宿主上起命令的 JNI，编成 libantty_host.so（App 和特权 helper 进程都加载）
 #   antty-android   JNI 入口，编成 libantty_engine.so
 [workspace]
 resolver = "3"
-members = ["crates/ghostty-vt-sys", "crates/antty-term", "crates/antty-render", "crates/antty-android", "crates/antty-desktop"]
+members = ["crates/ghostty-vt-sys", "crates/antty-proc", "crates/antty-term", "crates/antty-render", "crates/antty-android", "crates/antty-host", "crates/antty-desktop"]
 
 [workspace.package]
 edition = "2024"

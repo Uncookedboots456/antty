@@ -93,7 +93,6 @@ dependencies = [
  "glow",
  "glutin",
  "jni-sys 0.4.1",
- "libc",
  "log",
  "ndk",
  "raw-window-handle",
@@ -114,6 +113,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "antty-host"
+version = "0.1.0"
+dependencies = [
+ "antty-proc",
+ "jni-sys 0.4.1",
+ "libc",
+]
+
+[[package]]
+name = "antty-proc"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "antty-render"
 version = "0.1.0"
 dependencies = [
@@ -127,6 +142,7 @@ dependencies = [
 name = "antty-term"
 version = "0.1.0"
 dependencies = [
+ "antty-proc",
  "ghostty-vt-sys",
  "libc",
 ]

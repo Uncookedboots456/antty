@@ -1,0 +1,17 @@
+[package]
+name = "antty-host"
+version = "0.1.0"
+description = "桥接在宿主上起命令的 JNI（dev.antty.bridge.HostProcess），App 进程和特权 helper 进程都加载"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "antty_host"
+crate-type = ["cdylib"]
+
+[dependencies]
+antty-proc = { path = "../antty-proc" }
+jni-sys = "0.4.1"
+libc = "0.2.191"

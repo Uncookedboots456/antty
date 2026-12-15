@@ -10,7 +10,8 @@ import java.io.IOException
 
 /**
  * 宿主上的一个进程，它的 0 / 1 / 2 就是环境里调用方经 SCM_RIGHTS 交来的三个 fd（见 [Stdio]）。
- * 原生部分是 libantty_engine.so 里的 `antty_term::Child`：fork 之后只做异步信号安全的调用，开新会话、接好 fd 再 exec。
+ * 原生部分是 libantty_host.so 里的 `antty_proc::Child`：fork 之后只做异步信号安全的调用，开新会话、接好 fd、
+ * 需要时换身份（[Credentials]），再 exec。这个 so 很小、不带终端引擎，特权 helper 进程也加载它（见 [load]）。
  *
  * 不用 ProcessBuilder 加线程搬数据：搬标准输入的线程会一直卡在调用方终端的 read 上，命令结束后还会偷走用户敲的下一行；
  * 子进程没读的输入也会被预先读走丢掉。把 fd 直接交给子进程，背压、终端语义、二进制都是原样的。
@@ -45,17 +46,48 @@ class HostProcess private constructor(private val handle: Long) {
         if (reaped) null else block(pid)
     }
 
+    /** exec 之前换成的身份（root helper 把 adb 命令降到 shell）。顺序 setgroups → setresgid → setresuid，失败不 exec。 */
+    data class Credentials(val uid: Int, val gid: Int, val groups: List<Int>)
+
     companion object {
-        init {
-            System.loadLibrary("antty_engine")
+        /** 真 adb shell 的身份：uid / gid 2000，附加组照 `adb shell id`（input、log、adb、sdcard、inet、readproc……）。 */
+        val SHELL = Credentials(
+            2000, 2000,
+            listOf(1004, 1007, 1011, 1015, 1028, 1078, 1079, 3001, 3002, 3003, 3006, 3009, 3011, 3012),
+        )
+
+        private const val LIBRARY = "antty_host"
+        @Volatile private var loaded = false
+
+        /**
+         * 加载 libantty_host.so。App 进程里不用管（第一次用时自动 loadLibrary）；特权 helper 进程是 app_process 起的，
+         * 库目录不在它的搜索路径上，要先传 App 的 nativeLibraryDir 按绝对路径加载。
+         */
+        fun load(nativeLibraryDir: String? = null) {
+            if (loaded) return
+            synchronized(this) {
+                if (loaded) return
+                if (nativeLibraryDir != null) System.load("$nativeLibraryDir/lib$LIBRARY.so") else System.loadLibrary(LIBRARY)
+                loaded = true
+            }
         }
 
-        /** 起 [program]（绝对路径），[argv] 含程序名。失败抛 [ErrnoException]（ENOENT：没有这个程序）。 */
-        fun spawn(program: String, argv: List<String>, env: List<String>, cwd: String, stdio: Stdio): HostProcess {
+        /**
+         * 起 [program]（绝对路径），[argv] 含程序名。[creds] 不为空时换成那个身份再 exec（要有权限，否则 EPERM）。
+         * 失败抛 [ErrnoException]（ENOENT：没有这个程序）。
+         */
+        fun spawn(
+            program: String, argv: List<String>, env: List<String>, cwd: String, stdio: Stdio,
+            creds: Credentials? = null,
+        ): HostProcess {
+            load()
             val (fd0, fd1, fd2) = stdio.fds()
             val err = IntArray(1)
             // 句柄是带标签的堆指针，可能是负数，只有 0 表示失败
-            val h = hostSpawn(program, argv.toTypedArray(), env.toTypedArray(), cwd, fd0, fd1, fd2, err)
+            val h = hostSpawn(
+                program, argv.toTypedArray(), env.toTypedArray(), cwd, fd0, fd1, fd2,
+                creds?.uid ?: -1, creds?.gid ?: -1, creds?.groups?.toIntArray(), err,
+            )
             if (h == 0L) throw ErrnoException("spawn", err[0])
             return HostProcess(h)
         }
@@ -67,6 +99,7 @@ class HostProcess private constructor(private val handle: Long) {
          * 关不掉时返回 false 并记日志（不阻止启动：PRoot 补丁 0014 还有一层）。
          */
         fun lockDown(): Boolean {
+            load()
             if (hostGetDumpable() == 0) return true
             val err = hostSetDumpable(false)
             val ok = err == 0 && hostGetDumpable() == 0
@@ -78,7 +111,7 @@ class HostProcess private constructor(private val handle: Long) {
         @JvmStatic private external fun hostGetDumpable(): Int
         @JvmStatic private external fun hostSpawn(
             program: String, argv: Array<String>, env: Array<String>, cwd: String, fd0: Int, fd1: Int, fd2: Int,
-            err: IntArray,
+            uid: Int, gid: Int, groups: IntArray?, err: IntArray,
         ): Long
         @JvmStatic private external fun hostPid(h: Long): Int
         @JvmStatic private external fun hostWaitExited(h: Long): Int

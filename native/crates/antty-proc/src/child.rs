@@ -1,7 +1,7 @@
 //! 把调用方给的三个 fd 接成子进程的 0 / 1 / 2，再 exec。给桥接用：环境里的 antty 经 SCM_RIGHTS 把自己的
 //! 标准输入输出交给 App，App 在宿主上起的命令直接读写它们（流式、二进制安全、没有长度上限）。
 //!
-//! 和 [`crate::Pty`] 一样，fork 发生在多线程进程（ART）里，子进程在 exec 之前只做异步信号安全的系统调用。
+//! 和 antty-term 的 PTY 一样，fork 发生在多线程进程（ART）里，子进程在 exec 之前只做异步信号安全的系统调用。
 //! 子进程开新会话（没有控制终端）：标准输入是调用方的终端时照样能读写，但不会抢它的前台进程组。
 //! exec 失败的原因经一个 CLOEXEC 管道传回父进程（exec 成功时管道自动关掉，父进程读到 EOF）。
 
@@ -11,8 +11,17 @@ use std::os::fd::RawFd;
 use std::ptr;
 use std::sync::Mutex;
 
-use crate::pty::{cstrings, cvt, reset_signals};
-use crate::SpawnSpec;
+use crate::{SpawnSpec, cstrings, cvt, reset_signals};
+
+/// exec 之前换成的身份（root helper 把 adb 命令降到 shell 时用）。顺序是 setgroups → setresgid → setresuid，
+/// 任何一步失败都不 exec，errno 回报给调用方。从 root 换到别的 uid 时内核会清掉所有 capability。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Credentials {
+    pub uid: u32,
+    pub gid: u32,
+    /// 附加组，完整替换（空表示没有附加组）
+    pub groups: Vec<u32>,
+}
 
 pub struct Child {
     pid: libc::pid_t,
@@ -21,8 +30,13 @@ pub struct Child {
 }
 
 impl Child {
-    /// 起 `spec` 指定的程序，标准输入、输出、错误分别是 `stdio` 里的三个 fd（调用方仍然拥有它们，用完自己关）
-    pub fn spawn(spec: &SpawnSpec, stdio: [RawFd; 3]) -> io::Result<Self> {
+    /// 起 `spec` 指定的程序，标准输入、输出、错误分别是 `stdio` 里的三个 fd（调用方仍然拥有它们，用完自己关）。
+    /// `creds` 不为空时子进程在 exec 之前换成那个身份（调用方必须有权限，通常是 root）。
+    pub fn spawn(
+        spec: &SpawnSpec,
+        stdio: [RawFd; 3],
+        creds: Option<&Credentials>,
+    ) -> io::Result<Self> {
         let nul = |e: NulError| io::Error::new(io::ErrorKind::InvalidInput, e);
         let program = CString::new(spec.program.as_str()).map_err(nul)?;
         let args = cstrings(&spec.args).map_err(nul)?;
@@ -48,6 +62,11 @@ impl Child {
             n if n > 0 => n.min(65536) as libc::c_int,
             _ => 1024,
         };
+        // 附加组在 fork 之前转成 gid_t 数组
+        let groups: Vec<libc::gid_t> = creds
+            .map(|c| c.groups.iter().map(|&g| g as libc::gid_t).collect())
+            .unwrap_or_default();
+        let ids = creds.map(|c| (c.uid as libc::uid_t, c.gid as libc::gid_t));
         let mut pipe = [-1; 2];
         // SAFETY: 输出数组有效
         cvt(unsafe { libc::pipe2(pipe.as_mut_ptr(), libc::O_CLOEXEC) })?;
@@ -77,6 +96,8 @@ impl Child {
                     envp.as_ptr(),
                     cwd.as_ref(),
                     max_fd,
+                    ids,
+                    &groups,
                 )
             }
         }
@@ -87,7 +108,8 @@ impl Child {
         let mut got = 0usize;
         while got < errno.len() {
             // SAFETY: 缓冲区有效
-            let n = unsafe { libc::read(err_r, errno[got..].as_mut_ptr().cast(), errno.len() - got) };
+            let n =
+                unsafe { libc::read(err_r, errno[got..].as_mut_ptr().cast(), errno.len() - got) };
             if n < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
                 continue;
             }
@@ -222,6 +244,8 @@ unsafe fn child_after_fork(
     envp: *const *const libc::c_char,
     cwd: Option<&CString>,
     max_fd: libc::c_int,
+    ids: Option<(libc::uid_t, libc::gid_t)>,
+    groups: &[libc::gid_t],
 ) -> ! {
     // SAFETY: 都是异步信号安全的系统调用，参数在 fork 前准备好
     unsafe {
@@ -253,6 +277,14 @@ unsafe fn child_after_fork(
             if fd != err_w {
                 libc::close(fd);
             }
+        }
+        // 换身份：先附加组和组，最后 uid（换掉 uid 以后就没权限改组了）
+        if let Some((uid, gid)) = ids
+            && (libc::setgroups(groups.len() as _, groups.as_ptr()) != 0
+                || libc::setresgid(gid, gid, gid) != 0
+                || libc::setresuid(uid, uid, uid) != 0)
+        {
+            fail();
         }
         if let Some(dir) = cwd {
             libc::chdir(dir.as_ptr());

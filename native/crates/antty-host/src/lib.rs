@@ -1,16 +1,68 @@
-//! 桥接在宿主上起命令的 JNI（对应 Kotlin 的 `dev.antty.bridge.HostProcess`）：
-//! 环境里的 antty 经 SCM_RIGHTS 交来的 0 / 1 / 2 直接接成子进程的标准输入输出（见 antty_term::Child）。
+//! 桥接在宿主上起命令的 JNI（对应 Kotlin 的 `dev.antty.bridge.HostProcess`），编成 libantty_host.so。
+//! 环境里的 antty 经 SCM_RIGHTS 交来的 0 / 1 / 2 直接接成子进程的标准输入输出（见 antty_proc::Child）。
+//! 单独一个小 so，不带 libghostty：特权 helper 进程（root / Shizuku 起的 app_process）也加载它，
+//! 在那边起命令时可以带身份（root helper 把 adb 命令降到 shell）。
 //!
 //! 句柄是 `Box<Child>` 的指针。`hostWaitExited` 阻塞到程序退出（不收尸），`hostWait` 收尸；`hostSignal` 可以在别的线程同时调；
 //! `hostFree` 只能在 `hostWait` 返回、且不会再有 `hostSignal` 之后调（Kotlin 那边用锁保证）。
 
-use antty_term::{Child, SpawnSpec};
+use antty_proc::{Child, Credentials, SpawnSpec};
 use jni_sys::{JNIEnv, jint, jintArray, jlong, jobject, jobjectArray, jstring};
 
-use crate::jni_util::{from_jstring, from_string_array};
+/// # Safety
+/// env 是当前线程的，s 是有效的 jstring 或 null
+unsafe fn from_jstring(env: *mut JNIEnv, s: jstring) -> String {
+    if s.is_null() {
+        return String::new();
+    }
+    unsafe {
+        let len = ((**env).v1_1.GetStringLength)(env, s) as usize;
+        let chars = ((**env).v1_1.GetStringChars)(env, s, std::ptr::null_mut());
+        if chars.is_null() {
+            return String::new();
+        }
+        let out = String::from_utf16_lossy(std::slice::from_raw_parts(chars, len));
+        ((**env).v1_1.ReleaseStringChars)(env, s, chars);
+        out
+    }
+}
 
-/// `hostSpawn(program, argv, env, cwd, fd0, fd1, fd2, err): Long`：成功返回句柄（非 0），失败返回 0、errno 写进 `err[0]`。
+/// # Safety
+/// env 是当前线程的，arr 是 String[] 或 null
+unsafe fn from_string_array(env: *mut JNIEnv, arr: jobjectArray) -> Vec<String> {
+    if arr.is_null() {
+        return Vec::new();
+    }
+    unsafe {
+        let n = ((**env).v1_1.GetArrayLength)(env, arr);
+        (0..n)
+            .map(|i| {
+                let s = ((**env).v1_1.GetObjectArrayElement)(env, arr, i);
+                let v = from_jstring(env, s);
+                ((**env).v1_1.DeleteLocalRef)(env, s);
+                v
+            })
+            .collect()
+    }
+}
+
+/// # Safety
+/// env 是当前线程的，arr 是 int[] 或 null
+unsafe fn from_int_array(env: *mut JNIEnv, arr: jintArray) -> Vec<i32> {
+    if arr.is_null() {
+        return Vec::new();
+    }
+    unsafe {
+        let n = ((**env).v1_1.GetArrayLength)(env, arr);
+        let mut v = vec![0; n as usize];
+        ((**env).v1_1.GetIntArrayRegion)(env, arr, 0, n, v.as_mut_ptr());
+        v
+    }
+}
+
+/// `hostSpawn(program, argv, env, cwd, fd0, fd1, fd2, uid, gid, groups, err): Long`：成功返回句柄（非 0），失败返回 0、errno 写进 `err[0]`。
 /// 句柄不能按正负判断：Android 的堆指针带标签（最高字节 0xB4），转成 jlong 是负数。三个 fd 仍归调用方，起完就可以关。
+/// `uid` 小于 0 时不换身份；否则子进程 exec 之前换成 uid / gid / groups（调用方要有权限，失败是 EPERM）。
 ///
 /// # Safety
 /// 只由 JVM 调用；参数类型照 HostProcess.kt 的声明。
@@ -26,6 +78,9 @@ pub unsafe extern "system" fn Java_dev_antty_bridge_HostProcess_hostSpawn(
     fd0: jint,
     fd1: jint,
     fd2: jint,
+    uid: jint,
+    gid: jint,
+    groups: jintArray,
     err: jintArray,
 ) -> jlong {
     let spec = unsafe {
@@ -36,7 +91,16 @@ pub unsafe extern "system" fn Java_dev_antty_bridge_HostProcess_hostSpawn(
             cwd: Some(from_jstring(env, cwd)).filter(|s| !s.is_empty()),
         }
     };
-    match Child::spawn(&spec, [fd0, fd1, fd2]) {
+    let creds = (uid >= 0).then(|| Credentials {
+        uid: uid as u32,
+        gid: gid as u32,
+        // SAFETY: groups 是 Kotlin 传来的 int[]
+        groups: unsafe { from_int_array(env, groups) }
+            .into_iter()
+            .map(|g| g as u32)
+            .collect(),
+    });
+    match Child::spawn(&spec, [fd0, fd1, fd2], creds.as_ref()) {
         Ok(c) => Box::into_raw(Box::new(c)) as jlong,
         Err(e) => {
             let code: jint = e.raw_os_error().unwrap_or(EIO);
@@ -138,14 +202,25 @@ pub extern "system" fn Java_dev_antty_bridge_HostProcess_hostSetDumpable(
     if unsafe { libc::prctl(libc::PR_SET_DUMPABLE, libc::c_ulong::from(on), 0, 0, 0) } == 0 {
         0
     } else {
-        std::io::Error::last_os_error().raw_os_error().unwrap_or(EIO)
+        std::io::Error::last_os_error()
+            .raw_os_error()
+            .unwrap_or(EIO)
     }
 }
 
 /// `hostGetDumpable(): Int`：0 / 1，失败时 -errno。
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_antty_bridge_HostProcess_hostGetDumpable(_env: *mut JNIEnv, _class: jobject) -> jint {
+pub extern "system" fn Java_dev_antty_bridge_HostProcess_hostGetDumpable(
+    _env: *mut JNIEnv,
+    _class: jobject,
+) -> jint {
     // SAFETY: 只读本进程的标志
     let r = unsafe { libc::prctl(libc::PR_GET_DUMPABLE, 0, 0, 0, 0) };
-    if r >= 0 { r } else { -std::io::Error::last_os_error().raw_os_error().unwrap_or(EIO) }
+    if r >= 0 {
+        r
+    } else {
+        -std::io::Error::last_os_error()
+            .raw_os_error()
+            .unwrap_or(EIO)
+    }
 }

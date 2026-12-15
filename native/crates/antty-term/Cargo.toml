@@ -8,5 +8,6 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+antty-proc = { path = "../antty-proc" }
 ghostty-vt-sys = { path = "../ghostty-vt-sys" }
 libc = "0.2.191"

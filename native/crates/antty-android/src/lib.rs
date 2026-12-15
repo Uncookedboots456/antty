@@ -9,7 +9,6 @@
 // 桌面上编只为跑测试：渲染相关的代码只在 Android 上用得到
 #![cfg_attr(not(target_os = "android"), allow(dead_code))]
 
-mod host_process;
 mod jni_util;
 mod keymap;
 mod raster;

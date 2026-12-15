@@ -43,12 +43,13 @@ android {
     }
 }
 
-// 新终端引擎（Rust + libghostty-vt，见 CLAUDE.md「终端引擎」）：tools/terminal/build-engine.sh 编成 libantty_engine.so，
+// 新终端引擎（Rust + libghostty-vt，见 CLAUDE.md「终端引擎」）：tools/terminal/build-engine.sh 编成 libantty_engine.so
+// 和 libantty_host.so（桥接在宿主上起命令，特权 helper 也加载），
 // 输出到 build 目录再并进 jniLibs，不进仓库。第一次要下载 Zig 和 libghostty-vt 并编译，要几分钟。
 val engineJniLibs = layout.buildDirectory.dir("engine/jniLibs")
 val buildEngine = tasks.register<Exec>("buildEngine") {
     group = "build"
-    description = "编译新终端引擎 libantty_engine.so"
+    description = "编译新终端引擎 libantty_engine.so 和 libantty_host.so"
     val root = rootProject.projectDir
     inputs.dir(root.resolve("native/crates"))
     inputs.files(

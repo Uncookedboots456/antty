@@ -1,0 +1,11 @@
+[package]
+name = "antty-proc"
+version = "0.1.0"
+description = "fork / exec 的小工具：PTY 和桥接共用，不依赖 libghostty，特权 helper 进程也能用"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+libc = "0.2.191"

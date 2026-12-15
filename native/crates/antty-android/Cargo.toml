@@ -15,7 +15,6 @@ crate-type = ["cdylib"]
 antty-render = { version = "0.1.0", path = "../antty-render" }
 antty-term = { path = "../antty-term" }
 jni-sys = "0.4.1"
-libc = "0.2.191"
 log = "0.4.35"
 
 # 只在 Android 上用（EGL、ANativeWindow、Logcat）；桌面上编这个 crate 只为跑 keymap / 光栅解码的测试

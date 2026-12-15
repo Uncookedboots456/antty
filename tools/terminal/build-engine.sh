@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 编译新终端引擎 libantty_engine.so（Rust + 静态链接的 libghostty-vt），放进 <输出目录>/arm64-v8a/。
+# 编译新终端引擎 libantty_engine.so（Rust + 静态链接的 libghostty-vt）和桥接起命令用的 libantty_host.so，放进 <输出目录>/arm64-v8a/。
 # Gradle 的 buildEngine 任务调用它，输出目录在 app/build 下，并进 jniLibs，不进仓库。
 #
 # 用法：tools/terminal/build-engine.sh <输出目录>
@@ -23,4 +23,4 @@ export ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-${ANDROID_HOME:-$HOME/Android/Sdk}/
 
 mkdir -p "$OUT"
 cd "$ROOT/native"
-cargo ndk -t arm64-v8a -P "$ANDROID_API" -o "$OUT" build --release --locked -p antty-android
+cargo ndk -t arm64-v8a -P "$ANDROID_API" -o "$OUT" build --release --locked -p antty-android -p antty-host

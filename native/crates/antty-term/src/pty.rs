@@ -9,17 +9,8 @@ use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::ptr;
 
-/// 要在 PTY 里跑的程序
-#[derive(Debug, Clone)]
-pub struct SpawnSpec {
-    /// 可执行文件的绝对路径（不查 PATH）
-    pub program: String,
-    /// argv，第一个通常是程序名
-    pub args: Vec<String>,
-    /// 完整的环境变量（KEY=VALUE），不继承当前进程的
-    pub env: Vec<String>,
-    pub cwd: Option<String>,
-}
+pub use antty_proc::SpawnSpec;
+use antty_proc::{cstrings, cvt, reset_signals};
 
 /// PTY 的独立写端（见 [`Pty::writer`]）
 pub struct PtyWriter {
@@ -55,24 +46,12 @@ pub struct Pty {
     reaped: std::sync::Mutex<Option<i32>>,
 }
 
-pub(crate) fn cstrings(v: &[String]) -> Result<Vec<CString>, NulError> {
-    v.iter().map(|s| CString::new(s.as_str())).collect()
-}
-
 fn winsize(cols: u16, rows: u16, px_w: u16, px_h: u16) -> libc::winsize {
     libc::winsize {
         ws_row: rows,
         ws_col: cols,
         ws_xpixel: px_w,
         ws_ypixel: px_h,
-    }
-}
-
-pub(crate) fn cvt(r: libc::c_int) -> io::Result<libc::c_int> {
-    if r < 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(r)
     }
 }
 
@@ -311,23 +290,5 @@ unsafe fn child_after_fork(
         }
         libc::execve(program.as_ptr(), argv, envp);
         libc::_exit(127);
-    }
-}
-
-/// fork 之后的子进程里调用：父进程（ART）屏蔽了一些信号，子进程要全部放开，并恢复默认处理。
-/// 只用异步信号安全的系统调用。
-pub(crate) unsafe fn reset_signals() {
-    // SAFETY: 都是异步信号安全的系统调用，参数是栈上的纯数据
-    unsafe {
-        let mut set: libc::sigset_t = core::mem::zeroed();
-        libc::sigemptyset(&mut set);
-        libc::sigprocmask(libc::SIG_SETMASK, &set, ptr::null_mut());
-        let mut dfl: libc::sigaction = core::mem::zeroed();
-        dfl.sa_sigaction = libc::SIG_DFL;
-        for sig in 1..32 {
-            if sig != libc::SIGKILL && sig != libc::SIGSTOP {
-                libc::sigaction(sig, &dfl, ptr::null_mut());
-            }
-        }
     }
 }
