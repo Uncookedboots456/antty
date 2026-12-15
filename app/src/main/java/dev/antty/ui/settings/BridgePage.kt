@@ -34,7 +34,7 @@ internal fun SettingsActivity.buildBridge(body: LinearLayout) {
     section(body, getString(R.string.bridge_section_bridges))
     group(body).let { g ->
         addRow(g, row(getString(R.string.bridge_root), icon = Icon.Kind.SHIELD, trailing = tag(getString(R.string.bridge_tag_each_time))))
-        addRow(g, row(getString(R.string.bridge_adb), icon = Icon.Kind.PHONE, todo = true))
+        addRow(g, row(getString(R.string.bridge_adb), icon = Icon.Kind.PHONE, trailing = tag(getString(R.string.bridge_tag_approval))))
     }
 
     section(body, getString(R.string.bridge_section_grants))

@@ -57,9 +57,16 @@ object EnvDoc {
         |# Bridge
         |
         |- su   runs the command as root on the host (`sh -c`, through antty's root helper). High risk: the user must approve every time and it cannot be remembered. Needs a rooted device (Magisk / KernelSU / APatch); the su manager asks once when antty first needs root
-        |- adb  not implemented yet
+        |- adb  is a facade, not a real adb: there is one device (this phone, serial `antty`) and commands run on it as the shell user (uid 2000; on a rooted device antty's root helper drops to that user). Each one needs approval except `devices`, `get-state`, `get-serialno` and `version`, which antty answers itself
+        |  - `adb shell <command...>` and `adb exec-out <command...>` (binary-safe: `adb exec-out screencap -p > s.png`); options -n, -T, -x
+        |  - `adb install [-r] [-d] [-t] [-g] file.apk` and `adb uninstall [-k] package` (high risk: asked every time)
+        |  - `adb push <local file> <device path>` and `adb pull <device file> [local path]`: single files; a pulled file appears only when the pull succeeds (until then it is a hidden `.<name>.antty-pull-<pid>` next to it)
+        |  - `adb logcat [options...]` streams until you stop it; `adb logcat -d` prints and exits
+        |  - `adb reboot [bootloader|recovery]` (high risk)
+        |  - not supported (exit 64 with the reason): interactive `adb shell`, `adb shell -t`, root, remount, sideload, tcpip, connect, pair, forward, reverse (not needed: localhost is the phone), install-multiple, directories in push and pull (use `tar c dir | adb shell tar x -C /sdcard`)
         |
-        |Just run `su -c 'command'` or `adb ...` and it goes through the bridge; `antty su <command>` works too. `su` and `adb` resolve to `/.antty/bin`, which is first on PATH.
+        |Just run `su -c 'command'` or `adb ...` and it goes through the bridge; `antty su <command>` works too. `su` and `adb` resolve to `/.antty/bin`, which is first on PATH. `antty info` shows which privilege sources are available.
+        |Risk labels: `read` (recognised read-only commands such as `pm list`, `settings get`, `getprop`), `normal`, `high`. They are only labels: every command still needs approval, and high-risk ones cannot be remembered.
         |Do not call `/usr/bin/su` directly: it may be the distribution's own su, which only switches between fake users inside proot and gives no Android privileges.
         |`su -c` takes exactly one argument: quote the whole command.
         |Standard input, output and error go straight to the host command: output streams as it is produced, binary-safe, with no size limit, so pipes and redirections work (`su -c 'logcat -d' | grep foo`). Interrupting antty (Ctrl-C, killing it) stops the host command.
@@ -71,6 +78,8 @@ object EnvDoc {
         |- Approved: the command's output, and its own exit code
         |- Denied, or no answer within the timeout ($timeoutSec s): exit code 77
         |- Usage error: exit code 64, no approval request is made
+        |
+        |For `adb install`, `push` and `pull` the local file is opened when you run the command; `antty wait` uses that same file, so run the original command again if the app says the file is gone.
         |
         |For a machine-readable result, run `antty --json su ...` or set `ANTTY_FORMAT=json`: the app's reply is printed as one JSON line on stdout, after the command's own output (fields: `status`, `exit`, `id`, `reason`, `risk`, `riskCode`, `timeoutSec`, `text`). Codes in `status`, `reason` and `riskCode` are stable.
         |

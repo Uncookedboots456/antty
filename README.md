@@ -15,6 +15,9 @@ same terminal, and anything that touches Android itself (`su`, `adb`) goes throu
   (libghostty-vt + Rust + GLES 3) is in progress and can be tried from the "+" menu.
 - **Bridge and approval**: `su` and `adb` inside the environment forward to the `antty` command, which talks to the
   app over a Unix socket. The app shows an approval card, or a notification when it is in the background.
+  On a rooted device (Magisk / KernelSU / APatch) `su` runs as root through antty's root helper, and `adb` is a facade
+  for the common commands (`shell`, `exec-out`, `install`, `uninstall`, `push`, `pull`, `logcat`, `reboot`) that run
+  on the phone itself as the shell user. Shizuku support for devices without root is next.
   Rules work like sudo: everything needs approval no matter who typed it, "Allow & remember" only lasts for the
   current session, high-risk commands are never remembered, and unanswered requests are denied on timeout.
 - **For agents**: `~/AGENTS.md` describes the environment and the remembered grants. `antty` returns immediately with
@@ -26,7 +29,7 @@ same terminal, and anything that touches Android itself (`su`, `adb`) goes throu
   environment check and repair. All settings live in a JSON file you can edit from inside the environment.
 - **Languages**: English, Simplified Chinese, Traditional Chinese.
 
-Not yet: the `adb` bridge (reports "not implemented"), Chinese input (librime), SSH, other distributions, MCP.
+Not yet: Shizuku (adb without root), Chinese input (librime), SSH, other distributions, MCP.
 
 ## Build
 

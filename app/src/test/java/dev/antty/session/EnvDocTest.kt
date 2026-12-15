@@ -23,7 +23,7 @@ class EnvDocTest {
         val doc = EnvDoc.render(300, ApprovalCenter.Remembered())
         assertTrue(doc, "Debian 13 (trixie, glibc)" in doc)
         assertTrue(doc, "apt update" in doc && "apt install -y python3 nodejs git" in doc)
-        assertFalse(doc, "apk" in doc || "Alpine" in doc || "musl" in doc)
+        assertFalse(doc, "apk add" in doc || "Alpine" in doc || "musl" in doc)
         // slim 缺的东西说清楚，后面空一行再接「# 桥接」
         assertTrue(doc, "apt install -y ca-certificates curl vim`)\n\n# Bridge" in doc)
     }

@@ -18,8 +18,9 @@ import java.util.concurrent.atomic.AtomicInteger
  * - 「允许并记住」默认只记在当前会话里，会话结束就作废。
  * - 记住为「全局」是危险项，[allowGlobal] 默认关闭，只能在设置里手动打开。
  * - 等待超时一律拒绝，并把原因告诉调用方（画布 06 屏）。
- * - 第一版按**完整命令**记住，不做通配：批准一条只放行这一条，不会批准一个、放行一类。
- *   高风险操作（su、卸载等）永远不能记住，每次都问。规则组和通配留到以后。
+ * - 按**完整命令**记住，不做通配：批准一条只放行这一条，不会批准一个、放行一类。
+ *   「完整命令」是解析后的 [Operation.display]：`adb shell a b` 和 `adb shell "a b"` 是同一条。
+ *   高风险操作（su、卸载等）永远不能记住，每次都问。前缀规则以后加（architecture.md 2.7）。
  *
  * 一个请求从发出到执行：[check] 发出 → 界面 [decide] → 调用方 [claim] 领取结果。
  * 批准后的命令只能被领取一次（「允许一次」就是一次），也只能由发出它的会话领取。
@@ -52,12 +53,12 @@ class ApprovalCenter(
         data class Denied(val reason: String) : Outcome
     }
 
-    enum class Risk { NORMAL, HIGH }
+    /** READ：只读（查表认出来的，例如 `pm list`、`settings get`）；只是标签，照样要批准。 */
+    enum class Risk { READ, NORMAL, HIGH }
 
     /**
      * 风险等级和原因。[reason] 是给 Agent 看的固定英文短语（例如 "Uninstall app"）；
-     * [code] 是机器码（run_as_root、uninstall_app、delete_files、reboot_device、wipe_data、format、
-     * raw_device_write、set_system_property、change_system_settings、manage_packages），界面按它查资源显示本地化的原因。
+     * [code] 是机器码（见 [RiskRules]），界面按 `approval_risk_<code>` 查资源显示本地化的原因。
      */
     data class Assessment(val risk: Risk, val reason: String? = null, val code: String? = null) {
         /** 高风险不能记住，批准卡片上不出现「允许并记住」。 */
@@ -67,14 +68,14 @@ class ApprovalCenter(
     data class Pending(
         val id: Int,
         val sessionId: String,
-        val target: String,
-        val argv: List<String>,
+        val op: Operation,
         val assessment: Assessment,
         val createdAt: Long,
         val timeoutSec: Int,
     ) {
         val risk: Risk get() = assessment.risk
-        val display: String get() = commandLine(target, argv)
+        val target: String get() = op.target
+        val display: String get() = op.display
     }
 
     /** [claim] 的结果：可以执行 [request]，或者被拒绝。 */
@@ -118,13 +119,13 @@ class ApprovalCenter(
 
     /** 已经记住的授权直接放行（返回 null）；否则发出一个新请求，返回它（还没有结果）。 */
     @Synchronized
-    fun check(sessionId: String, target: String, argv: List<String>): Pending? {
-        val assessment = classify(target, argv)
-        val key = grantKey(target, argv)
+    fun check(sessionId: String, op: Operation): Pending? {
+        val assessment = RiskRules.classify(op)
+        val key = grantKey(op)
         // 高风险永远不查记住的授权：就算以前记过（比如规则变严之前），也要重新问
         val global = allowGlobal && key in globalGrants
         if (assessment.rememberable && (global || sessionGrants[sessionId]?.contains(key) == true)) return null
-        val p = Pending(nextId.getAndIncrement(), sessionId, target, argv, assessment, now(), timeoutSec)
+        val p = Pending(nextId.getAndIncrement(), sessionId, op, assessment, now(), timeoutSec)
         waiters[p.id] = CompletableDeferred()
         unclaimed[p.id] = p
         _pending.update { it + p }
@@ -172,7 +173,7 @@ class ApprovalCenter(
         }
         // 高风险只能允许一次，界面不给「记住」按钮；这里再兜一次底
         if (p.assessment.rememberable) {
-            val key = grantKey(p.target, p.argv)
+            val key = grantKey(p.op)
             when (decision) {
                 Decision.ALLOW_SESSION -> sessionGrants.getOrPut(p.sessionId) { mutableSetOf() } += key
                 // 设置里没打开全局时，按「仅本会话」处理，不会悄悄变成全局
@@ -228,41 +229,7 @@ class ApprovalCenter(
         const val DEFAULT_TIMEOUT_SEC = 300
         const val KEEP_RESULTS = 256
 
-        /** 把命令拼回一行，每个参数按 shell 规则加引号：`["a b"]` 和 `["a", "b"]` 不会拼成同一行。 */
-        fun commandLine(target: String, argv: List<String>): String =
-            (listOf(target) + argv).joinToString(" ") { HostExecutor.shellQuote(it) }
-
-        /** 第一版的记住规则：完整命令，不做通配。 */
-        fun grantKey(target: String, argv: List<String>): String = commandLine(target, argv)
-
-        /** 高风险的原因：机器码 + 给 Agent 看的英文短语。 */
-        private data class Why(val code: String, val reason: String)
-
-        /** 出现这些词就算高风险。 */
-        private val HIGH_RISK_WORDS = linkedMapOf(
-            "uninstall" to Why("uninstall_app", "Uninstall app"),
-            "rm" to Why("delete_files", "Delete files"),
-            "reboot" to Why("reboot_device", "Reboot device"),
-            "wipe" to Why("wipe_data", "Wipe data"),
-            "format" to Why("format", "Format storage"),
-            "dd" to Why("raw_device_write", "Write directly to a device"),
-            "setprop" to Why("set_system_property", "Change system properties"),
-            "settings" to Why("change_system_settings", "Change system settings"),
-            "pm" to Why("manage_packages", "Manage packages"),
-        )
-
-        /**
-         * 风险分级。这只是给批准卡片和 Agent 看的标签，以及「能不能记住」的依据，不是拦截：
-         * 不管分成哪级，都要经过批准。所以这里宁可多标高风险。
-         * 参数先按非单词字符切开：`adb shell "pm uninstall x"` 里的 pm 和 uninstall 也要认出来。
-         */
-        fun classify(target: String, argv: List<String>): Assessment {
-            if (target == "su") return Assessment(Risk.HIGH, "Run as root", "run_as_root")
-            val words = argv.flatMap { it.split(WORD_SEPARATOR) }.toSet()
-            val hit = HIGH_RISK_WORDS.entries.firstOrNull { it.key in words }
-            return if (hit != null) Assessment(Risk.HIGH, hit.value.reason, hit.value.code) else Assessment(Risk.NORMAL)
-        }
-
-        private val WORD_SEPARATOR = Regex("[^A-Za-z0-9_.-]+")
+        /** 记住规则：解析后的完整命令（精确匹配）。 */
+        fun grantKey(op: Operation): String = op.display
     }
 }

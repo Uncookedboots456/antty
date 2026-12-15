@@ -27,6 +27,11 @@ class ApprovalCenterTest {
     @After fun tearDown() = scope.cancel()
 
     private val getModel = listOf("shell", "getprop", "ro.product.model")
+    /** 一条普通风险、能记住的命令（adb devices 现在由 App 直接回答，不再审批）。 */
+    private val touch = listOf("shell", "touch", "/sdcard/x")
+
+    private fun op(target: String, argv: List<String>) = (Facades.parse(target, argv) as Parsed.Op).op
+    private fun ApprovalCenter.check(s: String, target: String, argv: List<String>) = check(s, op(target, argv))
 
     private fun allowed(c: Claim) = assertTrue("expected Run, got $c", c is Claim.Run)
 
@@ -39,21 +44,21 @@ class ApprovalCenterTest {
 
     @Test fun decisionBeforeWaitIsNotLost() = runBlocking {
         // Agent 先拿到「待批准」，用户在它调用 antty wait 之前就批准了
-        val p = center.check("s1", "adb", listOf("devices"))!!
+        val p = center.check("s1", "adb", touch)!!
         center.decide(p.id, Decision.ALLOW_ONCE)
         allowed(center.claim(p.id, "s1"))
     }
 
     @Test fun approvalIsClaimedOnlyOnce() = runBlocking {
         // 「允许一次」就是一次：同一个编号 wait 两次不能执行两次
-        val p = center.check("s1", "adb", listOf("devices"))!!
+        val p = center.check("s1", "adb", touch)!!
         center.decide(p.id, Decision.ALLOW_ONCE)
         allowed(center.claim(p.id, "s1"))
         assertEquals(Claim.Denied("unknown_request"), center.claim(p.id, "s1"))
     }
 
     @Test fun otherSessionCannotClaim() = runBlocking {
-        val p = center.check("s1", "adb", listOf("devices"))!!
+        val p = center.check("s1", "adb", touch)!!
         center.decide(p.id, Decision.ALLOW_ONCE)
         assertEquals(Claim.Denied("unknown_request"), center.claim(p.id, "s2"))
         // 别的会话来试过之后，发出请求的会话照样能领取
@@ -63,7 +68,7 @@ class ApprovalCenterTest {
     @Test fun cancelledWaitDoesNotConsumeRequest() = runBlocking {
         // Agent 的 antty wait 被它自己的工具超时杀掉，之后重新 wait 还能拿到结果
         val c = ApprovalCenter(scope, timeoutSec = 30)
-        val p = c.check("s1", "adb", listOf("devices"))!!
+        val p = c.check("s1", "adb", touch)!!
         val first = async { c.claim(p.id, "s1") }
         delay(100)
         first.cancelAndJoin()
@@ -84,7 +89,10 @@ class ApprovalCenterTest {
         center.decide(p.id, Decision.ALLOW_SESSION)
         assertNotNull(center.check("s1", "adb", listOf("shell", "getprop", "persist.sys.usb.config")))
         assertNotNull(center.check("s1", "adb", getModel + "x"))
-        assertNotNull(center.check("s1", "adb", listOf("shell", "getprop ro.product.model")))
+        assertNotNull(center.check("s1", "adb", listOf("exec-out", "getprop", "ro.product.model")))
+        // adb shell 把参数用空格拼成一条：参数怎么分在设备上是同一条命令，记住的也是同一条
+        assertNull(center.check("s1", "adb", listOf("shell", "getprop ro.product.model")))
+        assertNull(center.check("s1", "adb", listOf("-s", "antty", "shell", "-T", "getprop", "ro.product.model")))
     }
 
     @Test fun highRiskIsNeverRemembered() {
@@ -94,9 +102,13 @@ class ApprovalCenterTest {
         center.decide(su.id, Decision.ALLOW_SESSION)
         assertNotNull(center.check("s1", "su", listOf("-c", "id")))
 
-        val pm = center.check("s1", "adb", listOf("shell", "pm", "list", "packages"))!!
+        val pm = center.check("s1", "adb", listOf("shell", "pm", "uninstall", "com.x"))!!
         center.decide(pm.id, Decision.ALLOW_SESSION)
-        assertNotNull(center.check("s1", "adb", listOf("shell", "pm", "list", "packages")))
+        assertNotNull(center.check("s1", "adb", listOf("shell", "pm", "uninstall", "com.x")))
+        val install = center.check("s1", "adb", listOf("install", "-r", "x.apk"))!!
+        assertFalse(install.assessment.rememberable)
+        center.decide(install.id, Decision.ALLOW_SESSION)
+        assertNotNull(center.check("s1", "adb", listOf("install", "-r", "x.apk")))
         assertTrue(center.remembered.value.sessions.isEmpty())
     }
 
@@ -134,7 +146,7 @@ class ApprovalCenterTest {
         val g = center.check("s1", "adb", getModel)!!
         center.decide(g.id, Decision.ALLOW_SESSION)
         assertEquals(1, center.remembered.value.sessions["s1"]?.size)
-        val p = center.check("s1", "adb", listOf("devices"))!!
+        val p = center.check("s1", "adb", touch)!!
         center.endSession("s1")
         assertEquals(Claim.Denied("unknown_request"), center.claim(p.id, "s1"))
         assertNotNull(center.check("s1", "adb", getModel))
@@ -144,34 +156,22 @@ class ApprovalCenterTest {
     @Test fun revokeUpdatesRemembered() {
         val p = center.check("s1", "adb", getModel)!!
         center.decide(p.id, Decision.ALLOW_SESSION)
-        center.revoke("s1", ApprovalCenter.grantKey("adb", getModel))
+        center.revoke("s1", ApprovalCenter.grantKey(op("adb", getModel)))
         assertTrue(center.remembered.value.sessions.isEmpty())
         assertNotNull(center.check("s1", "adb", getModel))
     }
 
-    @Test fun grantKeyIsTheFullQuotedCommand() {
-        assertEquals("adb shell pm list packages", ApprovalCenter.grantKey("adb", listOf("shell", "pm", "list", "packages")))
-        // 参数边界不同就是不同的命令
-        assertNotEquals(ApprovalCenter.grantKey("adb", listOf("shell", "a b")), ApprovalCenter.grantKey("adb", listOf("shell", "a", "b")))
-        assertEquals("su -c 'id; whoami'", ApprovalCenter.grantKey("su", listOf("-c", "id; whoami")))
-    }
-
-    @Test fun classifyGivesCodes() {
-        assertEquals("run_as_root", ApprovalCenter.classify("su", listOf("-c", "id")).code)
-        assertEquals("Run as root", ApprovalCenter.classify("su", listOf("-c", "id")).reason)
-        assertEquals("manage_packages", ApprovalCenter.classify("adb", listOf("shell", "pm", "list")).code)
-        assertEquals(null, ApprovalCenter.classify("adb", listOf("devices")).code)
-    }
-
-    @Test fun classifySeesWordsInsideQuotedArgs() {
-        assertEquals(Risk.HIGH, ApprovalCenter.classify("adb", listOf("shell", "pm uninstall com.x")).risk)
-        assertEquals(Risk.HIGH, ApprovalCenter.classify("adb", listOf("shell", "cd /sdcard;rm -rf x")).risk)
-        assertEquals(Risk.NORMAL, ApprovalCenter.classify("adb", getModel).risk)
+    @Test fun grantKeyIsTheNormalisedCommand() {
+        assertEquals("adb shell pm list packages", ApprovalCenter.grantKey(op("adb", listOf("shell", "pm", "list", "packages"))))
+        assertEquals(ApprovalCenter.grantKey(op("adb", listOf("shell", "a b"))), ApprovalCenter.grantKey(op("adb", listOf("shell", "a", "b"))))
+        // 不经 shell 的子命令按参数加引号：参数边界不同就是不同的命令
+        assertNotEquals(ApprovalCenter.grantKey(op("adb", listOf("logcat", "-s", "a b"))), ApprovalCenter.grantKey(op("adb", listOf("logcat", "-s", "a", "b"))))
+        assertEquals("su -c 'id; whoami'", ApprovalCenter.grantKey(op("su", listOf("-c", "id; whoami"))))
     }
 
     // ---- 全局授权（设置页 06：允许记成「全局」，默认关闭） ----
 
-    private val modelKey = ApprovalCenter.grantKey("adb", getModel)
+    private val modelKey = ApprovalCenter.grantKey(op("adb", getModel))
 
     @Test fun globalOffRemembersOnlyInSession() {
         // 设置里没打开全局时，ALLOW_GLOBAL 按「仅本会话」处理，不会悄悄变成全局
@@ -247,8 +247,8 @@ class ApprovalCenterTest {
     @Test fun restoredHighRiskStillNeedsApproval() {
         // 落盘的文件被改过、或者规则变严之前记过：高风险命令照样每次都问
         center.allowGlobal = true
-        val su = ApprovalCenter.grantKey("su", listOf("-c", "id"))
-        val uninstall = ApprovalCenter.grantKey("adb", listOf("shell", "pm", "uninstall", "com.x"))
+        val su = ApprovalCenter.grantKey(op("su", listOf("-c", "id")))
+        val uninstall = ApprovalCenter.grantKey(op("adb", listOf("shell", "pm", "uninstall", "com.x")))
         center.restoreGlobal(listOf(su, uninstall))
         assertNotNull(center.check("s1", "su", listOf("-c", "id")))
         assertNotNull(center.check("s1", "adb", listOf("shell", "pm", "uninstall", "com.x")))

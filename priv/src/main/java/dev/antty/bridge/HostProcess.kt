@@ -137,13 +137,19 @@ class Stdio private constructor(private val pfds: List<ParcelFileDescriptor>) : 
 
     fun fds(): List<Int> {
         check(!closed) { "stdio already closed" }
-        return pfds.map { it.fd }
+        return pfds.take(3).map { it.fd }
     }
 
     /** 三个 fd 本身（经 binder 交给特权 helper；binder 会复制一份，这边照样要 [close]）。 */
     fun parcelFds(): List<ParcelFileDescriptor> {
         check(!closed) { "stdio already closed" }
-        return pfds
+        return pfds.take(3)
+    }
+
+    /** 跟在 0 / 1 / 2 后面交来的本地文件（`adb push` 的源文件、`adb pull` 的临时文件…）。 */
+    val files: List<ParcelFileDescriptor> get() {
+        check(!closed) { "stdio already closed" }
+        return pfds.drop(3)
     }
 
     override fun close() {
@@ -152,13 +158,27 @@ class Stdio private constructor(private val pfds: List<ParcelFileDescriptor>) : 
         pfds.forEach { runCatching { it.close() } }
     }
 
+    /**
+     * 换上别处留着的本地文件：返回 0 / 1 / 2 + [extra] 的新 Stdio，这些 fd 归它管；本对象之后不再可用（也不会关它们）。
+     * 用在 `antty wait`：要本地文件的请求，文件是发请求时交来、App 替它留着的。
+     */
+    fun withFiles(extra: List<ParcelFileDescriptor>): Stdio {
+        check(!closed) { "stdio already closed" }
+        closed = true
+        pfds.drop(3).forEach { runCatching { it.close() } }
+        return Stdio(pfds.take(3) + extra)
+    }
+
     companion object {
-        /** 收到的 fd 不是正好三个时全部关掉，返回 null。 */
+        /** 最多跟几个本地文件。 */
+        const val MAX_FILES = 4
+
+        /** 收到的 fd 不是 0 / 1 / 2 再加最多 [MAX_FILES] 个文件时全部关掉，返回 null。 */
         fun from(received: Array<FileDescriptor>?): Stdio? {
             if (received == null) return null
             val dups = mutableListOf<ParcelFileDescriptor>()
             try {
-                if (received.size != 3) return null
+                if (received.size !in 3..3 + MAX_FILES) return null
                 received.forEach { dups += ParcelFileDescriptor.dup(it) }
                 return Stdio(dups)
             } catch (e: IOException) {

@@ -11,6 +11,20 @@ class HostRouter(val sources: List<PrivilegeSource>) {
     /** 一条路：用哪个来源的 helper，要不要降权到 shell。 */
     class Route(val source: PrivilegeSource, val helper: IPrivHelper, val asShell: Boolean)
 
+    /** 给 `antty info` 看的一行：每个来源的状态和能给的身份（英文，例如 `root: ready (uid 0; root, shell)`）。 */
+    fun describe(): String {
+        if (sources.isEmpty()) return "none"
+        return sources.joinToString("; ") { src ->
+            val state = when (val st = src.status.value) {
+                is SourceStatus.Ready -> "ready (uid ${st.uid})"
+                is SourceStatus.Unavailable -> "unavailable (${st.code})"
+                SourceStatus.Available -> "available, not connected yet"
+                SourceStatus.Connecting -> "connecting"
+            }
+            "${src.id}: $state, gives ${src.identities().joinToString(", ") { it.name.lowercase() }}"
+        }
+    }
+
     fun candidates(identity: Identity): List<PrivilegeSource> {
         val able = sources.filter { identity in it.identities() }
         return able.filter { it.status.value is SourceStatus.Ready } +

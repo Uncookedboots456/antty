@@ -44,4 +44,12 @@
     <string name="approval_risk_set_system_property">Changes a system property</string>
     <string name="approval_risk_change_system_settings">Changes system settings</string>
     <string name="approval_risk_manage_packages">Manages packages</string>
+    <string name="approval_risk_install_app">Installs an app</string>
+    <string name="approval_risk_clear_app_data">Clears app data</string>
+    <string name="approval_risk_change_permissions">Changes app permissions</string>
+    <string name="approval_risk_disable_app">Disables an app</string>
+    <string name="approval_risk_stop_app">Stops apps or processes</string>
+    <string name="approval_risk_simulate_input">Sends taps and key presses</string>
+    <string name="approval_risk_control_system_service">Controls a system service</string>
+    <string name="approval_risk_clear_logs">Clears or resizes system logs</string>
 </resources>

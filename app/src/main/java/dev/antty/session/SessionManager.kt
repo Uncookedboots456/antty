@@ -50,7 +50,12 @@ class SessionManager private constructor(context: Context) {
     )
     /** 特权来源（root、以后的 Shizuku……），由编进 APK 的来源模块经 ServiceLoader 登记。 */
     val router = dev.antty.priv.HostRouter(dev.antty.priv.PrivilegeSources.load(appContext))
-    val bridge = BridgeServer(approvals, HostExecutor(router)) { runDoctor(it) }
+    val bridge = BridgeServer(
+        approvals, HostExecutor(router),
+        doctor = { runDoctor(it) },
+        device = dev.antty.bridge.AdbFacade.Device(android.os.Build.PRODUCT, android.os.Build.MODEL, android.os.Build.DEVICE),
+        sources = { router.sources.forEach { it.probe() }; router.describe() },
+    )
 
     /** 主屏是否在前台（MainActivity 的 onStart / onStop 设置）。不在前台时审批请求改发通知。 */
     val visible = MutableStateFlow(false)

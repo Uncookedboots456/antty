@@ -1,0 +1,175 @@
+package dev.antty.bridge
+
+import dev.antty.bridge.ApprovalCenter.Assessment
+import dev.antty.bridge.ApprovalCenter.Risk
+
+/**
+ * 风险分级 v2（architecture.md 2.7）。这只是给批准卡片和 Agent 看的标签，以及「能不能记住」的依据，不是拦截：
+ * 不管分成哪级，都要经过批准。所以拿不准的一律往高里标。
+ *
+ * - su、install、uninstall、reboot 这几种操作本身就是高风险。
+ * - shell 命令是「简单命令」（每段只含 [HostExecutor.shellQuote] 的免引号字符，第一段不含 `=`）时，按「命令 + 子命令」查 [TABLE]：
+ *   只读的标 READ，危险的标 HIGH。查不到的再在全文找危险词。
+ * - 不是简单命令的（有 `;`、`|`、`$`、引号…）照旧在全文找危险词 [WORDS]：参数先按非单词字符切开，
+ *   `sh -c "pm uninstall x"` 里的 pm 和 uninstall 也要认出来。
+ *
+ * [Assessment.reason] 是给 Agent 看的固定英文短语，[Assessment.code] 是机器码，界面按 `approval_risk_<code>` 查资源。
+ */
+object RiskRules {
+    private fun high(code: String, reason: String) = Assessment(Risk.HIGH, reason, code)
+    private val READ = Assessment(Risk.READ)
+    private val NORMAL = Assessment(Risk.NORMAL)
+
+    private val UNINSTALL = high("uninstall_app", "Uninstall app")
+    private val INSTALL = high("install_app", "Install app")
+    private val DELETE = high("delete_files", "Delete files")
+    private val REBOOT = high("reboot_device", "Reboot device")
+    private val WIPE = high("wipe_data", "Wipe data")
+    private val FORMAT = high("format", "Format storage")
+    private val RAW_WRITE = high("raw_device_write", "Write directly to a device")
+    private val SETPROP = high("set_system_property", "Change system properties")
+    private val SETTINGS = high("change_system_settings", "Change system settings")
+    private val PACKAGES = high("manage_packages", "Manage packages")
+    private val CLEAR_DATA = high("clear_app_data", "Clear app data")
+    private val PERMISSIONS = high("change_permissions", "Change app permissions")
+    private val DISABLE_APP = high("disable_app", "Disable app")
+    private val STOP = high("stop_app", "Stop apps or processes")
+    private val INPUT = high("simulate_input", "Send input events")
+    private val SERVICE = high("control_system_service", "Control a system service")
+    private val CLEAR_LOGS = high("clear_logs", "Clear or resize system logs")
+
+    fun classify(op: Operation): Assessment = when (op.kind) {
+        Operation.Kind.SU -> high("run_as_root", "Run as root")
+        Operation.Kind.INSTALL -> INSTALL
+        Operation.Kind.UNINSTALL -> UNINSTALL
+        Operation.Kind.REBOOT -> REBOOT
+        Operation.Kind.LOGCAT -> logcat(op.hostArgv.drop(1))
+        Operation.Kind.PUSH, Operation.Kind.PULL -> NORMAL
+        Operation.Kind.SHELL, Operation.Kind.EXEC_OUT -> shell(op.command.orEmpty())
+    }
+
+    /** 免引号字符：和 [HostExecutor.shellQuote] 不加引号的集合一致（只限 ASCII）。 */
+    private val SIMPLE_WORD = Regex("[A-Za-z0-9_./=:@%+,-]+")
+
+    /** 简单命令按空格切开的各段；不是简单命令时返回 null。 */
+    fun simpleWords(command: String): List<String>? {
+        val words = command.trim().split(' ').filter { it.isNotEmpty() }
+        if (words.isEmpty() || words.any { !SIMPLE_WORD.matches(it) } || '=' in words[0]) return null
+        return words
+    }
+
+    fun shell(command: String): Assessment {
+        val words = simpleWords(command) ?: return scan(command)
+        return table(words) ?: scan(command)
+    }
+
+    /**
+     * 会去执行别的命令的「外壳」：后面跟的才是真正要跑的东西，查表看不出来，交给全文找词。
+     * toybox / busybox 后面跟的是子命令，去掉它再查。
+     */
+    private val WRAPPERS = setOf(
+        "sh", "bash", "mksh", "ash", "env", "nice", "nohup", "timeout", "xargs", "exec", "run-as", "su", "time",
+        "setsid", "chrt", "taskset", "ionice", "strace", "find", "watch", "eval", "command", "builtin", "busybox-shell",
+    )
+
+    private fun table(all: List<String>): Assessment? {
+        val w = if (all[0] == "toybox" || all[0] == "busybox") all.drop(1) else all
+        if (w.isEmpty()) return null
+        val cmd = w[0]
+        val sub = w.getOrNull(1)
+        if (cmd in WRAPPERS) return null
+        return when (cmd) {
+            "getprop", "dumpsys", "ls", "cat", "id", "df", "whoami", "uname", "pwd", "ps", "date", "stat", "du",
+            "head", "tail", "wc", "grep", "echo", "which", "uptime", "free", "readlink", "realpath", "getenforce",
+            "md5sum", "sha1sum", "sha256sum", "file", "lsof", "netstat", "printenv", "true", "false",
+            "screencap", "test", "[", "basename", "dirname", "sleep", -> READ
+            "logcat" -> logcat(w.drop(1))
+            "pm" -> pm(sub)
+            "cmd" -> cmd(sub, w.getOrNull(2))
+            "settings" -> settings(sub)
+            "appops" -> when (sub) {
+                "get", "query-op" -> READ
+                else -> PERMISSIONS
+            }
+            "am" -> when (sub) {
+                "force-stop", "kill", "kill-all", "crash", "stop-user" -> STOP
+                "stack", "get-config", "get-current-user", "get-inactive", "get-standby-bucket", "help" -> READ
+                else -> null
+            }
+            "wm" -> if (w.size <= 2) READ else null
+            "svc" -> SERVICE
+            "input" -> INPUT
+            "setprop" -> SETPROP
+            "rm", "rmdir" -> DELETE
+            "dd" -> RAW_WRITE
+            "reboot" -> REBOOT
+            "wipe", "recovery" -> WIPE
+            "kill", "killall", "pkill" -> STOP
+            else -> if (cmd.startsWith("mkfs") || cmd.startsWith("mke2fs") || cmd == "format") FORMAT else null
+        }
+    }
+
+    private fun pm(sub: String?): Assessment = when (sub) {
+        "list", "path", "dump", "resolve-activity", "query-activities", "query-services", "query-receivers",
+        "get-install-location", "get-max-users", "has-feature", "help" -> READ
+        "uninstall" -> UNINSTALL
+        "install", "install-create", "install-write", "install-commit", "install-existing", "install-streaming" -> INSTALL
+        "clear" -> CLEAR_DATA
+        "grant", "revoke", "reset-permissions", "set-permission-flags", "clear-permission-flags" -> PERMISSIONS
+        "disable", "disable-user", "disable-until-used", "hide", "suspend" -> DISABLE_APP
+        "trim-caches" -> DELETE
+        // pm 的子命令很多，认不出的按管理软件包算（不能记住）
+        else -> PACKAGES
+    }
+
+    private fun settings(sub: String?): Assessment = when (sub) {
+        "get", "list" -> READ
+        else -> SETTINGS
+    }
+
+    private fun cmd(service: String?, sub: String?): Assessment = when (service) {
+        "package" -> pm(sub)
+        "settings" -> settings(sub)
+        "appops" -> if (sub == "get" || sub == "query-op") READ else PERMISSIONS
+        null -> READ // 不带参数只列出服务
+        // 别的服务能做的事查不过来：只有明显是读的子命令标只读，其余按控制系统服务算
+        else -> if (sub == null || READ_PREFIXES.any { sub.startsWith(it) }) READ else SERVICE
+    }
+
+    private val READ_PREFIXES = listOf("get", "list", "dump", "query", "help", "print", "is-", "has-")
+
+    private fun logcat(args: List<String>): Assessment = when {
+        args.any { it == "-c" || it == "--clear" || it == "-G" || it.startsWith("--buffer-size") || it == "-P" || it.startsWith("--prune") } -> CLEAR_LOGS
+        else -> READ
+    }
+
+    /** 全文找词：出现这些词就算高风险。 */
+    private val WORDS = linkedMapOf(
+        "uninstall" to UNINSTALL,
+        "install" to INSTALL,
+        "rm" to DELETE,
+        "reboot" to REBOOT,
+        "wipe" to WIPE,
+        "format" to FORMAT,
+        "dd" to RAW_WRITE,
+        "setprop" to SETPROP,
+        "settings" to SETTINGS,
+        "pm" to PACKAGES,
+        "svc" to SERVICE,
+        "input" to INPUT,
+        "appops" to PERMISSIONS,
+        "force-stop" to STOP,
+        "kill" to STOP,
+        "killall" to STOP,
+        "pkill" to STOP,
+        "mkfs" to FORMAT,
+    )
+
+    private val WORD_SEPARATOR = Regex("[^A-Za-z0-9_.-]+")
+
+    private fun scan(command: String): Assessment {
+        val words = command.split(WORD_SEPARATOR).toSet()
+        return WORDS.entries.firstOrNull { it.key in words || (it.key == "mkfs" && words.any { w -> w.startsWith("mkfs") }) }?.value
+            ?: NORMAL
+    }
+}

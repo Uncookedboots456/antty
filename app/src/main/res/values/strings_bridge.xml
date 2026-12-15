@@ -7,6 +7,7 @@
     <string name="bridge_root">Root bridge</string>
     <string name="bridge_tag_each_time">Approve each time</string>
     <string name="bridge_adb">ADB bridge</string>
+    <string name="bridge_tag_approval">Needs approval</string>
     <string name="bridge_section_grants">Remembered grants</string>
     <string name="bridge_remembered_at">Remembered %1$s</string>
     <string name="bridge_remembered_unknown">Remembered at unknown time</string>

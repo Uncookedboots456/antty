@@ -8,7 +8,7 @@ import org.junit.Test
 
 class BridgeProtocolTest {
     private fun pending(risk: ApprovalCenter.Risk = ApprovalCenter.Risk.HIGH) = ApprovalCenter.Pending(
-        id = 12, sessionId = "s1", target = "su", argv = listOf("-c", "id; whoami"),
+        id = 12, sessionId = "s1", op = (SuFacade.parse(listOf("-c", "id; whoami")) as Parsed.Op).op,
         assessment = ApprovalCenter.Assessment(risk, "Run as root", "run_as_root"), createdAt = 0, timeoutSec = 120,
     )
 

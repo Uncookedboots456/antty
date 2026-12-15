@@ -3,7 +3,7 @@
  *
  *   antty info              查看环境和桥接状态
  *   antty su [参数...]       通过宿主的 su 执行（需要用户批准）
- *   antty adb [参数...]      通过 adb 桥接执行（第一版未实现）
+ *   antty adb [参数...]      adb 门面：以 shell 身份（uid 2000）在宿主执行常用子命令（需要用户批准）
  *   antty wait <编号>        等待某个审批请求的结果
  *   antty doctor            检查当前环境的已知问题（只读，不要审批；检查由 App 做）
  *
@@ -20,6 +20,11 @@
  * status 是 done 时打到标准输出，其余打到标准错误。中途的 waiting 行（在等人批准）打印后接着读。
  * --json 或 ANTTY_FORMAT=json：不打印说明，把最后的回复原样打到标准输出（命令自己的输出在它前面）。
  *
+ * adb install / push / pull 的本地文件由这里在环境里打开（路径按环境解析），fd 跟在 0 / 1 / 2 后面一起交过去，
+ * 请求里的 files 写明是哪个参数、读还是写。找文件参数的规则要和 App 的 AdbFacade 一致。
+ * pull 不直接写目标：先在目标旁边建临时文件 .<名字>.antty-pull-<pid> 交过去，回复是 done 且退出码 0 才改名，
+ * 否则删掉（批准之前不碰已有文件）。回复里的 tempFile / destFile 说明要收尾的文件，antty wait 也照着做。
+ *
  * 等待中被 Ctrl-C 或被杀掉不会作废请求：App 发现连接断了就停止等待，之后还能 antty wait 同一个编号；
  * 命令已经在宿主上跑了的话，App 会结束它。
  *
@@ -27,11 +32,14 @@
  */
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
+#include <signal.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -77,7 +85,7 @@ static void json_str(buf_t *b, const char *s) {
 /* ---------- 只解析回复里用到的扁平 JSON 对象 ---------- */
 
 typedef struct {
-	char *status, *text;
+	char *status, *text, *temp_file, *dest_file;
 	long exit_code;
 	int has_exit;
 } reply_t;
@@ -143,6 +151,8 @@ static int parse_reply(const char *s, reply_t *r) {
 			p = parse_string(p, &val);
 			if (!strcmp(key, "status")) r->status = val;
 			else if (!strcmp(key, "text")) r->text = val;
+			else if (!strcmp(key, "tempFile")) r->temp_file = val;
+			else if (!strcmp(key, "destFile")) r->dest_file = val;
 			else free(val);
 		} else {
 			char *end;
@@ -161,18 +171,22 @@ static int parse_reply(const char *s, reply_t *r) {
 
 /* ---------- 连接 App ---------- */
 
-/* 把 data 发出去，0 / 1 / 2 用 SCM_RIGHTS 挂在第一段上（App 读到第一个字节时拿到 fd） */
+/* 随请求交过去的本地文件（adb install / push / pull），跟在 0 / 1 / 2 后面 */
+static int file_fd = -1;
+
+/* 把 data 发出去，0 / 1 / 2（和本地文件）用 SCM_RIGHTS 挂在第一段上（App 读到第一个字节时拿到 fd） */
 static void send_with_stdio(int fd, const char *data, size_t total) {
-	char ctl[CMSG_SPACE(3 * sizeof(int))];
+	int fds[4] = { 0, 1, 2, file_fd };
+	int nfds = file_fd >= 0 ? 4 : 3;
+	char ctl[CMSG_SPACE(4 * sizeof(int))];
 	memset(ctl, 0, sizeof ctl);
 	struct iovec io = { (void *)data, total };
-	struct msghdr m = { .msg_iov = &io, .msg_iovlen = 1, .msg_control = ctl, .msg_controllen = sizeof ctl };
+	struct msghdr m = { .msg_iov = &io, .msg_iovlen = 1, .msg_control = ctl, .msg_controllen = CMSG_SPACE(nfds * sizeof(int)) };
 	struct cmsghdr *h = CMSG_FIRSTHDR(&m);
 	h->cmsg_level = SOL_SOCKET;
 	h->cmsg_type = SCM_RIGHTS;
-	h->cmsg_len = CMSG_LEN(3 * sizeof(int));
-	int fds[3] = { 0, 1, 2 };
-	memcpy(CMSG_DATA(h), fds, sizeof fds);
+	h->cmsg_len = CMSG_LEN(nfds * sizeof(int));
+	memcpy(CMSG_DATA(h), fds, nfds * sizeof(int));
 	ssize_t w;
 	do w = sendmsg(fd, &m, MSG_NOSIGNAL); while (w < 0 && errno == EINTR);
 	if (w < 0) { perror("antty: sendmsg"); exit(EXIT_UNAVAILABLE); }
@@ -239,6 +253,11 @@ static char *request(const char *line, int json) {
 	exit(EXIT_UNAVAILABLE);
 }
 
+/* 本地文件在 argv 里的下标、读写方式；pull 的临时文件和目标（绝对路径） */
+static int file_arg = -1;
+static const char *file_mode;
+static char pull_temp[PATH_MAX], pull_dest[PATH_MAX];
+
 static char *build(const char *method, const char *target, int argc, char **argv, int wait, long id) {
 	const char *token = getenv("ANTTY_TOKEN");
 	buf_t b = {0};
@@ -251,6 +270,17 @@ static char *build(const char *method, const char *target, int argc, char **argv
 	for (int i = 0; i < argc; i++) { if (i) buf_puts(&b, ","); json_str(&b, argv[i]); }
 	buf_puts(&b, "]");
 	buf_puts(&b, wait ? ",\"wait\":true" : ",\"wait\":false");
+	if (file_arg >= 0) {
+		char n[64];
+		snprintf(n, sizeof n, ",\"files\":[{\"arg\":%d,\"mode\":", file_arg);
+		buf_puts(&b, n);
+		json_str(&b, file_mode);
+		if (pull_temp[0]) {
+			buf_puts(&b, ",\"temp\":"); json_str(&b, pull_temp);
+			buf_puts(&b, ",\"dest\":"); json_str(&b, pull_dest);
+		}
+		buf_puts(&b, "}]");
+	}
 	if (id >= 0) { char n[32]; snprintf(n, sizeof n, ",\"id\":%ld", id); buf_puts(&b, n); }
 	buf_puts(&b, "}\n");
 	return b.p;
@@ -269,11 +299,128 @@ static int should_wait(void) {
 	return isatty(STDIN_FILENO);
 }
 
+/* ---------- adb 的本地文件 ---------- */
+
+/* Ctrl-C / 被杀时删掉还没改名的 pull 临时文件（只用异步信号安全的调用） */
+static void drop_temp(int sig) {
+	if (pull_temp[0]) unlink(pull_temp);
+	signal(sig, SIG_DFL);
+	raise(sig);
+}
+
+static void fail(int code, const char *fmt, const char *a, const char *b) {
+	fputs("adb: error: ", stderr);
+	fprintf(stderr, fmt, a, b);
+	fputc('\n', stderr);
+	exit(code);
+}
+
+static void open_read(char **argv, int idx) {
+	int fd = open(argv[idx], O_RDONLY | O_CLOEXEC);
+	if (fd < 0) fail(1, "cannot open '%s': %s", argv[idx], strerror(errno));
+	struct stat st;
+	if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode))
+		fail(EXIT_USAGE, "'%s' is not a regular file%s", argv[idx], S_ISDIR(st.st_mode) ? " (directories are not supported yet)" : "");
+	file_fd = fd;
+	file_arg = idx;
+	file_mode = "r";
+}
+
+/* 相对路径接上当前目录，得到绝对路径（antty wait 可能在别的目录里收尾） */
+static void absolute(char *out, const char *dir, const char *name) {
+	char cwd[PATH_MAX];
+	int n;
+	if (dir[0] == '/') n = snprintf(out, PATH_MAX, "%s/%s", dir, name);
+	else if (getcwd(cwd, sizeof cwd)) n = snprintf(out, PATH_MAX, "%s/%s/%s", cwd, dir, name);
+	else n = snprintf(out, PATH_MAX, "%s/%s", dir, name);
+	if (n < 0 || n >= PATH_MAX) fail(EXIT_USAGE, "path too long: %s/%s", dir, name);
+}
+
+static void open_pull(char **argv, int remote_idx, int local_idx) {
+	/* 设备上的文件名：去掉末尾的 / 取最后一段 */
+	char remote[PATH_MAX];
+	snprintf(remote, sizeof remote, "%s", argv[remote_idx]);
+	size_t n = strlen(remote);
+	while (n > 1 && remote[n - 1] == '/') remote[--n] = 0;
+	const char *base = strrchr(remote, '/') ? strrchr(remote, '/') + 1 : remote;
+	if (!*base) fail(EXIT_USAGE, "cannot pull '%s': not a file%s", argv[remote_idx], "");
+
+	/* 目标：给了已有目录就放进去用设备上的名字；给了文件路径就用它；没给就是当前目录 */
+	char dir[PATH_MAX], name[PATH_MAX];
+	struct stat st;
+	if (local_idx < 0) {
+		snprintf(dir, sizeof dir, ".");
+		snprintf(name, sizeof name, "%s", base);
+	} else if (stat(argv[local_idx], &st) == 0 && S_ISDIR(st.st_mode)) {
+		snprintf(dir, sizeof dir, "%s", argv[local_idx]);
+		snprintf(name, sizeof name, "%s", base);
+	} else {
+		const char *l = argv[local_idx];
+		const char *slash = strrchr(l, '/');
+		if (slash) {
+			snprintf(dir, sizeof dir, "%.*s", (int)(slash - l == 0 ? 1 : slash - l), l);
+			snprintf(name, sizeof name, "%s", slash + 1);
+		} else {
+			snprintf(dir, sizeof dir, ".");
+			snprintf(name, sizeof name, "%s", l);
+		}
+		if (!*name) fail(EXIT_USAGE, "'%s' is not a file path%s", l, "");
+	}
+	absolute(pull_dest, dir, name);
+	char tmp[PATH_MAX];
+	int tn = snprintf(tmp, sizeof tmp, ".%s.antty-pull-%d", name, (int)getpid());
+	if (tn < 0 || tn >= (int)sizeof tmp) fail(EXIT_USAGE, "file name too long: %s%s", name, "");
+	absolute(pull_temp, dir, tmp);
+	int fd = open(pull_temp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+	if (fd < 0) { pull_temp[0] = 0; fail(1, "cannot create a file in '%s': %s", dir, strerror(errno)); }
+	signal(SIGINT, drop_temp);
+	signal(SIGTERM, drop_temp);
+	signal(SIGHUP, drop_temp);
+	file_fd = fd;
+	file_arg = local_idx >= 0 ? local_idx : remote_idx;
+	file_mode = "w";
+}
+
+/* 跳过全局选项找到子命令，install / push / pull 打开本地文件。参数不对时什么都不做，交给 App 报用法错误。 */
+static void adb_files(int argc, char **argv) {
+	int i = 0;
+	while (i < argc && argv[i][0] == '-') {
+		const char *a = argv[i];
+		i += (!strcmp(a, "-s") || !strcmp(a, "-t") || !strcmp(a, "-H") || !strcmp(a, "-P") || !strcmp(a, "-L")) ? 2 : 1;
+	}
+	if (i >= argc) return;
+	const char *sub = argv[i];
+	int first = i + 1, count = argc - first, dashes = 0, positional = -1, npos = 0;
+	for (int k = first; k < argc; k++) {
+		if (argv[k][0] == '-') dashes++;
+		else { npos++; positional = k; }
+	}
+	if (!strcmp(sub, "install")) {
+		if (npos == 1) open_read(argv, positional);
+	} else if (!strcmp(sub, "push")) {
+		if (count == 2 && !dashes) open_read(argv, first);
+	} else if (!strcmp(sub, "pull")) {
+		if ((count == 1 || count == 2) && !dashes) open_pull(argv, first, count == 2 ? first + 1 : -1);
+	}
+}
+
+/* pull 收尾：回复是 done 且退出码 0 时改名，pending 时留着（之后 antty wait 收尾），其余删掉 */
+static int finish_pull(const reply_t *r, int code) {
+	if (!r->temp_file || !strcmp(r->status, "pending")) return code;
+	if (!strcmp(r->status, "done") && r->has_exit && r->exit_code == 0 && r->dest_file) {
+		if (rename(r->temp_file, r->dest_file) == 0) return code;
+		fprintf(stderr, "adb: error: cannot move the pulled file to '%s': %s\n", r->dest_file, strerror(errno));
+		code = 1;
+	}
+	unlink(r->temp_file);
+	return code;
+}
+
 static void usage(FILE *f) {
 	fputs("Usage:\n"
 	      "  antty info            show environment and bridge status\n"
 	      "  antty su [args...]    run through the host su (needs approval), e.g. antty su -c 'id'\n"
-	      "  antty adb [args...]   run through the adb bridge (not implemented yet)\n"
+	      "  antty adb [args...]   adb facade, runs on this device as the shell user (needs approval); antty adb help\n"
 	      "  antty wait <number>   wait for an approval result\n"
 	      "  antty doctor          check this environment for known problems (no approval needed)\n"
 	      "Option: --json  print the app's reply as JSON on stdout (antty --json <command>, antty doctor --json, or ANTTY_FORMAT=json)\n"
@@ -308,6 +455,7 @@ int main(int argc, char **argv) {
 		if (argc != 2) { usage(stderr); return EXIT_USAGE; }
 		line = build(cmd, NULL, 0, NULL, 0, -1);
 	} else if (!strcmp(cmd, "su") || !strcmp(cmd, "adb")) {
+		if (!strcmp(cmd, "adb")) adb_files(argc - 2, argv + 2);
 		line = build("run", cmd, argc - 2, argv + 2, should_wait(), -1);
 	} else if (!strcmp(cmd, "wait")) {
 		if (argc != 3) { usage(stderr); return EXIT_USAGE; }
@@ -322,12 +470,17 @@ int main(int argc, char **argv) {
 	}
 
 	char *raw = request(line, json);
+	if (file_fd >= 0) close(file_fd); /* App 有了自己的副本 */
 	reply_t r;
-	if (parse_reply(raw, &r) != 0) { fprintf(stderr, "antty: cannot parse the app's reply\n"); return EXIT_UNAVAILABLE; }
+	if (parse_reply(raw, &r) != 0) {
+		fprintf(stderr, "antty: cannot parse the app's reply\n");
+		if (pull_temp[0]) unlink(pull_temp);
+		return EXIT_UNAVAILABLE;
+	}
 	if (json) {
 		fflush(stdout);
 		printf("%s\n", raw);
-		return r.has_exit ? (int)r.exit_code : EXIT_UNAVAILABLE;
+		return finish_pull(&r, r.has_exit ? (int)r.exit_code : EXIT_UNAVAILABLE);
 	}
-	return report(&r);
+	return finish_pull(&r, report(&r));
 }

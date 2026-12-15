@@ -7,6 +7,7 @@
     <string name="bridge_root">Root 橋接</string>
     <string name="bridge_tag_each_time">每次批准</string>
     <string name="bridge_adb">ADB 橋接</string>
+    <string name="bridge_tag_approval">需要核准</string>
     <string name="bridge_section_grants">已記住的授權</string>
     <string name="bridge_remembered_at">記住於 %1$s</string>
     <string name="bridge_remembered_unknown">記住時間不明</string>

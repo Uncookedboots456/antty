@@ -14,6 +14,8 @@
 - **终端**：经典引擎基于 Termux 的 terminal-view / terminal-emulator。新的 GPU 引擎（libghostty-vt + Rust + GLES 3）
   正在做，可以从「+」菜单试用。
 - **桥接与审批**：环境里的 `su`、`adb` 都转给 `antty` 命令，再经 Unix 套接字交给 App；App 弹出批准卡片，在后台时发通知。
+  Root 设备（Magisk / KernelSU / APatch）上 `su` 经 antty 的 root helper 以 root 执行；`adb` 是常用子命令的门面
+  （`shell`、`exec-out`、`install`、`uninstall`、`push`、`pull`、`logcat`、`reboot`），在手机本机以 shell 身份执行。没有 Root 的设备接下来用 Shizuku 支持。
   规则像 sudo：不分是谁敲的，一律要批准；「允许并记住」只在当前会话有效；高风险命令永远不记住；超时自动拒绝。
 - **给 Agent**：`~/AGENTS.md` 说明环境和已记住的授权；标准输入不是终端时 `antty` 立即返回「待批准」。
   退出码固定：75 待批准、77 拒绝或超时、69 不可用、64 用法错误。给 Agent 的输出一律英文。
@@ -21,7 +23,7 @@
 - **设置**：主题（Tokyo Night 等）、光标形状和动画、字体、会话守护、环境检查与修复。所有设置都在一个 JSON 文件里，可以在环境里直接改。
 - **语言**：English、简体中文、繁體中文。
 
-还没有：adb 桥接（会提示未实现）、中文输入（librime）、SSH、其他发行版、MCP。
+还没有：Shizuku（没有 Root 时的 adb）、中文输入（librime）、SSH、其他发行版、MCP。
 
 ## 构建
 

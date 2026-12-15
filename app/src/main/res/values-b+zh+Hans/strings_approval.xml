@@ -44,4 +44,12 @@
     <string name="approval_risk_set_system_property">修改系统属性</string>
     <string name="approval_risk_change_system_settings">修改系统设置</string>
     <string name="approval_risk_manage_packages">管理软件包</string>
+    <string name="approval_risk_install_app">安装应用</string>
+    <string name="approval_risk_clear_app_data">清除应用数据</string>
+    <string name="approval_risk_change_permissions">修改应用权限</string>
+    <string name="approval_risk_disable_app">停用应用</string>
+    <string name="approval_risk_stop_app">停止应用或进程</string>
+    <string name="approval_risk_simulate_input">模拟点按和按键</string>
+    <string name="approval_risk_control_system_service">控制系统服务</string>
+    <string name="approval_risk_clear_logs">清空或调整系统日志</string>
 </resources>

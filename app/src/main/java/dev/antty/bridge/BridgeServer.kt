@@ -2,6 +2,7 @@ package dev.antty.bridge
 
 import android.net.LocalServerSocket
 import android.net.LocalSocket
+import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.util.Log
 import kotlinx.coroutines.CancellationException
@@ -28,6 +29,10 @@ class BridgeServer(
     private val executor: HostExecutor,
     /** `antty doctor`：检查会话所在的环境，返回回复；环境找不到时返回 null。 */
     private val doctor: suspend (sessionId: String) -> Reply? = { null },
+    /** `adb devices -l` 里的型号信息。 */
+    private val device: AdbFacade.Device = AdbFacade.Device(),
+    /** `antty info` 里特权来源那一行（例如 `root: ready (uid 0)`）。 */
+    private val sources: () -> String = { "none" },
 ) : Closeable {
 
     val name: String = "antty-" + randomString(16)
@@ -102,7 +107,8 @@ class BridgeServer(
         val sessionId = tokens[req.token] ?: return Replies.error("bad_token")
         return when (req.method) {
             "info" -> Replies.info(
-                "session=$sessionId\nbridges: su=needs approval adb=not implemented\ntimeout=${approvals.timeoutSec}s\nchecks: antty doctor\n",
+                "session=$sessionId\nbridges: su (as root) and adb (as shell, uid 2000), each command needs approval\n" +
+                    "privilege sources: ${sources()}\ntimeout=${approvals.timeoutSec}s\nchecks: antty doctor\n",
             )
             "run" -> run(sessionId, req, stdio, progress)
             // 只读检查，不碰宿主权限，不要审批
@@ -120,22 +126,76 @@ class BridgeServer(
         val target = req.target ?: return Replies.error("missing_target")
         if (target !in setOf("su", "adb")) return Replies.error("unknown_target")
         if (stdio == null) return Replies.error("no_stdio")
-        executor.validate(target, req.argv)?.let { return Replies.usage(it.code, it.message) }
-        val pending = approvals.check(sessionId, target, req.argv)
-            ?: return execute(target, req.argv, stdio)
+        // 用法错误在发出审批请求之前就返回：不让用户批准一条执行不了、或者执行出来和卡片上写的不一样的命令
+        val op = when (val parsed = Facades.parse(target, req.argv, device)) {
+            is Parsed.Usage -> return Replies.usage(parsed.code, parsed.message)
+            // adb devices、version 这类：App 直接回答，不碰宿主权限
+            is Parsed.Local -> return Replies.done(parsed.exit, parsed.text)
+            is Parsed.Op -> parsed.op
+        }
+        // 交来的本地文件要和 App 自己的解析一致：是哪个参数、读还是写
+        val expected = listOfNotNull(op.file?.let { it.arg to it.mode })
+        if (req.files.map { it.arg to it.mode } != expected || stdio.files.size != expected.size) return Replies.error("file_mismatch")
+        val pull = req.files.firstOrNull()?.takeIf { op.kind == Operation.Kind.PULL }?.let { PullFiles(it.temp, it.dest) }
+        val pending = approvals.check(sessionId, op) ?: return execute(op, stdio).withPull(pull)
+        // 本地文件替调用方留一份：Agent 不等（75），或者等到一半被打断，之后 antty wait 批准了就用它们执行
+        if (op.file != null) park(pending.id, stdio, pull)
         if (!req.wait) return Replies.pending(pending)
         progress(Replies.waiting(pending))
-        return finish(pending.id, approvals.claim(pending.id, sessionId), stdio)
+        return finish(pending.id, approvals.claim(pending.id, sessionId), stdio, pull)
     }
 
-    private suspend fun finish(id: Int, claim: ApprovalCenter.Claim, stdio: Stdio): Reply = when (claim) {
-        is ApprovalCenter.Claim.Run -> execute(claim.request.target, claim.request.argv, stdio).copy(id = id)
-        is ApprovalCenter.Claim.Denied -> Replies.denied(id, claim.reason)
+    /** `adb pull` 的临时文件和目标（环境里的路径），原样放回最后的回复，由 antty 收尾。 */
+    private data class PullFiles(val temp: String?, val dest: String?)
+
+    private fun Reply.withPull(p: PullFiles?) = if (p == null) this else copy(tempFile = p.temp, destFile = p.dest)
+
+    /** 要审批的请求替调用方留着的本地文件（领取结果时取走）。 */
+    private class Parked(val files: List<ParcelFileDescriptor>, val pull: PullFiles?, val at: Long)
+
+    private val parked = ConcurrentHashMap<Int, Parked>()
+
+    private fun park(id: Int, stdio: Stdio, pull: PullFiles?) {
+        val now = System.currentTimeMillis()
+        // 没人来领的（Agent 一直没 antty wait）过了等待时间再加 10 分钟就关掉
+        val stale = (approvals.timeoutSec + 600) * 1000L
+        parked.entries.removeIf { (_, p) -> (now - p.at > stale).also { old -> if (old) p.files.forEach { runCatching { it.close() } } } }
+        parked[id] = Parked(stdio.files.map { it.dup() }, pull, now)
     }
 
-    private suspend fun execute(target: String, argv: List<String>, stdio: Stdio): Reply =
-        when (val r = executor.run(target, argv, stdio)) {
-            is HostExecutor.Result.Done -> Replies.done(r.exit)
+    /**
+     * 领取结果之后：批准了就执行，拒绝了就回复原因。[pull] 是这次请求里的 pull 信息；
+     * 从 `antty wait` 来的没有，用发请求时留下的。
+     */
+    private suspend fun finish(id: Int, claim: ApprovalCenter.Claim, stdio: Stdio, pull: PullFiles? = null): Reply {
+        // 不是这个会话的、不存在的编号：什么都不动（不透露、也不碰别人留着的文件）
+        if (claim is ApprovalCenter.Claim.Denied && claim.reason == "unknown_request") return Replies.denied(id, claim.reason)
+        val park = parked.remove(id)
+        val p = pull ?: park?.pull
+        var handedOver = false
+        try {
+            return when (claim) {
+                is ApprovalCenter.Claim.Run -> {
+                    val op = claim.request.op
+                    val full = when {
+                        op.file == null || stdio.files.isNotEmpty() -> stdio
+                        park != null -> stdio.withFiles(park.files).also { handedOver = true }
+                        else -> return Replies.unavailable(
+                            "file_gone", "Request #$id was approved, but its local file is no longer held by the app. Run the command again.",
+                        ).withPull(p)
+                    }
+                    execute(op, full).copy(id = id).withPull(p)
+                }
+                is ApprovalCenter.Claim.Denied -> Replies.denied(id, claim.reason).withPull(p)
+            }
+        } finally {
+            if (!handedOver) park?.files?.forEach { runCatching { it.close() } }
+        }
+    }
+
+    private suspend fun execute(op: Operation, stdio: Stdio): Reply =
+        when (val r = executor.run(op, stdio)) {
+            is HostExecutor.Result.Done -> Replies.done(r.exit, r.text)
             is HostExecutor.Result.Unavailable -> Replies.unavailable(r.code, r.message)
         }
 

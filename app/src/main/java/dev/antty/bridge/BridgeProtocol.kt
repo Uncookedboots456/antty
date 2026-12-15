@@ -39,7 +39,9 @@ object BridgeProtocol {
 /**
  * [method]：
  * - `info`：环境和桥接状态
- * - `run`：通过桥接执行，[target] 为 `su` 或 `adb`，[argv] 为参数；[wait] 为 true 时阻塞到有结果
+ * - `run`：通过桥接执行，[target] 为 `su` 或 `adb`，[argv] 为参数；[wait] 为 true 时阻塞到有结果。
+ *   [files] 是 antty 在环境里打开、跟在 0 / 1 / 2 后面一起交来的本地文件（`adb install / push / pull`），
+ *   每项写明是 argv 里的哪个参数、读还是写；App 按自己的解析核对，对不上就拒绝
  * - `wait`：等待编号为 [id] 的审批请求，批准后在这次连接交来的 fd 上执行
  * - `doctor`：检查调用方所在的环境（只读，不要审批），结果在 [Reply.checks]
  */
@@ -52,13 +54,21 @@ data class Request(
     val argv: List<String> = emptyList(),
     val wait: Boolean = false,
     val id: Int? = null,
+    val files: List<FileArg> = emptyList(),
 )
+
+/**
+ * 随请求交来的一个本地文件。`adb pull` 的文件是 antty 建的临时文件 [temp]（环境里的绝对路径），成功后改名成 [dest]：
+ * 两个路径 App 只是记下，放进最后的回复（[Reply.tempFile]、[Reply.destFile]），好让之后的 `antty wait` 也能收尾。
+ */
+@Serializable
+data class FileArg(val arg: Int, val mode: String, val temp: String? = null, val dest: String? = null)
 
 /**
  * [status]：done / waiting（中途，不是结果）/ pending / denied / unavailable / usage / error。
  * [reason] 是机器码：denied 时 user_denied / timeout / session_ended / unknown_request，
  * unavailable、usage、error 时说明是哪一种（例如 no_host_su、su_args、bad_token）。
- * [risk] 是 normal / high，[riskCode] 见 [ApprovalCenter.Assessment.code]。
+ * [risk] 是 read / normal / high，[riskCode] 见 [RiskRules]。
  */
 @Serializable
 data class Reply(
@@ -71,6 +81,12 @@ data class Reply(
     val riskCode: String? = null,
     val timeoutSec: Int? = null,
     val text: String? = null,
+    /**
+     * `adb pull` 的收尾：status 是 done 且 exit 是 0 时 antty 把 [tempFile] 改名成 [destFile]，
+     * 是别的结果（pending 除外）时删掉 [tempFile]。
+     */
+    val tempFile: String? = null,
+    val destFile: String? = null,
     /** `doctor` 的逐项结果。 */
     val checks: List<dev.antty.sandbox.Doctor.Result>? = null,
 )
@@ -80,7 +96,7 @@ data class Reply(
  * status 是 done 的说明 antty 打到标准输出，其余打到标准错误。
  */
 object Replies {
-    fun done(exit: Int) = Reply(status = "done", exit = exit)
+    fun done(exit: Int, text: String? = null) = Reply(status = "done", exit = exit, text = text)
 
     fun info(text: String) = Reply(status = "done", exit = 0, text = text)
 
@@ -94,7 +110,7 @@ object Replies {
     )
 
     fun pending(p: ApprovalCenter.Pending): Reply {
-        val risk = if (p.risk == ApprovalCenter.Risk.HIGH) "high" else "normal"
+        val risk = riskName(p.risk)
         val why = p.assessment.reason?.let { " ($it)" } ?: ""
         return Reply(
             status = "pending", exit = BridgeProtocol.EXIT_PENDING, id = p.id,
@@ -120,6 +136,12 @@ object Replies {
         return Reply(status = "denied", exit = BridgeProtocol.EXIT_DENIED, id = id, reason = reason, text = text)
     }
 
+    fun riskName(r: ApprovalCenter.Risk) = when (r) {
+        ApprovalCenter.Risk.READ -> "read"
+        ApprovalCenter.Risk.NORMAL -> "normal"
+        ApprovalCenter.Risk.HIGH -> "high"
+    }
+
     fun usage(code: String, message: String) =
         Reply(status = "usage", exit = BridgeProtocol.EXIT_USAGE, reason = code, text = "antty: $message\n")
 
@@ -132,6 +154,7 @@ object Replies {
             "bad_version" -> "protocol version mismatch between antty and the app (reinstall or restart the app)"
             "bad_token" -> "this session's bridge token is not valid (the session may have been closed)"
             "no_stdio" -> "standard input/output were not passed to the app"
+            "file_mismatch" -> "antty and the app disagree about which local file this command uses (reinstall or restart the app)"
             else -> code.replace('_', ' ')
         }
         return Reply(status = "error", exit = BridgeProtocol.EXIT_UNAVAILABLE, reason = code, text = "[bridge] error: $what\n")

@@ -1,7 +1,9 @@
 package dev.antty.bridge
 
 import android.os.IBinder
+import android.os.ParcelFileDescriptor
 import android.os.RemoteException
+import android.system.Os
 import android.system.OsConstants
 import android.util.Log
 import dev.antty.priv.HostRouter
@@ -13,64 +15,99 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
 import kotlin.concurrent.thread
 
 /**
  * 审批通过后，在宿主（Android）一侧真正执行桥接命令。命令的 0 / 1 / 2 是调用方交来的 fd（[Stdio]），
  * 输出直接流到环境里，没有长度上限；调用方断开（Ctrl-C、被杀、Agent 的工具超时）时结束命令。
  *
- * 执行交给特权来源的 helper（[HostRouter] 按身份挑：su → ROOT）。这里不知道来源是 root 还是 Shizuku，
- * 也不再自己起宿主的 su：su 管理器只在 helper 第一次起来时问一次，每条命令由 antty 的审批把关。
+ * 执行交给特权来源的 helper（[HostRouter] 按 [Operation.identity] 挑：su → ROOT，adb → SHELL；
+ * 只有 root 来源时 helper 降到 shell 再执行）。这里不知道来源是 root 还是 Shizuku。
  *
- * - `su`：以 root 跑 `sh -c 命令`。
- * - `adb`：还没有实现（D4：adb 门面，降到 shell 身份执行）。
+ * - SU / SHELL / EXEC_OUT：宿主 `sh -c 命令`。
+ * - INSTALL：`pm install -S <大小>`，标准输入是交来的 APK。
+ * - PUSH：标准输入是交来的本地文件；PULL：标准输出是交来的临时文件（antty 成功后才改名）。
+ * - 其余：[Operation.hostArgv] 直接 exec，不经 shell。
  */
 class HostExecutor(private val router: HostRouter) {
 
-    /** 用法问题：[code] 是机器码，[message] 是给人和 Agent 看的英文。 */
-    data class Problem(val code: String, val message: String)
-
     sealed interface Result {
-        data class Done(val exit: Int) : Result
+        /** [text] 是给 Agent 看的结果说明（push / pull 像真 adb 一样报一行），打到标准输出。 */
+        data class Done(val exit: Int, val text: String? = null) : Result
         data class Unavailable(val code: String, val message: String) : Result
     }
 
-    /**
-     * 执行前检查用法，不合法时返回问题。必须在发出审批请求之前调用：
-     * 不让用户批准一条执行不了、或者执行出来和卡片上写的不一样的命令。
-     */
-    fun validate(target: String, argv: List<String>): Problem? = when (target) {
-        "su" -> when {
-            // 交互式 root shell：桥接不提供，环境里也不应该出现真 root 的长驻 shell
-            argv.isEmpty() -> Problem("su_interactive", "Interactive su is not supported. Use su -c 'command' or antty su <command>.")
-            // 真 su 的 -c 只吃一个参数。多出来的参数如果拼进命令，`su -c ls '; reboot'` 就会变成 `ls ; reboot`
-            argv[0] == "-c" && argv.size != 2 -> Problem("su_args", "su -c takes exactly one argument: quote the whole command, for example su -c 'id; whoami'.")
-            argv[0] != "-c" && argv[0].startsWith("-") -> Problem("su_option", "Only two forms are supported: su -c 'command' or su command args... (options such as ${argv[0]} are not supported).")
-            else -> null
-        }
-        else -> null
-    }
-
     /** 执行并等它结束。[stdio] 在这里关掉（交给 helper 之后 App 不再持有调用方的 fd）。 */
-    suspend fun run(target: String, argv: List<String>, stdio: Stdio): Result = stdio.use {
-        when (target) {
-            "su" -> {
-                validate("su", argv)?.let { return Result.Unavailable(it.code, it.message) }
-                // -c 的参数原样交给宿主 shell；其他写法每个参数加引号，执行的就是批准卡片上显示的那条命令
-                val command = if (argv[0] == "-c") argv[1] else argv.joinToString(" ") { shellQuote(it) }
-                runOnHost(Identity.ROOT, listOf(SH, "-c", command), stdio)
+    suspend fun run(op: Operation, stdio: Stdio): Result = stdio.use {
+        val (in0, out1, err2) = stdio.parcelFds()
+        val file = op.file?.let { stdio.files.singleOrNull() ?: return Result.Unavailable("no_file", "The local file was not passed to the app.") }
+        when (op.kind) {
+            Operation.Kind.SU -> runOnHost(op.identity, listOf(SH, "-c", op.command!!), in0, out1, err2, stdio)
+            Operation.Kind.SHELL, Operation.Kind.EXEC_OUT -> {
+                val devNull = if (op.noStdin) ParcelFileDescriptor.open(File("/dev/null"), ParcelFileDescriptor.MODE_READ_ONLY) else null
+                try {
+                    runOnHost(op.identity, listOf(SH, "-c", op.command!!), devNull ?: in0, out1, err2, stdio)
+                } finally {
+                    devNull?.close()
+                }
             }
-            "adb" -> Result.Unavailable("not_implemented", "The adb bridge is not implemented yet (only su is available).")
-            else -> Result.Unavailable("unknown_target", "unknown bridge: $target")
+            Operation.Kind.INSTALL -> {
+                val size = fileSize(file!!) ?: return Result.Unavailable("bad_file", "${op.label} is not a regular file.")
+                // pm install -S <大小> 从标准输入读 APK；选项放在 -S 后面
+                val argv = op.hostArgv.take(2) + listOf("-S", size.toString()) + op.hostArgv.drop(2)
+                runOnHost(op.identity, argv, file, out1, err2, stdio)
+            }
+            Operation.Kind.PUSH -> {
+                val size = fileSize(file!!) ?: return Result.Unavailable("bad_file", "${op.label} is not a regular file.")
+                when (val r = runOnHost(op.identity, op.hostArgv, file, out1, err2, stdio)) {
+                    is Result.Done -> if (r.exit == 0) r.copy(text = "${op.label}: 1 file pushed, $size bytes.\n") else r
+                    else -> r
+                }
+            }
+            Operation.Kind.PULL -> {
+                // 命令结束后再看临时文件写了多少：先留一份，stdio 交给 helper 后会关掉
+                val keep = file!!.dup()
+                try {
+                    when (val r = runOnHost(op.identity, op.hostArgv, in0, file, err2, stdio)) {
+                        is Result.Done -> if (r.exit == 0) r.copy(text = "${op.label}: 1 file pulled, ${fileSize(keep) ?: 0} bytes.\n") else r
+                        else -> r
+                    }
+                } finally {
+                    keep.close()
+                }
+            }
+            else -> runOnHost(op.identity, op.hostArgv, in0, out1, err2, stdio)
         }
     }
 
-    private suspend fun runOnHost(identity: Identity, argv: List<String>, stdio: Stdio): Result {
+    private fun fileSize(pfd: ParcelFileDescriptor): Long? = runCatching {
+        Os.fstat(pfd.fileDescriptor).takeIf { OsConstants.S_ISREG(it.st_mode) }?.st_size
+    }.getOrNull()
+
+    /** 在 helper 里起 [argv]，0 / 1 / 2 接 [fd0] / [fd1] / [fd2]。起来之后关掉 [stdio]（helper 有了自己的副本）。 */
+    private suspend fun runOnHost(
+        identity: Identity, argv: List<String>,
+        fd0: ParcelFileDescriptor, fd1: ParcelFileDescriptor, fd2: ParcelFileDescriptor, stdio: Stdio,
+    ): Result {
         val route = try {
             router.open(identity)
         } catch (e: SourceUnavailable) {
             return Result.Unavailable(e.code, e.message.orEmpty())
         }
+        // 终端换成管道再交出去（见 TtyRelay）
+        val relay = TtyRelay()
+        try {
+            return spawnAndWait(route, argv, relay.wrap(fd0, input = true), relay.wrap(fd1, false), relay.wrap(fd2, false), stdio, relay)
+        } finally {
+            relay.close()
+        }
+    }
+
+    private suspend fun spawnAndWait(
+        route: HostRouter.Route, argv: List<String>,
+        fd0: ParcelFileDescriptor, fd1: ParcelFileDescriptor, fd2: ParcelFileDescriptor, stdio: Stdio, relay: TtyRelay,
+    ): Result {
         val exited = CompletableDeferred<Int>()
         val callback = object : IExitCallback.Stub() {
             override fun exited(code: Int) {
@@ -81,7 +118,6 @@ class HostExecutor(private val router: HostRouter) {
         val death = IBinder.DeathRecipient { exited.completeExceptionally(RemoteException("privileged helper died")) }
         val binder = route.helper.asBinder()
         val err = IntArray(1)
-        val (fd0, fd1, fd2) = stdio.parcelFds()
         val proc: IPrivProcess = try {
             binder.linkToDeath(death, 0)
             route.helper.exec(argv.toTypedArray(), route.asShell, fd0, fd1, fd2, callback, err)
@@ -93,8 +129,9 @@ class HostExecutor(private val router: HostRouter) {
         }
         // helper 有了自己的副本
         stdio.close()
+        relay.afterSpawn()
         try {
-            return Result.Done(exited.await())
+            return Result.Done(exited.await()).also { relay.finish() }
         } catch (e: RemoteException) {
             return disconnected(route.source.id)
         } catch (e: CancellationException) {
