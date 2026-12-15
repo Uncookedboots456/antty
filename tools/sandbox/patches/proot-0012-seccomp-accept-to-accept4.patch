@@ -1,0 +1,43 @@
+被 Android seccomp 拦下的 accept 改发 accept4：
+
+Android 应用的 seccomp 过滤器按 bionic 实际用到的系统调用放行，arm64 上只有 accept4，
+没有 accept。glibc 的 accept() 直接发 accept（202），被 SECCOMP_RET_TRAP 拦下后由补丁 0002
+答成 -ENOSYS：tmux 服务端打印「fatal: Function not implemented: accept failed」后退出
+（客户端报 server exited unexpectedly），ssh-agent 在 poll 说可读、accept 失败之间无限空转，
+ssh-add 一直等不到回应。
+
+和 0002 对 faccessat2 的处理一样，在 SIGSYS 里把 x8 换成 accept4、x3（flags）置 0、PC 退回
+svc 重新执行；accept(fd, addr, len) 与 accept4(fd, addr, len, 0) 语义相同。
+
+--- a/src/tracee/event.c
++++ b/src/tracee/event.c
+@@ -450,6 +450,29 @@
+ 			}
+ 		}
+ 	}
++
++	/* bionic 只用 accept4，Android 应用的 seccomp 在 arm64 上不放行 accept。
++	 * glibc 的 accept() 直接发 accept，tmux 服务端、ssh-agent 这类程序拿到
++	 * ENOSYS 后要么退出、要么在 poll 和 accept 之间空转。accept(fd, addr, len)
++	 * 与 accept4(fd, addr, len, 0) 完全等价，改发 accept4。  */
++	if (!is_32on64_mode(tracee)
++	    && (word_t) siginfo.si_syscall == detranslate_sysnum(get_abi(tracee), PR_accept)) {
++		struct user_regs_struct regs;
++		struct iovec iov = { .iov_base = &regs, .iov_len = sizeof(regs) };
++
++		status = ptrace(PTRACE_GETREGSET, tracee->pid, NT_PRSTATUS, &iov);
++		if (status == 0) {
++			regs.regs[8] = detranslate_sysnum(get_abi(tracee), PR_accept4);
++			regs.regs[3] = 0; /* flags */
++			regs.pc -= 4; /* Back onto the "svc" instruction.  */
++			status = ptrace(PTRACE_SETREGSET, tracee->pid, NT_PRSTATUS, &iov);
++			if (status == 0) {
++				VERBOSE(tracee, 1, "vpid %" PRIu64 ": trapped accept re-issued as accept4",
++					tracee->vpid);
++				return 0;
++			}
++		}
++	}
+ #endif
+ 
+ 	status = fetch_regs(tracee);

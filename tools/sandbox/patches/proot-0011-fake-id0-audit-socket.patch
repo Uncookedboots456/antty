@@ -1,0 +1,49 @@
+fake_id0：审计套接字按「内核没有审计」回答：
+
+shadow 的 groupadd / useradd、PAM、sudo 启动时会 audit_open()，即
+socket(AF_NETLINK, SOCK_RAW, NETLINK_AUDIT)。失败且 errno 不是 EINVAL /
+EPROTONOSUPPORT / EAFNOSUPPORT 时，groupadd 打印「Cannot open audit interface -
+aborting.」后退出。Android 的 SELinux 不让应用建审计套接字（EACCES），于是在 App
+会话里所有建系统用户或组的包都配置失败（dbus-system-bus-common 的 messagebus、
+openssh-client 的 _ssh 组等），sudo 也报「unable to open audit system」。
+
+fake_id0 在进入 socket() 时把 AF_NETLINK + NETLINK_AUDIT 直接答成
+-EPROTONOSUPPORT，不再交给内核。其他套接字不受影响。
+
+--- a/src/extension/fake_id0/fake_id0.c
++++ b/src/extension/fake_id0/fake_id0.c
+@@ -31,6 +31,8 @@
+ #include <string.h>      /* memcpy(3), */
+ #include <stdlib.h>      /* strtol(3), */
+ #include <linux/auxvec.h>/* AT_,  */
++#include <sys/socket.h>  /* AF_NETLINK, */
++#include <linux/netlink.h> /* NETLINK_AUDIT, */
+ 
+ #include "extension/extension.h"
+ #include "syscall/syscall.h"
+@@ -120,6 +122,7 @@
+ 	{ PR_setuid,		FILTER_SYSEXIT },
+ 	{ PR_setuid32,		FILTER_SYSEXIT },
+ 	{ PR_setxattr,		FILTER_SYSEXIT },
++	{ PR_socket,		0 },
+ 	{ PR_setdomainname,	FILTER_SYSEXIT },
+ 	{ PR_sethostname,	FILTER_SYSEXIT },
+ 	{ PR_lsetxattr,		FILTER_SYSEXIT },
+@@ -295,6 +298,17 @@
+ 		return 0;
+ 	}
+ 
++	case PR_socket:
++		/* 假 root 下 groupadd / useradd（shadow）、PAM、sudo 会先开审计
++		 * 套接字，打不开且错误不是「内核没有审计」时直接中止。Android 的
++		 * SELinux 不让应用建 NETLINK_AUDIT 套接字（EACCES），于是所有建系统
++		 * 用户的包（dbus、openssh-client 的 _ssh 组……）都配置失败。按「内核
++		 * 没编审计」回答，这些程序会照常继续。  */
++		if (peek_reg(tracee, ORIGINAL, SYSARG_1) == AF_NETLINK
++		    && peek_reg(tracee, ORIGINAL, SYSARG_3) == NETLINK_AUDIT)
++			return -EPROTONOSUPPORT;
++		return 0;
++
+ 	case PR_setgroups:
+ 	case PR_setgroups32:
+ 	case PR_getgroups:

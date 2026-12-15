@@ -1,0 +1,69 @@
+fake_id0：SO_PEERCRED 返回对端的假 uid/gid：
+
+getsockopt(SOL_SOCKET, SO_PEERCRED) 由内核答宿主上的真 uid/gid（App 的 uid，如 10672），
+而 -0 下环境里的进程 getuid() 是 0。tmux 服务端、ssh-agent 等用 getpeereid() 比较对端和
+自己的 uid，不一致就拒绝：tmux 客户端报「access not allowed」，ssh-add 报「communication
+with agent failed」。
+
+退出 getsockopt 时，若对端 uid 等于 PRoot 的真 uid：对端是本 PRoot 的 tracee 就换成它的
+fake_id0 假 euid/egid；不是（比如另一个会话的 PRoot 里的进程，宿主上同一个 uid）就按调用者
+的身份。宿主 uid 不同的对端原样返回。
+
+--- a/src/extension/fake_id0/fake_id0.c
++++ b/src/extension/fake_id0/fake_id0.c
+@@ -123,6 +123,7 @@
+ 	{ PR_setuid32,		FILTER_SYSEXIT },
+ 	{ PR_setxattr,		FILTER_SYSEXIT },
+ 	{ PR_socket,		0 },
++	{ PR_getsockopt,	FILTER_SYSEXIT },
+ 	{ PR_setdomainname,	FILTER_SYSEXIT },
+ 	{ PR_sethostname,	FILTER_SYSEXIT },
+ 	{ PR_lsetxattr,		FILTER_SYSEXIT },
+@@ -579,6 +580,47 @@
+ 		poke_reg(tracee, SYSARG_RESULT, config->egid);
+ 		return 0;
+ 
++	case PR_getsockopt: {
++		struct ucred cred;
++		word_t address;
++		Tracee *peer;
++		Extension *peer_extension;
++		const Config *peer_config = config;
++		int status;
++
++		/* SO_PEERCRED 给的是宿主上的真 uid/gid（App 的 uid），而环境里的
++		 * 进程以为自己是 root：tmux 服务端、ssh-agent 比较对端 uid 和自己的
++		 * getuid() 后拒绝连接。对端是本 PRoot 里的进程时换成它的假 uid/gid；
++		 * 找不到（比如另一个会话的 PRoot 里的进程，宿主上仍是同一个 uid）
++		 * 时按和调用者同一身份处理。宿主 uid 不同的对端不动。  */
++		result = peek_reg(tracee, CURRENT, SYSARG_RESULT);
++		if ((int) result < 0
++		    || peek_reg(tracee, ORIGINAL, SYSARG_2) != SOL_SOCKET
++		    || peek_reg(tracee, ORIGINAL, SYSARG_3) != SO_PEERCRED)
++			return 0;
++
++		address = peek_reg(tracee, ORIGINAL, SYSARG_4);
++		status = read_data(tracee, &cred, address, sizeof(cred));
++		if (status < 0 || cred.uid != getuid())
++			return 0;
++
++		peer = get_tracee(tracee, cred.pid, false);
++		if (peer != NULL) {
++			peer_extension = get_extension(peer, fake_id0_callback);
++			if (peer_extension != NULL && peer_extension->config != NULL)
++				peer_config = talloc_get_type_abort(peer_extension->config, Config);
++		}
++
++		cred.uid = peer_config->euid;
++		if (cred.gid == getgid())
++			cred.gid = peer_config->egid;
++
++		status = write_data(tracee, address, &cred, sizeof(cred));
++		if (status < 0)
++			return status;
++		return 0;
++	}
++
+ 	case PR_getresuid:
+ 	case PR_getresuid32:
+ 		POKE_MEM_ID(SYSARG_1, ruid);

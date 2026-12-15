@@ -1,0 +1,122 @@
+在 Android 应用的 seccomp 下模拟 set*id（fake_id0）：
+
+Android 给应用进程装的 seccomp 过滤器会用 SECCOMP_RET_TRAP 拦下 setuid、setgid、
+setregid、setresgid、setfsuid、setfsgid、setgroups 等（setresuid 放行），而且最严格的
+动作优先，比 PRoot 的 SECCOMP_RET_TRACE 先生效：PRoot 收不到进入事件，fake_id0 本该在
+进入时整个模拟掉的调用被内核直接跳过，再由补丁 0002 答成 -ENOSYS。于是在 App 的会话里
+sudo（setresgid）、ping（setuid）、su.distrib、runuser、setpriv、start-stop-daemon --chuid、
+包的 postinst 里切用户的步骤全都报「Function not implemented」。（run-as 起的 proot 没有这层
+seccomp，所以只在 App 的会话里出现。）
+
+新增扩展事件 SECCOMP_TRAPPED：补丁 0002 的 SIGSYS 处理在答 -ENOSYS 之前先通知扩展；
+fake_id0 对 set*id 一族沿用原来的模拟（用它记的假 uid/gid 和权限判断算出结果或 -EPERM），
+setgroups 在假 euid 为 0 时成功。其他被拦的系统调用仍答 -ENOSYS。
+
+--- a/src/tracee/event.c
++++ b/src/tracee/event.c
+@@ -460,6 +460,22 @@
+ 	 * the result register is written back.  */
+ 	save_current_regs(tracee, ORIGINAL);
+ 	tracee->restore_original_regs = false;
++
++	/* 先让扩展模拟被拦下的系统调用：Android 应用的 seccomp 拦下了
++	 * setuid / setgid / setresgid / setgroups 等，fake_id0 本该在进入时
++	 * 把它们整个模拟掉，但 SIGSYS 先到，PRoot 看不到进入事件。  */
++	status = notify_extensions(tracee, SECCOMP_TRAPPED,
++				(intptr_t) get_sysnum(tracee, ORIGINAL), 0);
++	if (status > 0) {
++		status = push_regs(tracee);
++		if (status < 0)
++			return SIGSYS;
++
++		VERBOSE(tracee, 1, "vpid %" PRIu64 ": trapped syscall %d emulated by an extension",
++			tracee->vpid, siginfo.si_syscall);
++		return 0;
++	}
++
+ 	poke_reg(tracee, SYSARG_RESULT, (word_t) -ENOSYS);
+ 
+ 	status = push_regs(tracee);
+--- a/src/extension/extension.h
++++ b/src/extension/extension.h
+@@ -132,6 +132,14 @@
+ 	 * for a detailed usage.  See print_usage() as an example.  */
+ 	PRINT_USAGE,
+ 
++	/* A syscall was trapped by a seccomp filter outside PRoot's
++	 * control (SIGSYS with SYS_SECCOMP, e.g. Android's app policy)
++	 * and the kernel skipped it: "(word_t) data1" is its translated
++	 * number.  The registers are fetched and the ORIGINAL bank holds
++	 * the arguments.  An extension that emulates the syscall writes
++	 * SYSARG_RESULT and returns > 0; otherwise PRoot answers -ENOSYS.  */
++	SECCOMP_TRAPPED,
++
+     /* Called for every already opened file descriptor:
+      * "(const char *)" data1" is the path, "(int) data2" is the file descriptor" */
+     ALREADY_OPENED_FD,
+--- a/src/extension/fake_id0/fake_id0.c
++++ b/src/extension/fake_id0/fake_id0.c
+@@ -775,9 +775,63 @@
+  * Handler for this @extension.  It is triggered each time an @event
+  * occurred.  See ExtensionEvent for the meaning of @data1 and @data2.
+  */
++/**
++ * Emulate a syscall of @tracee that a seccomp filter outside PRoot
++ * trapped before PRoot saw it enter (Android's app policy blocks
++ * setuid, setgid, setresgid, setgroups, setfsuid, ...).  The ORIGINAL
++ * register bank holds its arguments.  This function returns 1 when
++ * it wrote the result, 0 to let PRoot answer -ENOSYS.
++ */
++static int handle_seccomp_trapped(Tracee *tracee, Config *config, word_t sysnum)
++{
++	int status;
++
++	switch (sysnum) {
++	case PR_setuid:
++	case PR_setuid32:
++	case PR_setgid:
++	case PR_setgid32:
++	case PR_setreuid:
++	case PR_setreuid32:
++	case PR_setregid:
++	case PR_setregid32:
++	case PR_setresuid:
++	case PR_setresuid32:
++	case PR_setresgid:
++	case PR_setresgid32:
++	case PR_setfsuid:
++	case PR_setfsuid32:
++	case PR_setfsgid:
++	case PR_setfsgid32:
++		/* Same emulation as when the syscall is voided on entry:
++		 * the result (or -EPERM) is computed from @config only.  */
++		status = handle_sysexit_end(tracee, config);
++		if (status < 0)
++			poke_reg(tracee, SYSARG_RESULT, (word_t) status);
++		return 1;
++
++	case PR_setgroups:
++	case PR_setgroups32:
++		/* Supplementary groups are not emulated: succeed only
++		 * if the tracee was supposed to have CAP_SETGID.  */
++		poke_reg(tracee, SYSARG_RESULT, config->euid == 0 ? 0 : (word_t) -EPERM);
++		return 1;
++
++	default:
++		return 0;
++	}
++}
++
+ int fake_id0_callback(Extension *extension, ExtensionEvent event, intptr_t data1, intptr_t data2)
+ {
+ 	switch (event) {
++	case SECCOMP_TRAPPED: {
++		Tracee *tracee = TRACEE(extension);
++		Config *config = talloc_get_type_abort(extension->config, Config);
++
++		return handle_seccomp_trapped(tracee, config, (word_t) data1);
++	}
++
+ 	case INITIALIZATION: {
+ 		const char *uid_string = (const char *) data1;
+ 		const char *gid_string;

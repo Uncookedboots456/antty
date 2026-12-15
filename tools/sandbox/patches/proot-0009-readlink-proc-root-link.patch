@@ -1,0 +1,25 @@
+修复 /proc 下直接指向绝对路径的链接让 PRoot 断言中止：
+
+arm64 上 /proc/device-tree 是指向 /sys/firmware/devicetree/base 的符号链接。
+容器里 readlink 它（lscpu、ls -l /proc、readlink /proc/device-tree 都会）时，
+detranslate_path() 对 "/proc" 下的链接调 readlink_proc2()，后者把 base 截成
+"/proc" 后以写死的 PATH1_IS_PREFIX 调 readlink_proc()，而 readlink_proc() 开头
+assert(comparison == compare_paths("/proc", base)) 此时为 PATHS_ARE_EQUAL，
+断言失败 → SIGABRT → PRoot 退出，--kill-on-exit 连带杀掉整个会话。
+
+改成照实传 compare_paths("/proc", base)：相等时 readlink_proc() 只处理 "self"，
+其余返回 DEFAULT，链接按普通路径继续反向翻译。
+
+--- a/src/path/proc.c
++++ b/src/path/proc.c
+@@ -190,6 +190,9 @@
+ 	if (component[0] == '\0')
+ 		return 0;
+ 
+-	action = readlink_proc(tracee, result, base, component, PATH1_IS_PREFIX);
++	/* @base 可能正好是 "/proc"（比如 /proc/device-tree 这种直接挂在 /proc 下、
++	 * 指向绝对路径的链接），这时它和 "/proc" 相等而不是前缀；照实比较，
++	 * 不能写死 PATH1_IS_PREFIX，否则 readlink_proc() 里的断言会让整个 PRoot 中止。 */
++	action = readlink_proc(tracee, result, base, component, compare_paths("/proc", base));
+ 	return (action == CANONICALIZE ? strlen(result) : 0);
+ }
