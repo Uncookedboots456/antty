@@ -41,6 +41,7 @@ object BridgeProtocol {
  * - `info`：环境和桥接状态
  * - `run`：通过桥接执行，[target] 为 `su` 或 `adb`，[argv] 为参数；[wait] 为 true 时阻塞到有结果
  * - `wait`：等待编号为 [id] 的审批请求，批准后在这次连接交来的 fd 上执行
+ * - `doctor`：检查调用方所在的环境（只读，不要审批），结果在 [Reply.checks]
  */
 @Serializable
 data class Request(
@@ -70,6 +71,8 @@ data class Reply(
     val riskCode: String? = null,
     val timeoutSec: Int? = null,
     val text: String? = null,
+    /** `doctor` 的逐项结果。 */
+    val checks: List<dev.antty.sandbox.Doctor.Result>? = null,
 )
 
 /**
@@ -80,6 +83,9 @@ object Replies {
     fun done(exit: Int) = Reply(status = "done", exit = exit)
 
     fun info(text: String) = Reply(status = "done", exit = 0, text = text)
+
+    fun doctor(text: String, checks: List<dev.antty.sandbox.Doctor.Result>) =
+        Reply(status = "done", exit = dev.antty.sandbox.Doctor.exitCode(checks), text = text, checks = checks)
 
     /** 要等人批准时先发的一行（只在调用方会等的时候发）。 */
     fun waiting(p: ApprovalCenter.Pending) = Reply(

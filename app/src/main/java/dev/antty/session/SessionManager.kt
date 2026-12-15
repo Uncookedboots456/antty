@@ -9,6 +9,8 @@ import dev.antty.bridge.HostExecutor
 import dev.antty.engine.NativeEngine
 import dev.antty.sandbox.EnvDoctor
 import dev.antty.sandbox.AnttyOverlay
+import dev.antty.sandbox.Compat
+import dev.antty.sandbox.Doctor
 import dev.antty.sandbox.EnvDirs
 import dev.antty.sandbox.EnvStore
 import dev.antty.sandbox.ProotCommand
@@ -46,7 +48,7 @@ class SessionManager private constructor(context: Context) {
         timeoutSec = settings.bridge.value.timeoutSec,
         allowGlobal = settings.bridge.value.allowGlobal,
     )
-    val bridge = BridgeServer(approvals, HostExecutor())
+    val bridge = BridgeServer(approvals, HostExecutor()) { runDoctor(it) }
 
     /** 主屏是否在前台（MainActivity 的 onStart / onStop 设置）。不在前台时审批请求改发通知。 */
     val visible = MutableStateFlow(false)
@@ -182,6 +184,73 @@ class SessionManager private constructor(context: Context) {
             }
         }
 
+    // ---------- 适配知识库和 antty doctor ----------
+
+    /** 适配问题知识库（assets/compat.json）。读不到时为空，不影响别的功能。 */
+    private val compat: Compat.Base by lazy {
+        runCatching { appContext.assets.open(COMPAT_ASSET).use { Compat.parse(it.reader().readText()) } }
+            .onFailure { android.util.Log.w("antty", "compat.json", it) }
+            .getOrDefault(Compat.Base())
+    }
+
+    /** 和环境 [env] 相关的已知问题（AGENTS.md 的 Known limitations、antty doctor）。 */
+    fun compatFor(env: EnvDirs): List<Compat.Entry> =
+        envs.get(env.id)?.let { Compat.forEnv(compat, it.manifest) }.orEmpty()
+
+    /** 桥接的 `doctor` 请求：检查会话 [sessionId] 所在的环境（只读）。 */
+    private suspend fun runDoctor(sessionId: String): dev.antty.bridge.Reply? {
+        val entry = sessions.firstOrNull { it.id == sessionId } ?: return null
+        val env = envs.get(entry.envId) ?: return null
+        val facts = Doctor.Facts(
+            sdk = android.os.Build.VERSION.SDK_INT,
+            phantomMonitorDisabled = phantomMonitorDisabled(),
+            resolves = ::resolves,
+            dpkg = {
+                if (env.manifest.packageManager != "apt") null
+                else kotlinx.coroutines.runBlocking {
+                    doctorLock.withLock { doctor(env.dirs).scan() }
+                }
+            },
+        )
+        val d = Doctor(env.dirs, env.manifest, Compat.forEnv(compat, env.manifest), facts)
+        val results = kotlinx.coroutines.withContext(Dispatchers.IO) { d.run() }
+        return dev.antty.bridge.Replies.doctor(d.render(results), results)
+    }
+
+    /**
+     * 子进程限制有没有停用：FeatureFlag `settings_enable_monitor_phantom_procs` 是 false 就是停用了。
+     * 和系统的 FeatureFlagUtils 一样先查 Settings.Global（Termux 文档教的 `settings put global …`），再查开发者选项写的
+     * `persist.sys.fflag.override.…` 属性。都读不到返回 null（按「限制还在」提醒）。
+     */
+    private fun phantomMonitorDisabled(): Boolean? {
+        fun parse(v: String?): Boolean? = when (v?.trim()) {
+            "false" -> true
+            "true" -> false
+            else -> null
+        }
+        val global = runCatching {
+            android.provider.Settings.Global.getString(appContext.contentResolver, PHANTOM_FLAG)
+        }.getOrNull()
+        parse(global)?.let { return it }
+        return runCatching {
+            val p = ProcessBuilder("/system/bin/getprop", "persist.sys.fflag.override.$PHANTOM_FLAG")
+                .redirectErrorStream(true).start()
+            val out = p.inputStream.bufferedReader().readText()
+            p.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)
+            parse(out)
+        }.getOrNull()
+    }
+
+    /** 在 App 这边解析 [host]，最多等 3 秒。 */
+    private fun resolves(host: String): Boolean {
+        var ok = false
+        val t = Thread { ok = runCatching { java.net.InetAddress.getAllByName(host).isNotEmpty() }.getOrDefault(false) }
+        t.isDaemon = true
+        t.start()
+        t.join(3000)
+        return ok
+    }
+
     /** 用户界面语言的 BCP 47 标签（en / zh-Hans / zh-Hant），写进 AGENTS.md 和 ANTTY_USER_LANG。 */
     private fun userLang(): String = AppLocale.resolveTag(
         settings.settings.value.appearance.language,
@@ -193,7 +262,7 @@ class SessionManager private constructor(context: Context) {
         for (env in envs.list()) runCatching { overlay(env.dirs).writeAgentsMd(envDoc(env.dirs)) }
     }
 
-    private fun envDoc(env: EnvDirs): String = EnvDoc.text(env, approvals, userLang())
+    private fun envDoc(env: EnvDirs): String = EnvDoc.text(env, approvals, userLang(), compatFor(env))
 
     /** 绑到环境 /.antty 的目录。 */
     private fun overlay(env: EnvDirs) = AnttyOverlay(env.overlay)
@@ -438,6 +507,9 @@ class SessionManager private constructor(context: Context) {
 
     companion object {
         @Volatile private var instance: SessionManager? = null
+
+        private const val COMPAT_ASSET = "compat.json"
+        private const val PHANTOM_FLAG = "settings_enable_monitor_phantom_procs"
 
         /** 老版本唯一的环境的根文件系统（相对 App 数据目录）。 */
         private const val LEGACY_ROOTFS = "files/sandbox/rootfs"

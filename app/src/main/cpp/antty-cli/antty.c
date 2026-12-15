@@ -5,6 +5,7 @@
  *   antty su [参数...]       通过宿主的 su 执行（需要用户批准）
  *   antty adb [参数...]      通过 adb 桥接执行（第一版未实现）
  *   antty wait <编号>        等待某个审批请求的结果
+ *   antty doctor            检查当前环境的已知问题（只读，不要审批；检查由 App 做）
  *
  * 环境里的 /.antty/bin/su 和 /.antty/bin/adb（PATH 最前）是转给本命令的小脚本，所以直接敲 su、adb 也会走到这里。
  *
@@ -274,7 +275,8 @@ static void usage(FILE *f) {
 	      "  antty su [args...]    run through the host su (needs approval), e.g. antty su -c 'id'\n"
 	      "  antty adb [args...]   run through the adb bridge (not implemented yet)\n"
 	      "  antty wait <number>   wait for an approval result\n"
-	      "Options (before the command): --json  print the app's reply as JSON on stdout (or set ANTTY_FORMAT=json)\n"
+	      "  antty doctor          check this environment for known problems (no approval needed)\n"
+	      "Option: --json  print the app's reply as JSON on stdout (antty --json <command>, antty doctor --json, or ANTTY_FORMAT=json)\n"
 	      "Exit codes: the command's own | 75 pending approval | 77 denied or timed out | 69 unavailable | 64 usage error\n"
 	      "See ~/AGENTS.md for the environment guide\n", f);
 }
@@ -301,8 +303,10 @@ int main(int argc, char **argv) {
 	const char *cmd = argv[1];
 	char *line;
 
-	if (!strcmp(cmd, "info")) {
-		line = build("info", NULL, 0, NULL, 0, -1);
+	if (!strcmp(cmd, "info") || !strcmp(cmd, "doctor")) {
+		if (argc > 2 && !strcmp(argv[2], "--json")) { json = 1; argc--; }
+		if (argc != 2) { usage(stderr); return EXIT_USAGE; }
+		line = build(cmd, NULL, 0, NULL, 0, -1);
 	} else if (!strcmp(cmd, "su") || !strcmp(cmd, "adb")) {
 		line = build("run", cmd, argc - 2, argv + 2, should_wait(), -1);
 	} else if (!strcmp(cmd, "wait")) {

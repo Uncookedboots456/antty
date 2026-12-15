@@ -1,0 +1,71 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "id": "ca-certificates",
+      "category": "network",
+      "appliesTo": { "packageManager": ["apt"] },
+      "symptom": "HTTPS fails with certificate errors (curl: (60) SSL certificate problem; git: server certificate verification failed)",
+      "cause": "The slim image ships without a CA certificate bundle",
+      "fix": "apt update && apt install -y ca-certificates",
+      "check": true
+    },
+    {
+      "id": "dns",
+      "category": "network",
+      "symptom": "Name resolution fails (Temporary failure resolving ...; Could not resolve host)",
+      "cause": "/etc/resolv.conf is written by antty from the phone's current network when a session opens; without it, antty falls back to public DNS (1.1.1.1, 8.8.8.8), which some networks block",
+      "fix": "Open a new session after switching networks, and check that the phone itself is online",
+      "check": true
+    },
+    {
+      "id": "apt-sandbox",
+      "category": "package-manager",
+      "appliesTo": { "packageManager": ["apt"] },
+      "symptom": "apt fails while downloading, with errors about the _apt user or setgroups",
+      "cause": "Root under proot is fake, so apt's privilege drop to _apt is pointless and can fail",
+      "fix": "Handled automatically: antty binds an apt.conf.d snippet that sets APT::Sandbox::User \"root\"",
+      "auto": true,
+      "check": true
+    },
+    {
+      "id": "link2symlink-damage",
+      "category": "package-manager",
+      "appliesTo": { "packageManager": ["apt"] },
+      "symptom": "dpkg errors about /var/lib/dpkg/status, or files of installed packages are missing",
+      "cause": "Hard links are emulated with symlinks (proot --link2symlink); older antty versions could break them",
+      "fix": "Ask the user to open Settings › Environments › Check and repair in the antty app",
+      "check": true
+    },
+    {
+      "id": "no-systemd",
+      "category": "services",
+      "symptom": "systemctl reports the system was not booted with systemd; services do not start on their own",
+      "cause": "There is no init system under proot",
+      "fix": "Start the service process yourself in a session (in the foreground, or in the background with &); do not try to install or start systemd",
+      "check": true
+    },
+    {
+      "id": "phantom-processes",
+      "category": "processes",
+      "symptom": "Background processes disappear suddenly (killed by signal 9)",
+      "cause": "Android 12 and later kill an app's child processes beyond a system-wide limit (the phantom process limit)",
+      "fix": "Android 14+: Developer options › Disable child process restrictions. Android 12-13: raise max_phantom_processes over adb (see the Termux documentation)",
+      "check": true
+    },
+    {
+      "id": "no-namespaces",
+      "category": "kernel",
+      "symptom": "mount, unshare, chroot, bwrap, Docker, Flatpak or Snap fail",
+      "cause": "There is no real root and no kernel namespaces inside the app",
+      "fix": "Not supported. Run containers on a remote machine"
+    },
+    {
+      "id": "low-ports",
+      "category": "network",
+      "symptom": "Binding to a port below 1024 fails with Permission denied",
+      "cause": "The app's Android uid may not bind privileged ports",
+      "fix": "Use a port above 1024"
+    }
+  ]
+}

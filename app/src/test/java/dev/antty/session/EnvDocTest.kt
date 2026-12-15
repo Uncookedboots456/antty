@@ -28,6 +28,16 @@ class EnvDocTest {
         assertTrue(doc, "apt install -y ca-certificates curl vim`)\n\n# Bridge" in doc)
     }
 
+    @Test fun listsKnownLimitations() {
+        val e = dev.antty.sandbox.Compat.Entry("ca-certificates", "network", symptom = "HTTPS fails", cause = "No CA bundle", fix = "apt install -y ca-certificates")
+        val auto = e.copy(id = "apt-sandbox", auto = true, symptom = "apt fails", cause = "Fake root", fix = "Handled")
+        val doc = EnvDoc.render(300, ApprovalCenter.Remembered(), limitations = listOf(e, auto))
+        assertTrue(doc, "# Known limitations" in doc && "`antty doctor`" in doc)
+        assertTrue(doc, "- `ca-certificates`: HTTPS fails. Cause: No CA bundle. Fix: apt install -y ca-certificates.\n" in doc)
+        assertTrue(doc, "- `apt-sandbox` (handled automatically): apt fails." in doc)
+        assertTrue(doc, "(none recorded)" in EnvDoc.render(300, ApprovalCenter.Remembered()))
+    }
+
     @Test fun mentionsOldAlpineHome() {
         val doc = EnvDoc.render(300, ApprovalCenter.Remembered(), oldHome = "~/alpine-home")
         assertTrue(doc, "`~/alpine-home`" in doc)

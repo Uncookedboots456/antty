@@ -49,7 +49,7 @@ class AnttyOverlay(val dir: File) {
             write(root, "bin/antty", "", EXEC)
         }
         write(root, "etc/profile.sh", profile(c.packageManager))
-        write(root, "etc/resolv.conf", resolvConf(c.dns))
+        write(root, RESOLV_FILE, resolvConf(c.dns))
         write(root, "etc/hosts", HOSTS)
         write(root, "etc/hostname", "$HOSTNAME\n")
         write(root, "etc/apt.conf", APT_CONF)
@@ -159,10 +159,11 @@ class AnttyOverlay(val dir: File) {
          */
         val ETC_BINDS = linkedMapOf(
             "/etc/profile.d/antty.sh" to "etc/profile.sh",
-            "/etc/resolv.conf" to "etc/resolv.conf",
+            "/etc/resolv.conf" to RESOLV_FILE,
             "/etc/hosts" to "etc/hosts",
             "/etc/hostname" to "etc/hostname",
         )
+        const val RESOLV_FILE = "etc/resolv.conf"
         const val APT_GUEST = "/etc/apt/apt.conf.d/99antty-proot"
         const val APT_FILE = "etc/apt.conf"
 

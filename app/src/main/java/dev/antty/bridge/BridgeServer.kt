@@ -26,6 +26,8 @@ import kotlin.concurrent.thread
 class BridgeServer(
     private val approvals: ApprovalCenter,
     private val executor: HostExecutor,
+    /** `antty doctor`：检查会话所在的环境，返回回复；环境找不到时返回 null。 */
+    private val doctor: suspend (sessionId: String) -> Reply? = { null },
 ) : Closeable {
 
     val name: String = "antty-" + randomString(16)
@@ -100,9 +102,11 @@ class BridgeServer(
         val sessionId = tokens[req.token] ?: return Replies.error("bad_token")
         return when (req.method) {
             "info" -> Replies.info(
-                "session=$sessionId\nbridges: su=needs approval adb=not implemented\ntimeout=${approvals.timeoutSec}s\n",
+                "session=$sessionId\nbridges: su=needs approval adb=not implemented\ntimeout=${approvals.timeoutSec}s\nchecks: antty doctor\n",
             )
             "run" -> run(sessionId, req, stdio, progress)
+            // 只读检查，不碰宿主权限，不要审批
+            "doctor" -> doctor(sessionId) ?: Replies.unavailable("no_environment", "This session's environment could not be found.")
             "wait" -> {
                 val id = req.id ?: return Replies.error("missing_id")
                 if (stdio == null) return Replies.error("no_stdio")

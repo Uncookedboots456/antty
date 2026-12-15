@@ -5,6 +5,7 @@ import dev.antty.sandbox.ProotCommand
 import dev.antty.sandbox.RootPath
 import dev.antty.sandbox.RootfsInstaller
 import dev.antty.settings.SettingsStore
+import dev.antty.sandbox.Compat
 import dev.antty.sandbox.EnvDirs
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
@@ -22,10 +23,10 @@ object EnvDoc {
      * 生成 AGENTS.md 的全文。它写在 [dev.antty.sandbox.AnttyOverlay] 里、绑到环境的 ~/AGENTS.md，不写进根文件系统。
      * [userLang] 是用户界面语言的 BCP 47 标签（en / zh-Hans / zh-Hant）。
      */
-    fun text(env: EnvDirs, approvals: ApprovalCenter, userLang: String = "en"): String {
+    fun text(env: EnvDirs, approvals: ApprovalCenter, userLang: String = "en", limitations: List<Compat.Entry> = emptyList()): String {
         val home = runCatching { RootPath.resolve(env.rootfs.toPath(), ProotCommand.HOME) }.getOrNull()
         val oldHome = OLD_HOME.takeIf { home != null && Files.isDirectory(home.resolve(it), NOFOLLOW_LINKS) }?.let { "~/$it" }
-        return render(approvals.timeoutSec, approvals.remembered.value, oldHome, userLang, envId = env.id)
+        return render(approvals.timeoutSec, approvals.remembered.value, oldHome, userLang, envId = env.id, limitations = limitations)
     }
 
     /** 语言标签 → 英文语言名（给 Agent 看，固定英文，不进资源）。 */
@@ -42,6 +43,7 @@ object EnvDoc {
         oldHome: String? = null,
         userLang: String = "en",
         envId: String = "debian",
+        limitations: List<Compat.Entry> = emptyList(),
     ): String = """
         |User language: ${languageName(userLang)} ($userLang). Everything antty prints is in English so its meaning stays stable; talk to the user in their language.
         |
@@ -74,6 +76,13 @@ object EnvDoc {
         |
         |After a denial, do not retry the same action in another form: every call goes through the same bridge, so rewording changes nothing.
         |
+        |# Known limitations
+        |
+        |Known problems of this environment under proot on Android. When you hit one of these errors, use the fix given here instead of reworking the system.
+        |`antty doctor` checks the ones it can and prints OK or the problem with its fix (`antty doctor --json` for a machine-readable result; exit code 1 when something fails). It needs no approval.
+        |
+        |${limitationLines(limitations)}
+        |
         |# Settings
         |
         |Appearance, terminal, keyboard and other ordinary settings are in `${SettingsStore.ENV_CONFIG_PATH}` (JSON); the app re-reads it on save.
@@ -89,6 +98,14 @@ object EnvDoc {
 
     private fun oldHomeLine(oldHome: String?): String =
         if (oldHome == null) "" else "The home directory from before the switch to Debian (Alpine) is kept in `$oldHome`; move things out as needed.\n"
+
+    /** 知识库里和这个环境相关的条目，一条一行（固定英文）。 */
+    private fun limitationLines(entries: List<Compat.Entry>): String =
+        if (entries.isEmpty()) "(none recorded)"
+        else entries.joinToString("\n") { e ->
+            val auto = if (e.auto) " (handled automatically)" else ""
+            "- `${e.id}`$auto: ${e.symptom}. Cause: ${e.cause}. Fix: ${e.fix}."
+        }
 
     private fun grantLines(r: ApprovalCenter.Remembered): String {
         val lines = r.global.sorted().map { "- [global] `$it`" } +
