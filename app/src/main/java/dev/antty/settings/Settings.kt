@@ -120,7 +120,7 @@ data class Settings(
 
         companion object {
             /** 旧名字。自定义颜色的出厂值就是 Miku。 */
-            @Deprecated("强调色改成了「自定义 / 跟随主题」", ReplaceWith("Settings.Accent.CUSTOM"))
+            @Deprecated("Accent is now custom / theme", ReplaceWith("Settings.Accent.CUSTOM"))
             val MIKU: Accent get() = CUSTOM
         }
     }

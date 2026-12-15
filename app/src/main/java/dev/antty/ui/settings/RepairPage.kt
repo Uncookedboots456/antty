@@ -101,7 +101,7 @@ internal fun SettingsActivity.buildRepair(body: LinearLayout) {
     }
     val running = check == EnvCheck.Running || repairing
     group(body, top = 4).let { g ->
-        addRow(g, row(title, detail, icon = Icon.Kind.PULSE, titleWeight = 600, minHeightDp = 76, key = "card:检查状态",
+        addRow(g, row(title, detail, icon = Icon.Kind.PULSE, titleWeight = 600, minHeightDp = 76, key = "card:check_status",
             iconTone = when {
                 bad || check is EnvCheck.Failed -> Tone.DANGER
                 report != null && !minor -> Tone.ACCENT

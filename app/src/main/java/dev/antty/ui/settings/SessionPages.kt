@@ -30,7 +30,7 @@ internal fun SettingsActivity.buildKeyboard(body: LinearLayout) {
         setPadding(dp(6), dp(10), dp(6), dp(10))
         background = pressable(rounded(Palette.KEYBOARD_PANEL, 14f), 14f)
         contentDescription = getString(R.string.session_fnrow_desc)
-        tag = "card:功能键行"
+        tag = "card:fn_row"
         setOnClickListener { notYet(getString(R.string.session_customize_fnrow)) }
         for (label in listOf("ESC", "CTRL", "ALT", "HOME", "END")) {
             addView(text(label, 11f, Palette.KEY_TOOL_TEXT).apply {
@@ -157,7 +157,7 @@ private val EXIT_CODES = listOf(
     ExitCode("77", 0, R.string.session_exit_77),
     ExitCode("69", 0, R.string.session_exit_69),
     ExitCode("64", 0, R.string.session_exit_64),
-    ExitCode("其他", R.string.session_exit_other_code, R.string.session_exit_other),
+    ExitCode("other", R.string.session_exit_other_code, R.string.session_exit_other),
 )
 
 internal fun SettingsActivity.buildDaemon(body: LinearLayout) {
@@ -173,7 +173,7 @@ internal fun SettingsActivity.buildDaemon(body: LinearLayout) {
             titleWeight = 600,
             trailing = soon(getString(R.string.session_daemon_manage_soon)),
             minHeightDp = 72,
-            key = "card:会话管理",
+            key = "card:session_manage",
         ) { notYet(getString(R.string.session_daemon_manage)) })
     }
 
@@ -226,7 +226,7 @@ internal fun SettingsActivity.buildEnv(body: LinearLayout) {
         }
         addRow(g, row("${RootfsInstaller.DISTRO_NAME} 13 · trixie", "${RootfsInstaller.BUNDLED_VERSION} · proot",
             icon = Icon.Kind.LAYERS, iconTone = Tone.ACCENT, titleWeight = 600, trailing = status, minHeightDp = 72))
-        addRow(g, row(getString(R.string.session_env_repair), icon = Icon.Kind.PULSE, trailing = repairStatusTag(), key = "row:环境检查与修复") { push(Screen.REPAIR) })
+        addRow(g, row(getString(R.string.session_env_repair), icon = Icon.Kind.PULSE, trailing = repairStatusTag(), key = "row:env_repair") { push(Screen.REPAIR) })
         addRow(g, row("SSH", icon = Icon.Kind.KEY, todo = true))
     }
 

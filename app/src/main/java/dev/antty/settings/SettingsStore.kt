@@ -89,7 +89,7 @@ class SettingsStore(filesDir: File) {
         val text = try {
             readUntrusted(configFile)
         } catch (e: Exception) {
-            Log.w(TAG, "读 settings.json 失败", e)
+            Log.w(TAG, "failed to read settings.json", e)
             _error.value = (e as? ConfigException)?.error
                 ?: ConfigError(ConfigError.Kind.READ_FAILED, e.message ?: e.javaClass.simpleName)
             return
@@ -101,7 +101,7 @@ class SettingsStore(filesDir: File) {
         Settings.parse(text)
             .onSuccess { _settings.value = it; _error.value = null }
             .onFailure {
-                Log.w(TAG, "settings.json 格式错误，保留上一份设置", it)
+                Log.w(TAG, "settings.json is malformed, keeping the previous settings", it)
                 _error.value = ConfigError(ConfigError.Kind.INVALID, it.message?.lineSequence()?.firstOrNull() ?: it.javaClass.simpleName)
             }
     }
@@ -191,7 +191,7 @@ class SettingsStore(filesDir: File) {
             Os.rename(tmp.path, file.path)
             tmp = null
         } catch (e: Exception) {
-            Log.e(TAG, "写 ${file.name} 失败", e)
+            Log.e(TAG, "failed to write ${file.name}", e)
             if (file == configFile) _error.value = ConfigError(ConfigError.Kind.WRITE_FAILED, e.message)
         } finally {
             tmp?.delete()

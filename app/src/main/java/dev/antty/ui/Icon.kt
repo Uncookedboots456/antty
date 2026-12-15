@@ -32,6 +32,8 @@ class Icon(
         PROMPT, LAYOUT, SCROLLBACK, PALETTE, FONT, DAEMON, LAYERS, KEY, CODE, SHIELD, FILE, PULSE,
         // 界面 v1.0：设置入口（滑块）、终端引擎（芯片）、光标、警告、删除、手机（adb）、身份、电池、文件夹、虚拟机、图片、说明
         SLIDERS, CHIP, CURSOR, ALERT, SHIELD_ALERT, TRASH, PHONE, USER, BATTERY, FOLDER, CUBE, IMAGE, INFO,
+        // 语言：地球
+        GLOBE,
         // 会话标签（打磨稿 01）：圆角终端框 + `>` + 光标；光标那一笔可以单独画（见类注释）
         TERMINAL, TERMINAL_NO_CURSOR, TERMINAL_CURSOR,
         // 内置键盘（打磨稿 01b）：工具行的方向键、收起键盘，功能键 ⇧ ⌫ ⇥ ↵
@@ -156,6 +158,11 @@ class Icon(
                 canvas.drawPath(Path().apply { moveTo(9f, 12f); lineTo(11f, 14f); lineTo(15f, 10f) }, paint)
             }
             // 环境检查与修复：心电图
+            Kind.GLOBE -> {
+                canvas.drawCircle(12f, 12f, 9f, paint)
+                canvas.drawLine(3f, 12f, 21f, 12f, paint)
+                canvas.drawOval(RectF(8f, 3f, 16f, 21f), paint)
+            }
             Kind.PULSE -> canvas.drawPath(Path().apply {
                 moveTo(3f, 12f); lineTo(7f, 12f); lineTo(9.5f, 6f); lineTo(14f, 18f); lineTo(16.5f, 12f); lineTo(21f, 12f)
             }, paint)

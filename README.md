@@ -1,68 +1,84 @@
 # antty
 
-给 Agent 用的 Android 原生终端：手机里跑一个真正的 Linux 环境，Agent 和人用同一个终端，
-需要碰 Android 本身（su、adb）时，一律经过桥接、由你批准。
+[简体中文](README.zh-CN.md)
 
-> 测试版本 0.1：地基验证用。只有 Debian 13（proot）、终端、su 桥接和审批对话框。
+An agent-native terminal for Android. A real Linux environment runs on the phone, people and agents share the
+same terminal, and anything that touches Android itself (`su`, `adb`) goes through a bridge that you approve.
 
-## 0.1 有什么
+> Early test builds. Expect rough edges.
 
-- **Linux 环境**：Debian 13（trixie）slim 根文件系统（Debian 官方 debuerreotype 构建，arm64，glibc）随 APK 发布，
-  首次启动时离线解压，proot 运行，不需要 Root。用 `apt` 装包。
-- **终端**：基于 Termux 的 terminal-view / terminal-emulator。
-- **桥接与审批**：环境里的 `su`、`adb` 都转给 `antty` 命令，再经 Unix 套接字交给 App；App 弹出批准对话框。
-  规则像 sudo：不分是谁敲的，一律要批准；「允许并记住」只在当前会话有效；超时自动拒绝。
-- **会话守护**：有会话时前台服务常驻，关掉界面不会停。
+## What's in it
 
-还没有：adb 桥接（会提示未实现）、编程键盘、librime 输入、Agent 主屏、SSH、外观设置、小组件。
+- **Linux environment**: a Debian 13 (trixie) slim root filesystem (official debuerreotype build, arm64, glibc)
+  ships inside the APK, is unpacked offline on first launch and runs under proot. No root needed. Install packages with `apt`.
+- **Terminal**: the classic engine is based on Termux's terminal-view / terminal-emulator. A new GPU engine
+  (libghostty-vt + Rust + GLES 3) is in progress and can be tried from the "+" menu.
+- **Bridge and approval**: `su` and `adb` inside the environment forward to the `antty` command, which talks to the
+  app over a Unix socket. The app shows an approval card, or a notification when it is in the background.
+  Rules work like sudo: everything needs approval no matter who typed it, "Allow & remember" only lasts for the
+  current session, high-risk commands are never remembered, and unanswered requests are denied on timeout.
+- **For agents**: `~/AGENTS.md` describes the environment and the remembered grants. `antty` returns immediately with
+  "pending" when stdin is not a terminal. Exit codes are fixed: 75 pending, 77 denied or timed out, 69 unavailable, 64 usage error.
+  Everything antty prints for agents is in English.
+- **Input**: a built-in coding keyboard (function row, symbols, numbers, QWERTY) that sends key events, plus
+  hardware keyboard support with modifier remapping.
+- **Settings**: themes (Tokyo Night and more), cursor shapes and animation, fonts, session daemon,
+  environment check and repair. All settings live in a JSON file you can edit from inside the environment.
+- **Languages**: English, Simplified Chinese, Traditional Chinese.
 
-## 构建
+Not yet: the `adb` bridge (reports "not implemented"), Chinese input (librime), SSH, other distributions, MCP.
 
-需要 Android SDK（compileSdk 35）、NDK 28.2.13676358、JDK 17；新终端引擎还要 Rust（[rustup](https://rustup.rs)，
-版本由 `native/rust-toolchain.toml` 钉住）和 `cargo install cargo-ndk`。主机目前只支持 Linux x86_64（含 WSL）。
+## Build
+
+You need the Android SDK (compileSdk 35), NDK 28.2.13676358 and JDK 17. The new terminal engine also needs Rust
+([rustup](https://rustup.rs); the version is pinned in `native/rust-toolchain.toml`) and `cargo install cargo-ndk`.
+Only Linux x86_64 hosts (including WSL) are supported for now.
 
 ```bash
-# 1. 编 proot、载入器和 antty 命令，产物进 app/src/main/jniLibs/arm64-v8a/
+# 1. Build proot, its loader and the antty command into app/src/main/jniLibs/arm64-v8a/
 export ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358
 tools/sandbox/build-native.sh
 
-# 2. 下载 Debian 13 slim 根文件系统（按 tools/sandbox/rootfs.lock 钉住的提交和 SHA-256 校验），
-#    打成 app/src/main/assets/runtime/rootfs.tar.xz。需要 curl、jq、GNU tar、xz
+# 2. Download the Debian 13 slim root filesystem (checked against the commit and SHA-256 pinned in
+#    tools/sandbox/rootfs.lock) and pack it as app/src/main/assets/runtime/rootfs.tar.xz. Needs curl, jq, GNU tar, xz
 tools/sandbox/build-rootfs.sh
 
-# 3. 编 APK 并装到手机。Gradle 会先调 tools/terminal/build-engine.sh 编新终端引擎 libantty_engine.so：
-#    第一次按 tools/terminal/libghostty.lock 下载 Zig 和 libghostty-vt（核对 SHA-256 和 minisign 签名），要几分钟
+# 3. Build the APK and install it. Gradle first runs tools/terminal/build-engine.sh to build libantty_engine.so;
+#    the first run downloads Zig and libghostty-vt per tools/terminal/libghostty.lock (SHA-256 and minisign checked)
 ./gradlew :app:installDebug
 
-# 单元测试（审批逻辑）
+# Unit tests
 ./gradlew :app:testDebugUnitTest
 
-# 新终端引擎的测试（桌面上跑；先编一次桌面版 libghostty-vt）
+# Check that the three languages have the same strings
+python3 tools/i18n/check-strings.py
+
+# New engine tests (desktop; build the host libghostty-vt once first)
 tools/terminal/build-libghostty.sh host
 (cd native && cargo test)
 
-# 新终端引擎的桌面沙盒：在 WSLg / Linux 桌面开窗口跑你的 shell（调渲染和光标动画用）
+# New engine desktop sandbox: opens a window running your shell (WSLg / Linux desktop)
 tools/terminal/run-desktop.sh
 ```
 
-只支持 arm64-v8a 设备。
+arm64-v8a devices only.
 
-## 在环境里试一下
+## Try it in the environment
 
 ```sh
 antty info
-su -c id            # 弹出批准；宿主的 su 管理器还会再确认一次
-ANTTY_WAIT=0 su -c id; echo $?   # 模拟 Agent：立即返回「待批准」，退出码 75
-antty wait 1        # 等待 1 号请求的结果
-cat ~/AGENTS.md     # 给 Agent 看的环境说明
+su -c id                         # shows an approval card; your root manager asks again after that
+ANTTY_WAIT=0 su -c id; echo $?   # what an agent sees: returns "pending" right away, exit code 75
+antty wait 1                     # wait for the result of request #1
+cat ~/AGENTS.md                  # the environment notes for agents
 ```
 
-## 设计稿
+## Design
 
-低保真线框（11 屏）在 Claude 的设计画布里：
+Low-fidelity wireframes on a Claude design canvas:
 https://claude.ai/code/artifact/7dfad420-5f9d-4da9-8e9c-f2601b66d517
 
-## 授权
+## License
 
-GPL-3.0-or-later。部分代码改编自 [Mika](https://github.com/wangzan101/mika)（Apache-2.0），
-详见 [NOTICE](NOTICE)。
+GPL-3.0-or-later. Parts are adapted from [Mika](https://github.com/wangzan101/mika) (Apache-2.0);
+see [NOTICE](NOTICE).

@@ -192,8 +192,7 @@ internal fun SettingsActivity.buildAppearance(body: LinearLayout) {
     val dark = themeTabDark ?: current.dark
     val darkCount = Themes.ALL.count { it.dark }
     val lightCount = Themes.ALL.count { !it.dark }
-    // tag 里的名字是控件 ID（本轮不改），仍用原来的中文
-    segmented(body, getString(R.string.appearance_theme_mode), "主题深浅", listOf("深色 · $darkCount", "浅色 · $lightCount"), listOf(
+    segmented(body, getString(R.string.appearance_theme_mode), "theme_mode", listOf("dark", "light"), listOf(
         getString(R.string.appearance_dark_n, darkCount) to true,
         getString(R.string.appearance_light_n, lightCount) to false,
     ), dark) { themeTabDark = it; requestRender() }
@@ -207,7 +206,7 @@ internal fun SettingsActivity.buildAppearance(body: LinearLayout) {
         addRow(g, toggleRow(getString(R.string.appearance_follow_theme), null, !custom) { on ->
             setAccent(if (on) Settings.Accent.THEME else Settings.Accent.CUSTOM)
         })
-        addRow(g, row(getString(R.string.appearance_custom), value = hexUpper(customColor), valueMono = true, key = "row:自定义强调色") { openAccentPicker() }.apply {
+        addRow(g, row(getString(R.string.appearance_custom), value = hexUpper(customColor), valueMono = true, key = "row:accent_custom") { openAccentPicker() }.apply {
             addView(colorChip(customColor), 0, lp(dp(24), dp(24), end = dp(14)))
             contentDescription = getString(if (custom) R.string.appearance_custom_accent_cd_active else R.string.appearance_custom_accent_cd, hexUpper(customColor))
         })
@@ -237,12 +236,11 @@ internal fun SettingsActivity.buildAppearance(body: LinearLayout) {
     section(body, getString(R.string.appearance_section_background))
     fun bg(label: String, caption: String, kind: MiniPreview.Bg, todo: Boolean) =
         OptCard(label, caption, !todo, { MiniPreview(it, MiniPreview.Look.Background(kind)) }, todo)
-    // tag 的键（"背景"、"纯色" 等）是控件 ID，本轮不改
     optionCards(body, getString(R.string.appearance_section_background), listOf(
-        bg(getString(R.string.appearance_bg_solid), getString(R.string.appearance_bg_solid_caption), MiniPreview.Bg.SOLID, todo = false).withId("纯色"),
-        bg(getString(R.string.appearance_bg_image), getString(R.string.common_not_yet), MiniPreview.Bg.IMAGE, todo = true).withId("图片"),
-        bg(getString(R.string.appearance_bg_transparent), getString(R.string.common_not_yet), MiniPreview.Bg.TRANSPARENT, todo = true).withId("透明"),
-    ), tagKey = "背景")
+        bg(getString(R.string.appearance_bg_solid), getString(R.string.appearance_bg_solid_caption), MiniPreview.Bg.SOLID, todo = false).withId("solid"),
+        bg(getString(R.string.appearance_bg_image), getString(R.string.common_not_yet), MiniPreview.Bg.IMAGE, todo = true).withId("image"),
+        bg(getString(R.string.appearance_bg_transparent), getString(R.string.common_not_yet), MiniPreview.Bg.TRANSPARENT, todo = true).withId("transparent"),
+    ), tagKey = "background")
     group(body, top = 12).let { g -> addRow(g, row(getString(R.string.appearance_opacity), todo = true)) }
 
     group(body, top = 24).let { g ->
@@ -577,16 +575,15 @@ internal fun SettingsActivity.buildCursor(body: LinearLayout) {
     section(body, getString(R.string.appearance_section_shape))
     val cursor = t.cursorStyle
     // 预览已经画出形状（「自动」在块和竖线之间切换），不再配说明
-    // tag 的键（"光标形状"、"自动" 等）是控件 ID，本轮不改
     fun shape(label: Int, id: String, v: Settings.CursorStyle) =
         OptCard(getString(label), "", cursor == v, CursorPreview.Look.Shape(v), id) { setCursor(v) }
     optionCards(body, getString(R.string.appearance_cursor_shape), listOf(
-        shape(R.string.appearance_shape_auto, "自动", Settings.CursorStyle.AUTO),
-        shape(R.string.appearance_shape_block, "块", Settings.CursorStyle.BLOCK),
-        shape(R.string.appearance_shape_soft, "柔和", Settings.CursorStyle.SOFT),
-        shape(R.string.appearance_shape_bar, "竖线", Settings.CursorStyle.BAR),
-        shape(R.string.appearance_shape_underline, "下划线", Settings.CursorStyle.UNDERLINE),
-    ), tagKey = "光标形状")
+        shape(R.string.appearance_shape_auto, "auto", Settings.CursorStyle.AUTO),
+        shape(R.string.appearance_shape_block, "block", Settings.CursorStyle.BLOCK),
+        shape(R.string.appearance_shape_soft, "soft", Settings.CursorStyle.SOFT),
+        shape(R.string.appearance_shape_bar, "bar", Settings.CursorStyle.BAR),
+        shape(R.string.appearance_shape_underline, "underline", Settings.CursorStyle.UNDERLINE),
+    ), tagKey = "cursor_shape")
 
     section(body, getString(R.string.appearance_section_blink))
     group(body).let { g ->
@@ -620,14 +617,13 @@ internal fun SettingsActivity.buildCursor(body: LinearLayout) {
 
     section(body, getString(R.string.appearance_section_effect))
     val effect = t.cursorEffect
-    // tag 的键（"光标特效"、"无" 等）是控件 ID，本轮不改
     fun fx(label: Int, id: String, v: Settings.CursorEffect) =
         OptCard(getString(label), "", effect == v, CursorPreview.Look.Effect(cursor, v), id) { setCursorEffect(v) }
     optionCards(body, getString(R.string.appearance_cursor_effect), listOf(
-        fx(R.string.appearance_effect_none, "无", Settings.CursorEffect.NONE),
-        fx(R.string.appearance_effect_rainbow, "彩虹", Settings.CursorEffect.RAINBOW),
-        fx(R.string.appearance_effect_pulse, "脉冲", Settings.CursorEffect.PULSE),
-    ), tagKey = "光标特效")
+        fx(R.string.appearance_effect_none, "none", Settings.CursorEffect.NONE),
+        fx(R.string.appearance_effect_rainbow, "rainbow", Settings.CursorEffect.RAINBOW),
+        fx(R.string.appearance_effect_pulse, "pulse", Settings.CursorEffect.PULSE),
+    ), tagKey = "cursor_effect")
     // 光晕和特效分开调，默认关（0）
     group(body, top = 12).let { g ->
         addRow(g, sliderRow(getString(R.string.appearance_glow), GLOW_SAVE, 0, 100, t.cursorGlow, { if (it == 0) getString(R.string.common_off) else "$it%" },
@@ -641,7 +637,7 @@ internal fun SettingsActivity.buildCursor(body: LinearLayout) {
         val c = currentColor("cursor")
         val changed = "cursor" in s.appearance.colors
         addRow(g, row(getString(R.string.appearance_cursor_color), subtitle = if (changed) getString(R.string.appearance_changed_default, Settings.formatHexColor(defaultColor("cursor"))) else null,
-            value = Settings.formatHexColor(c), valueMono = true, key = "row:光标颜色") { editColor("cursor") }.apply {
+            value = Settings.formatHexColor(c), valueMono = true, key = "row:cursor_color") { editColor("cursor") }.apply {
             addView(colorChip(c), 0, lp(dp(24), dp(24), end = dp(14)))
             contentDescription = getString(if (changed) R.string.appearance_color_cd_changed else R.string.appearance_color_cd_default, getString(R.string.appearance_cursor_color), Settings.formatHexColor(c))
         })

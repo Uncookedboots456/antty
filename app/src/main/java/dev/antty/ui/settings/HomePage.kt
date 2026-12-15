@@ -4,6 +4,7 @@ import android.widget.LinearLayout
 import dev.antty.R
 import dev.antty.settings.Settings
 import dev.antty.sandbox.RootfsInstaller
+import dev.antty.ui.AppLocale
 import dev.antty.ui.Icon
 import dev.antty.ui.Palette
 import dev.antty.ui.Themes
@@ -24,45 +25,45 @@ internal fun SettingsActivity.buildHome(body: LinearLayout) {
     }
     val s = store.settings.value
 
-    // 控件 ID（tag）仍按原中文标题，不随语言变
-    fun r(id: Int, idTitle: String, icon: Icon.Kind, value: CharSequence? = null, todo: Boolean = false,
+    // 控件 ID（tag）用资源名（row:home_row_xxx），不随语言变
+    fun r(id: Int, icon: Icon.Kind, value: CharSequence? = null, todo: Boolean = false,
           trailing: android.view.View? = null, onClick: (() -> Unit)? = null) =
-        row(getString(id), icon = icon, value = value, todo = todo, trailing = trailing, key = "row:$idTitle", onClick = onClick)
+        row(getString(id), icon = icon, value = value, todo = todo, trailing = trailing, key = "row:" + resources.getResourceEntryName(id), onClick = onClick)
 
     // 界面 v1.0：每组「还没做」的排在最后
     section(body, getString(R.string.home_sec_terminal))
     group(body).let { g ->
-        addRow(g, r(R.string.home_row_engine, "终端引擎", Icon.Kind.CHIP, engineLabel(s.terminal.engine)) { pickEngine() })
-        addRow(g, r(R.string.home_row_scrollback, "回滚行数", Icon.Kind.SCROLLBACK,
+        addRow(g, r(R.string.home_row_engine, Icon.Kind.CHIP, engineLabel(s.terminal.engine)) { pickEngine() })
+        addRow(g, r(R.string.home_row_scrollback, Icon.Kind.SCROLLBACK,
             resources.getQuantityString(R.plurals.home_rows, s.terminal.scrollbackRows, s.terminal.scrollbackRows)) { pickScrollback() })
-        addRow(g, r(R.string.home_row_prompt, "提示符样式", Icon.Kind.PROMPT, todo = true))
-        addRow(g, r(R.string.home_row_layout, "布局", Icon.Kind.LAYOUT, todo = true))
+        addRow(g, r(R.string.home_row_prompt, Icon.Kind.PROMPT, todo = true))
+        addRow(g, r(R.string.home_row_layout, Icon.Kind.LAYOUT, todo = true))
     }
 
     section(body, getString(R.string.home_sec_appearance))
     group(body).let { g ->
-        addRow(g, r(R.string.home_row_theme, "主题与配色", Icon.Kind.PALETTE, Themes.byId(s.appearance.theme).name) { push(Screen.APPEARANCE) })
-        addRow(g, r(R.string.home_row_cursor, "光标", Icon.Kind.CURSOR, cursorLabel(s)) { push(Screen.CURSOR) })
-        addRow(g, r(R.string.home_row_font, "字体", Icon.Kind.FONT, fontLabel(s)) { push(Screen.FONT) })
-        addRow(g, r(R.string.home_row_keyboard, "键盘与输入", Icon.Kind.KEYBOARD, keyboardLabel(s)) { push(Screen.KEYBOARD) })
-        addRow(g, r(R.string.home_row_language, "语言", Icon.Kind.PALETTE, languageLabel(s.appearance.language)) { pickLanguage() })
+        addRow(g, r(R.string.home_row_theme, Icon.Kind.PALETTE, Themes.byId(s.appearance.theme).name) { push(Screen.APPEARANCE) })
+        addRow(g, r(R.string.home_row_cursor, Icon.Kind.CURSOR, cursorLabel(s)) { push(Screen.CURSOR) })
+        addRow(g, r(R.string.home_row_font, Icon.Kind.FONT, fontLabel(s)) { push(Screen.FONT) })
+        addRow(g, r(R.string.home_row_keyboard, Icon.Kind.KEYBOARD, keyboardLabel(s)) { push(Screen.KEYBOARD) })
+        addRow(g, r(R.string.home_row_language, Icon.Kind.GLOBE, languageLabel(s.appearance.language)) { pickLanguage() })
     }
 
     section(body, getString(R.string.home_sec_session))
     group(body).let { g ->
-        addRow(g, r(R.string.home_row_daemon, "会话守护", Icon.Kind.DAEMON,
+        addRow(g, r(R.string.home_row_daemon, Icon.Kind.DAEMON,
             getString(if (s.session.keepRunning) R.string.common_on else R.string.common_off)) { push(Screen.DAEMON) })
-        addRow(g, r(R.string.home_row_env, "环境与插件", Icon.Kind.LAYERS, "${RootfsInstaller.DISTRO_NAME} 13") { push(Screen.ENV) })
+        addRow(g, r(R.string.home_row_env, Icon.Kind.LAYERS, "${RootfsInstaller.DISTRO_NAME} 13") { push(Screen.ENV) })
         // 进会话守护页，直接滚到 CLI 那一节（run / split / capture / events 在那里各自标还没做）
-        addRow(g, r(R.string.home_row_cli, "自动化与 CLI", Icon.Kind.CODE) { push(Screen.DAEMON, CLI_ANCHOR) })
-        addRow(g, r(R.string.home_row_ssh, "SSH 主机与密钥", Icon.Kind.KEY, todo = true))
+        addRow(g, r(R.string.home_row_cli, Icon.Kind.CODE) { push(Screen.DAEMON, CLI_ANCHOR) })
+        addRow(g, r(R.string.home_row_ssh, Icon.Kind.KEY, todo = true))
     }
 
     section(body, getString(R.string.home_sec_system))
     group(body).let { g ->
-        addRow(g, r(R.string.home_row_bridge, "权限与桥接", Icon.Kind.SHIELD, "su") { push(Screen.BRIDGE) })
-        addRow(g, r(R.string.home_row_repair, "环境检查与修复", Icon.Kind.PULSE, trailing = repairStatusTag()) { push(Screen.REPAIR) })
-        addRow(g, r(R.string.home_row_config, "打开配置文件", Icon.Kind.FILE) { openConfig() })
+        addRow(g, r(R.string.home_row_bridge, Icon.Kind.SHIELD, "su") { push(Screen.BRIDGE) })
+        addRow(g, r(R.string.home_row_repair, Icon.Kind.PULSE, trailing = repairStatusTag()) { push(Screen.REPAIR) })
+        addRow(g, r(R.string.home_row_config, Icon.Kind.FILE) { openConfig() })
     }
 }
 
@@ -220,12 +221,24 @@ private val ENTRIES = listOf(
         action = go(Screen.REPAIR)),
 )
 
+/** 当前语言在前，再加另外两种界面语言的 Context（只用来取字符串）。 */
+private fun SettingsActivity.searchContexts(): List<android.content.Context> {
+    val tags = listOf(AppLocale.EN, AppLocale.ZH_HANS, AppLocale.ZH_HANT)
+    return listOf<android.content.Context>(this) + tags.map { tag ->
+        val conf = android.content.res.Configuration(resources.configuration)
+        conf.setLocale(java.util.Locale.forLanguageTag(tag))
+        createConfigurationContext(conf)
+    }
+}
+
 private fun SettingsActivity.buildSearchResults(body: LinearLayout) {
     val q = query.lowercase()
+    // 标题和路径按三种界面语言都匹配：英文界面里搜「光标」、繁中界面里搜 cursor 都能找到；关键词本身不分语言
+    val langs = searchContexts()
     val hits = ENTRIES.filter { e ->
-        val title = getString(e.title)
-        val path = e.path.joinToString(" › ") { getString(it) }
-        listOf(title, path, e.keywords).any { q in it.lowercase() }
+        e.keywords.lowercase().contains(q) || langs.any { c ->
+            c.getString(e.title).lowercase().contains(q) || e.path.any { c.getString(it).lowercase().contains(q) }
+        }
     }
     section(body, getString(R.string.home_search_results))
     if (hits.isEmpty()) {
