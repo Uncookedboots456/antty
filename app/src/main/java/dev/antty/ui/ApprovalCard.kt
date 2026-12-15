@@ -56,6 +56,9 @@ class ApprovalCard(
     private val once = button("允许一次", primary = true)
     private val footer = text(12f, Palette.TEXT_3).apply { gravity = Gravity.CENTER }
 
+    /** 在卡片内部按 Esc 退出焦点时回调，交还焦点给终端。 */
+    var onDismissFocus: (() -> Unit)? = null
+
     private var current: ApprovalCenter.Pending? = null
     /** 记住范围当前选的是不是「全局」。 */
     private var scopeGlobal = false
@@ -67,8 +70,9 @@ class ApprovalCard(
         background = context.rounded(Palette.OVERLAY, 18f, Themes.blend(Palette.OVERLAY, Palette.TEXT, 0.07f), strokeDp = 1f)
         elevation = dp(12).toFloat()
         setPadding(dp(16), dp(16), dp(16), dp(12))
-        // 卡片吃掉触摸，不漏到下面的终端
+        // 卡片吃掉触摸，不漏到下面的终端；底板不接键盘焦点
         isClickable = true
+        isFocusable = false
 
         addView(LinearLayout(context).apply {
             orientation = HORIZONTAL
@@ -187,6 +191,21 @@ class ApprovalCard(
         remember.background = context.rounded(if (global) Palette.dangerTint(Palette.OVERLAY) else Palette.FILL_2, 12f)
         remember.setTextColor(if (global) Palette.DANGER else Palette.TEXT)
         remember.contentDescription = if (global) "允许并记住到全局" else "允许并记住到本会话"
+    }
+
+    /** 键盘导航进入审批卡片时默认聚焦到「拒绝」，防止误触「允许」。 */
+    fun focusSafeDefault() {
+        deny.requestFocus()
+    }
+
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (visibility == VISIBLE && event.action == android.view.KeyEvent.ACTION_DOWN &&
+            event.keyCode == android.view.KeyEvent.KEYCODE_ESCAPE && event.repeatCount == 0
+        ) {
+            onDismissFocus?.invoke()
+            return true
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     private fun decide(d: Decision) {

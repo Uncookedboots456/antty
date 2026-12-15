@@ -183,6 +183,18 @@ class PlusMenu(
         return true
     }
     private var swallowOutside = false
+    /** 收起后恢复焦点（通常交还给当前终端视图）。 */
+    var onCollapsed: (() -> Unit)? = null
+
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (isOpen && event.action == android.view.KeyEvent.ACTION_DOWN &&
+            event.keyCode == android.view.KeyEvent.KEYCODE_ESCAPE && event.repeatCount == 0
+        ) {
+            collapse()
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
 
     // ---------- 动画 ----------
 
@@ -229,11 +241,12 @@ class PlusMenu(
     fun collapse() {
         if (phase != Phase.OPEN) return
         phase = Phase.IDLE
-        val focusInside = items.hasFocus()
+        val focusInside = items.hasFocus() || plus.hasFocus()
         plus.contentDescription = "新建会话"
         pressSpring.animateTo(0f, CLOSE_OMEGA)
         morphSpring.animateTo(0f, CLOSE_OMEGA)
-        if (focusInside) plus.requestFocus()
+        if (onCollapsed != null) onCollapsed?.invoke()
+        else if (focusInside) plus.requestFocus()
         render()
     }
 

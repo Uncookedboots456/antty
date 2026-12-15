@@ -6,7 +6,9 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Typeface
+import android.hardware.input.InputManager
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
@@ -14,12 +16,14 @@ import android.text.InputType
 import android.util.Log
 import android.view.Choreographer
 import android.view.Gravity
+import android.view.InputDevice
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
+import android.view.WindowInsetsAnimation
 import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
@@ -100,6 +104,7 @@ class MainActivity : Activity() {
     private lateinit var contentArea: View
     private lateinit var bottomDivider: View
     private lateinit var bottomBar: View
+    private lateinit var keyboardToggleBtn: ImageButton
     private lateinit var composeBar: View
     private lateinit var compose: EditText
     private lateinit var keyboard: AnttyKeyboard
@@ -114,6 +119,23 @@ class MainActivity : Activity() {
     private var resumed = false
     /** 当前是否屏蔽系统输入法（设置里的 keyboard.blockSystemIme）。 */
     private var blockIme = true
+    /** 当前是否连接了外置实体键盘（键盘布局自动切换与软键盘抑制用）。 */
+    private var hasHardwareKeyboard = false
+    /** 死键组合状态（如重音符 ^ + e -> ê），跨会话切换或 Esc/退格时清零。 */
+    private var deadAccent = 0
+    /** 把 CapsLock 映射为 Ctrl 时，记录物理 CapsLock 是否按住。 */
+    private var remappedCtrlDown = false
+    /** 已经被快捷键或弹层返回焦点消费的按下键码，抬起时一并吞掉避免向终端漏出孤立 ACTION_UP。 */
+    private val swallowedDownKeys = HashSet<Int>()
+    /** 经典引擎最近一次按下的是否为单独修饰键，防止单独按物理修饰键误消耗软键盘 CTRL/ALT。 */
+    private var lastClassicKeyIsMod = false
+    /** 系统输入法动画期间暂不改变窗口底边距，动画结束后再统一触发终端重算行列。 */
+    private var imeAnimating = false
+    private val inputDeviceListener = object : InputManager.InputDeviceListener {
+        override fun onInputDeviceAdded(deviceId: Int) = syncPhysicalKeyboardMode(fromAttachChange = true)
+        override fun onInputDeviceRemoved(deviceId: Int) = syncPhysicalKeyboardMode(fromAttachChange = true)
+        override fun onInputDeviceChanged(deviceId: Int) = syncPhysicalKeyboardMode(fromAttachChange = true)
+    }
     /** 已经作用到终端上的终端设置，设置变化时只改变了的那几项。 */
     private var appliedTerminal: Settings.Terminal? = null
     /** 环境装好、会话接上之后才为 true。 */
@@ -155,6 +177,9 @@ class MainActivity : Activity() {
         applyTerminalSettings(settings.terminal)
         keyboard.haptics = settings.keyboard.haptics
         keyboard.keyPreview = settings.keyboard.keyPreview
+        getSystemService(InputManager::class.java)?.registerInputDeviceListener(inputDeviceListener, null)
+        hasHardwareKeyboard = detectHardwareKeyboard()
+        syncPhysicalKeyboardMode(fromAttachChange = false)
         // 首次打开按设置决定键盘展开与否；界面重建时保持原样
         if (savedInstanceState?.getBoolean(STATE_KEYBOARD) ?: settings.keyboard.showOnStart) setKeyboard(true)
         restoreSessionId = savedInstanceState?.getString(STATE_SESSION)
@@ -207,14 +232,34 @@ class MainActivity : Activity() {
         root.setOnApplyWindowInsetsListener { v, insets ->
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 val b = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-                // 「插一句」用系统输入法时，底部让出输入法的高度
-                val ime = insets.getInsets(WindowInsets.Type.ime())
-                v.setPadding(b.left, b.top, b.right, maxOf(b.bottom, ime.bottom))
+                // 「插一句」用系统输入法时，底部让出输入法的高度；动画过程中不改行列数，动画结束再统一改
+                if (!imeAnimating) {
+                    val ime = insets.getInsets(WindowInsets.Type.ime())
+                    v.setPadding(b.left, b.top, b.right, maxOf(b.bottom, ime.bottom))
+                } else {
+                    v.setPadding(b.left, b.top, b.right, maxOf(b.bottom, v.paddingBottom))
+                }
             } else {
                 @Suppress("DEPRECATION")
                 v.setPadding(insets.systemWindowInsetLeft, insets.systemWindowInsetTop, insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
             }
             insets
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            root.setWindowInsetsAnimationCallback(object : WindowInsetsAnimation.Callback(DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
+                override fun onPrepare(animation: WindowInsetsAnimation) {
+                    if ((animation.typeMask and WindowInsets.Type.ime()) != 0) imeAnimating = true
+                }
+
+                override fun onProgress(insets: WindowInsets, runningAnimations: MutableList<WindowInsetsAnimation>): WindowInsets = insets
+
+                override fun onEnd(animation: WindowInsetsAnimation) {
+                    if ((animation.typeMask and WindowInsets.Type.ime()) != 0) {
+                        imeAnimating = false
+                        root.requestApplyInsets()
+                    }
+                }
+            })
         }
 
         val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -234,7 +279,9 @@ class MainActivity : Activity() {
         root.addView(column, FrameLayout.LayoutParams(MATCH, MATCH))
 
         // 「+」：选单展开时盖住下面，所以和选单一起放在浮层里，顶栏里只留同样大的空位（见 topBar）
-        plusMenu = PlusMenu(this, RootfsInstaller.DISTRO_NAME, onNew = { newSession() }, onSsh = { notYet("SSH 主机") })
+        plusMenu = PlusMenu(this, RootfsInstaller.DISTRO_NAME, onNew = { newSession() }, onSsh = { notYet("SSH 主机") }).apply {
+            onCollapsed = { restoreTerminalFocus() }
+        }
         root.addView(plusMenu, FrameLayout.LayoutParams(MATCH, MATCH))
         // 读屏顺序：标签 → + → 输出区（浮层在视图树最后，不排的话 + 会被读到最后）
         plusMenu.plus.id = View.generateViewId()
@@ -294,7 +341,18 @@ class MainActivity : Activity() {
                 if (current?.isNewEngine == true && pinchDp != null) sizeChip.show(cols, rows)
             }
             onSelectionChanged = { bounds -> selectionOverlay.refresh(bounds) }
-            onImeText = { text -> engineView.poke(); current?.writeText(text) }
+            onImeText = { text ->
+                engineView.poke()
+                val entry = current
+                if (entry != null) {
+                    when {
+                        text == "\n" -> entry.writeText("\r")
+                        '\n' in text -> entry.withEngineHandle { NativeEngine.sessionPaste(it, text) }
+                        else -> entry.writeText(text)
+                    }
+                }
+            }
+            onMiddleClickPaste = { KeyboardListener().onPaste() }
         }
         frame.addView(engineView, FrameLayout.LayoutParams(MATCH, MATCH))
         selectionOverlay = SelectionOverlay(context, engineView) { text -> copyToClipboard(text) }
@@ -317,7 +375,10 @@ class MainActivity : Activity() {
             sessionName = { id -> manager.sessions.firstOrNull { it.id == id }?.name }) { id, d ->
             Log.i(TAG, "approval #$id -> $d")
             manager.approvals.decide(id, d)
-        }.apply { visibility = View.GONE }
+        }.apply {
+            visibility = View.GONE
+            onDismissFocus = { restoreTerminalFocus() }
+        }
         addView(card, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM).apply { setMargins(dp(12), 0, dp(12), dp(12)) })
     }
 
@@ -338,8 +399,15 @@ class MainActivity : Activity() {
             contentDescription = "给 Agent 插一句"
             setOnClickListener { setCompose(true) }
         }, LinearLayout.LayoutParams(0, dp(44), 1f))
-        addView(iconButton(Icon.Kind.KEYBOARD, "展开键盘", tonal = true) { setKeyboard(true) },
-            LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginStart = dp(8) })
+        keyboardToggleBtn = iconButton(Icon.Kind.KEYBOARD, "展开键盘", tonal = true) { setKeyboard(true) }.apply {
+            setOnLongClickListener {
+                if (keyboard.physicalMode) {
+                    setKeyboard(true, forceFull = true)
+                    true
+                } else false
+            }
+        }
+        addView(keyboardToggleBtn, LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginStart = dp(8) })
     }
 
     /**
@@ -368,8 +436,12 @@ class MainActivity : Activity() {
             // 多行：输入法的回车是换行，发送用右边的按钮
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
             imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN
-            // 点到别处（比如终端）就收起，终端恢复屏蔽系统输入法
-            setOnFocusChangeListener { _, hasFocus -> if (!hasFocus) setCompose(false) }
+            // 焦点离开整条「插一句」输入栏时才收起（Tab 切到右边发送按钮时不关闭）
+            setOnFocusChangeListener { _, _ ->
+                composeBar.post {
+                    if (composeBar.visibility == View.VISIBLE && !composeBar.hasFocus()) setCompose(false)
+                }
+            }
         }
         addView(compose, LinearLayout.LayoutParams(0, WRAP, 1f))
         addView(iconButton(Icon.Kind.ARROW_UP, "插入到光标处", filled = true) { sendCompose() },
@@ -580,6 +652,7 @@ class MainActivity : Activity() {
 
     private fun show(entry: SessionManager.Entry) {
         current = entry
+        deadAccent = 0
         if (entry.isNewEngine) {
             terminal.visibility = View.GONE
             cursorView.visibility = View.GONE
@@ -721,6 +794,7 @@ class MainActivity : Activity() {
             addView(content)
         })
         dialog.setCanceledOnTouchOutside(true)
+        dialog.setOnDismissListener { restoreTerminalFocus() }
         dialog.window?.apply {
             setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
             setDimAmount(0.6f)
@@ -855,9 +929,11 @@ class MainActivity : Activity() {
     }
 
     private fun applyKeyboardSettings(k: Settings.Keyboard) {
+        if (k.capsLockAction != Settings.CapsLockAction.CTRL) remappedCtrlDown = false
         keyboard.haptics = k.haptics
         keyboard.keyPreview = k.keyPreview
         engineView.allowSystemIme = !k.blockSystemIme
+        syncPhysicalKeyboardMode(fromAttachChange = false)
         if (k.blockSystemIme == blockIme) return
         blockIme = k.blockSystemIme
         // 「插一句」开着时窗口本来就放开了系统输入法，收起时按新设置处理
@@ -871,17 +947,58 @@ class MainActivity : Activity() {
         }
     }
 
-    /** 不屏蔽系统输入法时，点终端弹出系统键盘（内置键盘展开时不弹，免得两个键盘叠在一起）。 */
+    /** 检测是否接有外置字母实体键盘（蓝牙 / USB / 平板触点键盘；排除音量键、触控笔等非字母键盘）。 */
+    private fun detectHardwareKeyboard(): Boolean {
+        val cfg = resources.configuration
+        if (cfg.keyboard != Configuration.KEYBOARD_NOKEYS && cfg.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO) {
+            return true
+        }
+        return InputDevice.getDeviceIds().any { id ->
+            val d = InputDevice.getDevice(id) ?: return@any false
+            !d.isVirtual && d.isExternal &&
+                (d.sources and InputDevice.SOURCE_KEYBOARD) == InputDevice.SOURCE_KEYBOARD &&
+                d.keyboardType == InputDevice.KEYBOARD_TYPE_ALPHABETIC
+        }
+    }
+
+    private fun syncPhysicalKeyboardMode(fromAttachChange: Boolean) {
+        val hw = detectHardwareKeyboard()
+        hasHardwareKeyboard = hw
+        val k = manager.settings.settings.value.keyboard
+        val physical = k.layout == Settings.KeyboardLayout.PHYSICAL || (k.autoPhysicalKeyboard && hw)
+        val wasPhysical = keyboard.physicalMode
+        keyboard.physicalMode = physical
+        if (::keyboardToggleBtn.isInitialized) {
+            keyboardToggleBtn.contentDescription = if (physical) "展开功能键行（长按展开完整键盘）" else "展开键盘"
+        }
+        if (fromAttachChange && k.autoPhysicalKeyboard && keyboard.visibility == View.VISIBLE) {
+            if (physical && !wasPhysical) keyboard.barOnly = true
+            else if (!physical && wasPhysical) keyboard.barOnly = false
+        }
+        if (hw && !blockIme && composeBar.visibility != View.VISIBLE) {
+            getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(activeTerminalView().windowToken, 0)
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        syncPhysicalKeyboardMode(fromAttachChange = true)
+    }
+
+    /** 不屏蔽系统输入法时，点终端弹出系统键盘（已连接实体键盘、内置键盘展开或输入栏打开时不弹）。 */
     private fun showSystemIme() {
-        if (blockIme || keyboard.visibility == View.VISIBLE || composeBar.visibility == View.VISIBLE) return
+        if (blockIme || hasHardwareKeyboard || keyboard.visibility == View.VISIBLE || composeBar.visibility == View.VISIBLE) return
         getSystemService(InputMethodManager::class.java).showSoftInput(activeTerminalView(), 0)
     }
 
     // ---------- 键盘 ----------
 
-    private fun setKeyboard(open: Boolean) {
+    private fun setKeyboard(open: Boolean, forceFull: Boolean = false) {
         // 展开内置键盘时收起系统键盘（不屏蔽系统输入法时可能开着）
         if (open && !blockIme) getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(activeTerminalView().windowToken, 0)
+        if (open) {
+            keyboard.barOnly = keyboard.physicalMode && !forceFull
+        }
         keyboard.visibility = if (open) View.VISIBLE else View.GONE
         bottomBar.visibility = if (open) View.GONE else View.VISIBLE
         // 打磨稿 01b：键盘直接接在输出区下面，中间没有分隔线
@@ -889,11 +1006,23 @@ class MainActivity : Activity() {
         activeTerminalView().requestFocus()
     }
 
+    private fun restoreTerminalFocus() {
+        if (isDestroyed || !envReady) return
+        if (composeBar.visibility == View.VISIBLE || plusMenu.isOpen) return
+        activeTerminalView().requestFocus()
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         if (plusMenu.isOpen) plusMenu.collapse()
-        else if (tabViews.values.any { it.revealed }) tabViews.values.forEach { it.collapse() }
-        else if (engineView.selecting) engineView.clearSelection()
+        else if (tabViews.values.any { it.revealed }) {
+            tabViews.values.forEach { it.collapse() }
+            restoreTerminalFocus()
+        }
+        else if (engineView.selecting) {
+            engineView.clearSelection()
+            restoreTerminalFocus()
+        }
         else if (composeBar.visibility == View.VISIBLE) setCompose(false)
         else if (keyboard.visibility == View.VISIBLE) setKeyboard(false)
         // 关了「关闭界面后继续运行」：返回就是退出（Android 12 起默认只是退到后台），onDestroy 里结束会话
@@ -901,37 +1030,389 @@ class MainActivity : Activity() {
         else @Suppress("DEPRECATION") super.onBackPressed()
     }
 
-    /** 新引擎按键编码：死键当作没有字符，一次性 CTRL/ALT 在按下时消费。 */
-    private fun plain(c: Int) = if ((c and KeyCharacterMap.COMBINING_ACCENT) != 0) 0 else c
+    private fun unicodeChar(event: KeyEvent, keyCode: Int, meta: Int): Int {
+        val target = if (keyCode == event.keyCode) event else KeyEvent(
+            event.downTime, event.eventTime, event.action, keyCode,
+            event.repeatCount, meta, event.deviceId, event.scanCode, event.flags, event.source,
+        )
+        return target.getUnicodeChar(meta)
+    }
+
+    private fun codepointToString(cp: Int): String? =
+        if (cp > 0 && Character.isValidCodePoint(cp)) String(Character.toChars(cp)) else null
+
+    private fun isModifierOrLockKey(keyCode: Int): Boolean =
+        KeyEvent.isModifierKey(keyCode) ||
+            keyCode == KeyEvent.KEYCODE_CAPS_LOCK ||
+            keyCode == KeyEvent.KEYCODE_NUM_LOCK ||
+            keyCode == KeyEvent.KEYCODE_SCROLL_LOCK ||
+            keyCode == KeyEvent.KEYCODE_FUNCTION ||
+            keyCode == KeyEvent.KEYCODE_SYM
+
+    private fun isSystemPassThrough(keyCode: Int): Boolean = when (keyCode) {
+        KeyEvent.KEYCODE_VOLUME_UP,
+        KeyEvent.KEYCODE_VOLUME_DOWN,
+        KeyEvent.KEYCODE_VOLUME_MUTE,
+        KeyEvent.KEYCODE_MUTE,
+        KeyEvent.KEYCODE_POWER,
+        KeyEvent.KEYCODE_HOME,
+        KeyEvent.KEYCODE_APP_SWITCH,
+        KeyEvent.KEYCODE_MENU,
+        KeyEvent.KEYCODE_HEADSETHOOK,
+        KeyEvent.KEYCODE_MEDIA_PLAY,
+        KeyEvent.KEYCODE_MEDIA_PAUSE,
+        KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+        KeyEvent.KEYCODE_MEDIA_STOP,
+        KeyEvent.KEYCODE_MEDIA_NEXT,
+        KeyEvent.KEYCODE_MEDIA_PREVIOUS,
+        KeyEvent.KEYCODE_MEDIA_REWIND,
+        KeyEvent.KEYCODE_MEDIA_FAST_FORWARD,
+        KeyEvent.KEYCODE_CAMERA,
+        KeyEvent.KEYCODE_CALL,
+        KeyEvent.KEYCODE_ENDCALL,
+        KeyEvent.KEYCODE_ASSIST,
+        KeyEvent.KEYCODE_VOICE_ASSIST,
+        KeyEvent.KEYCODE_BRIGHTNESS_DOWN,
+        KeyEvent.KEYCODE_BRIGHTNESS_UP,
+        KeyEvent.KEYCODE_SLEEP,
+        KeyEvent.KEYCODE_WAKEUP -> true
+        else -> false
+    }
 
     private fun withOneShot(meta: Int): Int =
         meta or (if (keyboard.consumeCtrl()) KeyEvent.META_CTRL_ON else 0) or (if (keyboard.consumeAlt()) KeyEvent.META_ALT_ON else 0)
 
-    private fun sendEngineKey(keyCode: Int, meta: Int, down: Boolean, repeat: Boolean): Boolean {
+    /** 按外置键盘设置改写 CapsLock / Meta / Back 键码与修饰状态；返回 null 表示忽略该键。 */
+    private fun remapHardwareKey(event: KeyEvent, k: Settings.Keyboard): Pair<Int, Int>? {
+        var code = event.keyCode
+        var meta = event.metaState
+        val down = event.action == KeyEvent.ACTION_DOWN
+
+        if (code == KeyEvent.KEYCODE_BACK && k.backAsEscape &&
+            activeTerminalView().hasFocus() && !engineView.selecting && !terminal.isSelectingText
+        ) {
+            code = KeyEvent.KEYCODE_ESCAPE
+        }
+
+        when (k.capsLockAction) {
+            Settings.CapsLockAction.NONE -> Unit
+            Settings.CapsLockAction.CTRL -> {
+                if (code == KeyEvent.KEYCODE_CAPS_LOCK) {
+                    remappedCtrlDown = down
+                    code = KeyEvent.KEYCODE_CTRL_LEFT
+                }
+                meta = meta and KeyEvent.META_CAPS_LOCK_ON.inv()
+                if (remappedCtrlDown) {
+                    meta = meta or KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON
+                }
+            }
+            Settings.CapsLockAction.ESC -> {
+                if (code == KeyEvent.KEYCODE_CAPS_LOCK) code = KeyEvent.KEYCODE_ESCAPE
+                meta = meta and KeyEvent.META_CAPS_LOCK_ON.inv()
+            }
+        }
+
+        when (k.metaKeyMode) {
+            Settings.MetaKeyMode.SUPER -> Unit
+            Settings.MetaKeyMode.ALT -> {
+                if (code == KeyEvent.KEYCODE_META_LEFT || code == KeyEvent.KEYCODE_META_RIGHT) {
+                    code = KeyEvent.KEYCODE_ALT_LEFT
+                }
+                if ((meta and KeyEvent.META_META_MASK) != 0) {
+                    meta = (meta and KeyEvent.META_META_MASK.inv()) or KeyEvent.META_ALT_ON or KeyEvent.META_ALT_LEFT_ON
+                }
+            }
+            Settings.MetaKeyMode.IGNORE -> {
+                if (code == KeyEvent.KEYCODE_META_LEFT || code == KeyEvent.KEYCODE_META_RIGHT) return null
+                meta = meta and KeyEvent.META_META_MASK.inv()
+            }
+        }
+
+        return code to meta
+    }
+
+    private fun handleAppShortcut(keyCode: Int, meta: Int, repeatCount: Int): Boolean {
+        val ctrl = (meta and KeyEvent.META_CTRL_MASK) != 0
+        val shift = (meta and KeyEvent.META_SHIFT_MASK) != 0
+        val alt = (meta and KeyEvent.META_ALT_MASK) != 0
+
+        if (!ctrl && !shift && !alt) {
+            when (keyCode) {
+                KeyEvent.KEYCODE_COPY -> {
+                    if (repeatCount == 0) copySelectionOrWord()
+                    return true
+                }
+                KeyEvent.KEYCODE_PASTE -> {
+                    if (repeatCount == 0) KeyboardListener().onPaste()
+                    return true
+                }
+            }
+            return false
+        }
+
+        if (!ctrl || alt) return false
+
+        return when (keyCode) {
+            KeyEvent.KEYCODE_C -> if (shift && repeatCount == 0) { copySelectionOrWord(); true } else false
+            KeyEvent.KEYCODE_V -> if (shift && repeatCount == 0) { KeyboardListener().onPaste(); true } else false
+            KeyEvent.KEYCODE_EQUALS, KeyEvent.KEYCODE_PLUS, KeyEvent.KEYCODE_NUMPAD_ADD -> {
+                stepFontSize(+1); true
+            }
+            KeyEvent.KEYCODE_MINUS, KeyEvent.KEYCODE_NUMPAD_SUBTRACT -> {
+                stepFontSize(-1); true
+            }
+            KeyEvent.KEYCODE_0, KeyEvent.KEYCODE_NUMPAD_0 -> if (!shift) {
+                setFontSizeDp(Settings.Terminal().fontSize); true
+            } else false
+            KeyEvent.KEYCODE_TAB -> {
+                switchTabRelative(if (shift) -1 else +1); true
+            }
+            in KeyEvent.KEYCODE_1..KeyEvent.KEYCODE_9 -> if (!shift) {
+                if (repeatCount == 0) switchTabIndex(keyCode - KeyEvent.KEYCODE_1)
+                true
+            } else false
+            KeyEvent.KEYCODE_T -> if (shift) { if (repeatCount == 0) newSession(); true } else false
+            KeyEvent.KEYCODE_W -> if (shift) { if (repeatCount == 0) current?.let { confirmClose(it) }; true } else false
+            KeyEvent.KEYCODE_I -> if (shift) { if (repeatCount == 0) setCompose(true); true } else false
+            KeyEvent.KEYCODE_COMMA -> if (shift) {
+                if (repeatCount == 0) startActivity(Intent(this, SettingsActivity::class.java))
+                true
+            } else false
+            KeyEvent.KEYCODE_A -> if (shift && card.visibility == View.VISIBLE) {
+                if (repeatCount == 0) card.focusSafeDefault()
+                true
+            } else false
+            else -> false
+        }
+    }
+
+    private fun copySelectionOrWord() {
+        if (current?.isNewEngine == true) {
+            if (engineView.selecting) {
+                val text = engineView.selectedText()
+                engineView.clearSelection()
+                if (!text.isNullOrEmpty()) copyToClipboard(text)
+            } else {
+                KeyboardListener().onCopy()
+            }
+        } else if (terminal.isSelectingText) {
+            // 经典引擎处于选区模式时通过复制按钮或触发 onCopy 行为
+            KeyboardListener().onCopy()
+        }
+    }
+
+    private fun stepFontSize(delta: Int) {
+        val now = pinchDp ?: manager.settings.settings.value.terminal.fontSize
+        setFontSizeDp((now + delta).coerceIn(Settings.FONT_SIZE_MIN, Settings.FONT_SIZE_MAX))
+    }
+
+    private fun setFontSizeDp(dpSize: Int) {
+        val target = dpSize.coerceIn(Settings.FONT_SIZE_MIN, Settings.FONT_SIZE_MAX)
+        pinchDp = target
+        fontPx = dp(target)
+        terminal.setTextSize(fontPx)
+        engineView.setRasterizer(newRasterizer())
+        savePinchLater()
+        showSize()
+    }
+
+    private fun switchTabRelative(delta: Int) {
+        val list = manager.sessions
+        if (list.size <= 1) return
+        val idx = list.indexOfFirst { it === current }.let { if (it < 0) 0 else it }
+        val next = (idx + delta).mod(list.size)
+        show(list[next])
+    }
+
+    private fun switchTabIndex(index: Int) {
+        val list = manager.sessions
+        if (index in list.indices) show(list[index])
+    }
+
+    private fun sendEngineKey(
+        event: KeyEvent,
+        keyCode: Int,
+        meta: Int,
+        down: Boolean,
+        repeat: Boolean,
+        isMod: Boolean,
+    ): Boolean {
         val entry = current?.takeIf { it.isNewEngine } ?: return false
-        if (down && engineView.selecting) engineView.clearSelection()
-        if (down) engineView.poke()
-        val action = if (down) KeyEvent.ACTION_DOWN else KeyEvent.ACTION_UP
-        val e = KeyEvent(0, 0, action, keyCode, 0, meta)
-        val noMods = meta and (KeyEvent.META_CTRL_MASK or KeyEvent.META_ALT_MASK or KeyEvent.META_META_MASK).inv()
-        val text = plain(e.getUnicodeChar(noMods))
-        val unshifted = plain(e.getUnicodeChar(0))
-        return entry.withEngineHandle { h ->
-            NativeEngine.sessionKey(h, keyCode, meta, text, unshifted, down, repeat)
+        if (down && !isMod && engineView.selecting) engineView.clearSelection()
+        if (down && !isMod) engineView.poke()
+
+        val k = manager.settings.settings.value.keyboard
+        val hasLeftAlt = (meta and KeyEvent.META_ALT_LEFT_ON) != 0 ||
+            ((meta and KeyEvent.META_ALT_ON) != 0 && (meta and KeyEvent.META_ALT_RIGHT_ON) == 0)
+        val altGr = k.rightAltAsAltGr && (meta and KeyEvent.META_ALT_RIGHT_ON) != 0 && !hasLeftAlt
+        val hasShortcutMod = (meta and (KeyEvent.META_CTRL_MASK or KeyEvent.META_META_MASK)) != 0 ||
+            ((meta and KeyEvent.META_ALT_MASK) != 0 && !altGr)
+        val lookupMeta = if (altGr) {
+            meta and (KeyEvent.META_CTRL_MASK or KeyEvent.META_META_MASK).inv()
+        } else {
+            meta and (KeyEvent.META_CTRL_MASK or KeyEvent.META_ALT_MASK or KeyEvent.META_META_MASK).inv()
+        }
+
+        val raw = if (isMod) 0 else unicodeChar(event, keyCode, lookupMeta)
+        val rawUnshifted = if (isMod) 0 else unicodeChar(event, keyCode, 0)
+        val unshifted = if ((rawUnshifted and KeyCharacterMap.COMBINING_ACCENT) != 0) 0 else rawUnshifted
+
+        var text: String? = null
+        var composing = deadAccent != 0 && !hasShortcutMod
+        if (!isMod) {
+            if (down) {
+                if (hasShortcutMod) {
+                    // 带 Ctrl / 非 AltGr 的 Alt / Meta 时不进入或不参与死键组合（如 Ctrl+C 不该变成 ^ĉ）
+                    deadAccent = 0
+                    composing = false
+                    val plainRaw = if ((raw and KeyCharacterMap.COMBINING_ACCENT) != 0) 0 else raw
+                    text = codepointToString(plainRaw)
+                } else if ((raw and KeyCharacterMap.COMBINING_ACCENT) != 0) {
+                    val accent = raw and KeyCharacterMap.COMBINING_ACCENT_MASK
+                    if (deadAccent != 0) {
+                        val spacing = KeyCharacterMap.getDeadChar(deadAccent, ' '.code).takeIf { it > 0 } ?: deadAccent
+                        codepointToString(spacing)?.let { entry.writeText(it) }
+                    }
+                    deadAccent = accent
+                    composing = true
+                    text = null
+                } else if (deadAccent != 0) {
+                    val accent = deadAccent
+                    deadAccent = 0
+                    composing = false
+                    if (raw > 0) {
+                        val combined = KeyCharacterMap.getDeadChar(accent, raw)
+                        text = codepointToString(if (combined > 0) combined else raw)
+                    } else if (keyCode != KeyEvent.KEYCODE_DEL && keyCode != KeyEvent.KEYCODE_ESCAPE) {
+                        text = null
+                    }
+                } else {
+                    composing = false
+                    text = codepointToString(raw)
+                }
+            } else {
+                val plainRaw = if ((raw and KeyCharacterMap.COMBINING_ACCENT) != 0) 0 else raw
+                text = codepointToString(plainRaw)
+            }
+        }
+
+        val handled = entry.withEngineHandle { h ->
+            NativeEngine.sessionKey(h, keyCode, meta, text, unshifted, down, repeat, composing)
         } ?: false
+        return handled || (down && composing)
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (current?.isNewEngine == true && composeBar.visibility != View.VISIBLE && !plusMenu.isOpen && engineView.hasFocus()) {
-            val k = event.keyCode
-            if (k != KeyEvent.KEYCODE_BACK && k != KeyEvent.KEYCODE_VOLUME_UP && k != KeyEvent.KEYCODE_VOLUME_DOWN &&
-                k != KeyEvent.KEYCODE_VOLUME_MUTE && k != KeyEvent.KEYCODE_POWER && k != KeyEvent.KEYCODE_HOME &&
-                k != KeyEvent.KEYCODE_APP_SWITCH && k != KeyEvent.KEYCODE_MENU
-            ) {
-                val down = event.action == KeyEvent.ACTION_DOWN
-                val meta = if (down) withOneShot(event.metaState) else event.metaState
-                if (sendEngineKey(k, meta, down, event.repeatCount > 0)) return true
+        val k = event.keyCode
+        val kbSettings = manager.settings.settings.value.keyboard
+        if (k == KeyEvent.KEYCODE_CAPS_LOCK && kbSettings.capsLockAction == Settings.CapsLockAction.CTRL) {
+            remappedCtrlDown = event.action == KeyEvent.ACTION_DOWN
+        }
+
+        if (event.action == KeyEvent.ACTION_UP && swallowedDownKeys.remove(k)) {
+            return true
+        }
+
+        if (composeBar.visibility == View.VISIBLE) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                if (k == KeyEvent.KEYCODE_ESCAPE) {
+                    swallowedDownKeys += k
+                    setCompose(false)
+                    return true
+                }
+                if ((k == KeyEvent.KEYCODE_ENTER || k == KeyEvent.KEYCODE_NUMPAD_ENTER) &&
+                    (event.isCtrlPressed || remappedCtrlDown || event.isShiftPressed)
+                ) {
+                    swallowedDownKeys += k
+                    sendCompose()
+                    return true
+                }
             }
+            return super.dispatchKeyEvent(event)
+        }
+        if (plusMenu.isOpen) {
+            val hadTermFocus = activeTerminalView().hasFocus()
+            val handled = super.dispatchKeyEvent(event)
+            if (handled && event.action == KeyEvent.ACTION_DOWN && !hadTermFocus && activeTerminalView().hasFocus()) {
+                swallowedDownKeys += k
+            }
+            return handled
+        }
+        if (isSystemPassThrough(k)) return super.dispatchKeyEvent(event)
+
+        if (k == KeyEvent.KEYCODE_BACK &&
+            (!kbSettings.backAsEscape || !activeTerminalView().hasFocus() || engineView.selecting || terminal.isSelectingText)
+        ) {
+            return super.dispatchKeyEvent(event)
+        }
+
+        val remapped = remapHardwareKey(event, kbSettings) ?: return true
+        val effCode = remapped.first
+        val effMeta = remapped.second
+
+        if (kbSettings.appShortcuts && current != null) {
+            if (event.action == KeyEvent.ACTION_DOWN && handleAppShortcut(effCode, effMeta, event.repeatCount)) {
+                swallowedDownKeys += k
+                return true
+            }
+        }
+
+        if (!activeTerminalView().hasFocus()) {
+            if (event.action == KeyEvent.ACTION_DOWN && effCode == KeyEvent.KEYCODE_ESCAPE && event.repeatCount == 0 &&
+                !card.hasFocus() && !selectionOverlay.hasFocus()
+            ) {
+                swallowedDownKeys += k
+                if (engineView.selecting) engineView.clearSelection()
+                tabViews.values.forEach { if (it.revealed) it.collapse() }
+                restoreTerminalFocus()
+                return true
+            }
+            val hadTermFocus = activeTerminalView().hasFocus()
+            val handled = super.dispatchKeyEvent(event)
+            if (handled && event.action == KeyEvent.ACTION_DOWN && !hadTermFocus && activeTerminalView().hasFocus()) {
+                swallowedDownKeys += k
+            }
+            return handled
+        }
+
+        if (current?.isNewEngine == true) {
+            if (event.action == KeyEvent.ACTION_MULTIPLE) {
+                if (k == KeyEvent.KEYCODE_UNKNOWN) {
+                    val chars = event.characters
+                    if (!chars.isNullOrEmpty()) {
+                        engineView.poke()
+                        current?.writeText(chars)
+                        return true
+                    }
+                } else {
+                    val count = event.repeatCount.coerceAtLeast(1)
+                    val isMod = isModifierOrLockKey(effCode)
+                    repeat(count) {
+                        val m = if (!isMod) withOneShot(effMeta) else effMeta
+                        sendEngineKey(event, effCode, m, down = true, repeat = it > 0, isMod = isMod)
+                        sendEngineKey(event, effCode, m, down = false, repeat = false, isMod = isMod)
+                    }
+                    return true
+                }
+                return super.dispatchKeyEvent(event)
+            }
+            if (event.action == KeyEvent.ACTION_DOWN || event.action == KeyEvent.ACTION_UP) {
+                val down = event.action == KeyEvent.ACTION_DOWN
+                val isMod = isModifierOrLockKey(effCode)
+                val finalMeta = if (down && !isMod) withOneShot(effMeta) else effMeta
+                if (sendEngineKey(event, effCode, finalMeta, down, event.repeatCount > 0, isMod)) return true
+                if (effCode != k) return true
+            }
+            return super.dispatchKeyEvent(event)
+        }
+
+        // 经典引擎：若发生键位或修饰键重映射（CapsLock/Meta/Back），转发改写后的 KeyEvent（保留原 deviceId）
+        if (effCode != k || effMeta != event.metaState) {
+            val rewritten = KeyEvent(
+                event.downTime, event.eventTime, event.action, effCode,
+                event.repeatCount, effMeta, event.deviceId, event.scanCode, event.flags, event.source,
+            )
+            return terminal.dispatchKeyEvent(rewritten)
         }
         return super.dispatchKeyEvent(event)
     }
@@ -955,16 +1436,18 @@ class MainActivity : Activity() {
 
     private inner class KeyboardListener : AnttyKeyboard.Listener {
         override fun onKey(keyCode: Int, meta: Int) {
+            val now = SystemClock.uptimeMillis()
             if (current?.isNewEngine == true) {
                 val m = withOneShot(meta)
-                sendEngineKey(keyCode, m, down = true, repeat = false)
-                sendEngineKey(keyCode, m, down = false, repeat = false)
+                val downEv = KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0, m, KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD)
+                val upEv = KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0, m, KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD)
+                sendEngineKey(downEv, keyCode, m, down = true, repeat = false, isMod = false)
+                sendEngineKey(upEv, keyCode, m, down = false, repeat = false, isMod = false)
                 return
             }
             // 和实体键盘一样，作为按键事件交给终端
-            val now = SystemClock.uptimeMillis()
             for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
-                terminal.dispatchKeyEvent(KeyEvent(now, now, action, keyCode, 0, meta, KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, android.view.InputDevice.SOURCE_KEYBOARD))
+                terminal.dispatchKeyEvent(KeyEvent(now, now, action, keyCode, 0, meta, KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD))
             }
         }
 
@@ -1009,7 +1492,9 @@ class MainActivity : Activity() {
     private fun showApprovals(list: List<ApprovalCenter.Pending>) {
         val first = list.firstOrNull()
         if (first == null) {
+            val hadFocus = card.hasFocus()
             card.visibility = View.GONE
+            if (hadFocus) restoreTerminalFocus()
             return
         }
         card.bind(first, list.size, System.currentTimeMillis())
@@ -1035,11 +1520,25 @@ class MainActivity : Activity() {
         if (checkPalette()) return
         // 回到前台才闪烁（设置里关了闪烁时光标常亮）
         cursorView.active = true
+        if (card.visibility != View.VISIBLE) restoreTerminalFocus()
+    }
+
+    private fun clearTransientKeyStates() {
+        remappedCtrlDown = false
+        deadAccent = 0
+        swallowedDownKeys.clear()
+        lastClassicKeyIsMod = false
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) clearTransientKeyStates()
     }
 
     override fun onPause() {
         resumed = false
         cursorView.active = false
+        clearTransientKeyStates()
         super.onPause()
     }
 
@@ -1060,6 +1559,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         ui.cancel()
+        getSystemService(InputManager::class.java)?.unregisterInputDeviceListener(inputDeviceListener)
         // 解绑新引擎会话上指向本界面的回调，避免会话后台继续运行时泄漏旧 Activity
         boundEngineEntries.forEach { (entry, pair) ->
             if (entry.onEngineOutput === pair.first) entry.onEngineOutput = null
@@ -1114,21 +1614,35 @@ class MainActivity : Activity() {
             terminal.requestFocus()
             showSystemIme()
         }
-        override fun shouldBackButtonBeMappedToEscape(): Boolean = false
+        override fun shouldBackButtonBeMappedToEscape(): Boolean =
+            manager.settings.settings.value.keyboard.backAsEscape
         override fun shouldEnforceCharBasedInput(): Boolean = true
         override fun shouldUseCtrlSpaceWorkaround(): Boolean = false
         override fun isTerminalViewSelected(): Boolean = true
         override fun copyModeChanged(copyMode: Boolean) = Unit
         // 有按键：光标常亮、闪烁重新计时（打字时不闪）
-        override fun onKeyDown(keyCode: Int, e: KeyEvent, session: TerminalSession): Boolean { cursorView.touch(); return false }
-        override fun onKeyUp(keyCode: Int, e: KeyEvent): Boolean = false
+        override fun onKeyDown(keyCode: Int, e: KeyEvent, session: TerminalSession): Boolean {
+            lastClassicKeyIsMod = isModifierOrLockKey(keyCode)
+            cursorView.touch()
+            return false
+        }
+        override fun onKeyUp(keyCode: Int, e: KeyEvent): Boolean {
+            lastClassicKeyIsMod = false
+            return false
+        }
         override fun onLongPress(event: MotionEvent): Boolean { lastTap = event.x to event.y; return false }
-        // 屏幕键盘上亮着的 CTRL / ALT 作用于下一个键，实体键盘也一样
-        override fun readControlKey(): Boolean = keyboard.consumeCtrl()
-        override fun readAltKey(): Boolean = keyboard.consumeAlt()
+        // 屏幕键盘上亮着的 CTRL / ALT 作用于下一个键，实体键盘也一样；单独按物理修饰键时不消耗
+        override fun readControlKey(): Boolean =
+            if (lastClassicKeyIsMod) false else keyboard.consumeCtrl()
+        override fun readAltKey(): Boolean =
+            if (lastClassicKeyIsMod) false else keyboard.consumeAlt()
         override fun readShiftKey(): Boolean = false
         override fun readFnKey(): Boolean = false
-        override fun onCodePoint(codePoint: Int, ctrlDown: Boolean, session: TerminalSession): Boolean { cursorView.touch(); return false }
+        override fun onCodePoint(codePoint: Int, ctrlDown: Boolean, session: TerminalSession): Boolean {
+            lastClassicKeyIsMod = false
+            cursorView.touch()
+            return false
+        }
         override fun onEmulatorSet() {
             cursorView.touch()
         }

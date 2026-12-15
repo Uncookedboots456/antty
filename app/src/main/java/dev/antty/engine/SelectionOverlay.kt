@@ -99,11 +99,13 @@ class SelectionOverlay(
     /** 根据当前选区端点刷新手柄位置与悬浮操作栏 */
     fun refresh(bounds: IntArray?) {
         if (bounds == null || bounds.size < 4) {
+            val hadFocus = hasFocus()
             dragging = 0
             stopAutoScroll()
             startPt = null
             endPt = null
             visibility = GONE
+            if (hadFocus) engineView.requestFocus()
             return
         }
         val cw = engineView.cellW.coerceAtLeast(1)
@@ -168,6 +170,17 @@ class SelectionOverlay(
         val isStart = dragging == 1
         val swapped = engineView.updateSelectionHandle(isStart, col, row)
         if (swapped) dragging = if (isStart) 2 else 1
+    }
+
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (visibility == VISIBLE && event.action == android.view.KeyEvent.ACTION_DOWN &&
+            event.keyCode == android.view.KeyEvent.KEYCODE_ESCAPE && event.repeatCount == 0
+        ) {
+            engineView.clearSelection()
+            engineView.requestFocus()
+            return true
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     override fun onDetachedFromWindow() {

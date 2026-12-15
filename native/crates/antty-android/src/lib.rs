@@ -146,29 +146,42 @@ pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_sessionStart(
     }
 }
 
-/// `sessionKey(h, keyCode, meta, text, unshifted, down, repeat): Boolean`。
-/// text / unshifted 是 KeyEvent.getUnicodeChar 的结果（0 表示没有）。
+/// `sessionKey(h, keyCode, meta, text, unshifted, down, repeat, composing): Boolean`。
+/// text 为当前布局产出的 UTF-8 字符串（null / 空串表示没有），unshifted 为不带修饰键时的标量码点（0 表示没有）。
 ///
 /// # Safety
-/// 只由 JVM 调用；调用方持有 h 的一份引用。
+/// 只由 JVM 调用；调用方持有 h 的一份引用，text 是有效的 jstring 或 null。
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_sessionKey(
-    _env: *mut JNIEnv,
+    env: *mut JNIEnv,
     _this: jobject,
     h: jlong,
     key_code: jint,
     meta: jint,
-    text: jint,
+    text: jstring,
     unshifted: jint,
     down: jboolean,
     repeat: jboolean,
+    composing: jboolean,
 ) -> jboolean {
     let Some(s) = (unsafe { session::borrow(h) }) else {
         return false;
     };
-    let ch = |c: jint| (c > 0).then(|| char::from_u32(c as u32)).flatten();
-    s.key(key_code, meta, ch(text), ch(unshifted), down, repeat)
+    let text_s = unsafe { from_jstring(env, text) };
+    let text_opt = (!text_s.is_empty()).then_some(text_s.as_str());
+    let unshifted_ch = (unshifted > 0)
+        .then(|| char::from_u32(unshifted as u32))
+        .flatten();
+    s.key(
+        key_code,
+        meta,
+        text_opt,
+        unshifted_ch,
+        down,
+        repeat,
+        composing,
+    )
 }
 
 /// `sessionWrite(h, bytes)`：原样写给程序

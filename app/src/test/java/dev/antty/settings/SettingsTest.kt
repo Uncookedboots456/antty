@@ -352,4 +352,59 @@ class SettingsTest {
         val t = parseOk("""{"terminal": {"cursorEffect": "fire"}}""").terminal
         assertEquals(Settings.CursorEffect.NONE, t.cursorEffect)
     }
+
+    @Test fun physicalKeyboardDefaultsAndRoundTrips() {
+        val def = Settings().keyboard
+        assertEquals(Settings.KeyboardLayout.QWERTY, def.layout)
+        assertTrue(def.autoPhysicalKeyboard)
+        assertEquals(Settings.CapsLockAction.NONE, def.capsLockAction)
+        assertEquals(Settings.MetaKeyMode.SUPER, def.metaKeyMode)
+        assertTrue(def.rightAltAsAltGr)
+        assertFalse(def.backAsEscape)
+        assertTrue(def.appShortcuts)
+
+        val custom = Settings(
+            keyboard = Settings.Keyboard(
+                layout = Settings.KeyboardLayout.PHYSICAL,
+                autoPhysicalKeyboard = false,
+                capsLockAction = Settings.CapsLockAction.CTRL,
+                metaKeyMode = Settings.MetaKeyMode.ALT,
+                rightAltAsAltGr = false,
+                backAsEscape = true,
+                appShortcuts = false,
+            ),
+        )
+        val encoded = Settings.encode(custom)
+        assertTrue(encoded, "\"physical\"" in encoded && "\"ctrl\"" in encoded && "\"alt\"" in encoded)
+        assertFalse(encoded, "\"PHYSICAL\"" in encoded || "\"CTRL\"" in encoded)
+        assertEquals(custom, parseOk(encoded))
+
+        val escAndIgnore = Settings(
+            keyboard = Settings.Keyboard(
+                layout = Settings.KeyboardLayout.COMPACT,
+                capsLockAction = Settings.CapsLockAction.ESC,
+                metaKeyMode = Settings.MetaKeyMode.IGNORE,
+            ),
+        )
+        val encoded2 = Settings.encode(escAndIgnore)
+        assertTrue(encoded2, "\"compact\"" in encoded2 && "\"esc\"" in encoded2 && "\"ignore\"" in encoded2)
+        assertEquals(escAndIgnore, parseOk(encoded2))
+
+        val defaultEncoded = Settings.encode(Settings())
+        for (key in listOf(
+            "layout", "autoPhysicalKeyboard", "capsLockAction",
+            "metaKeyMode", "rightAltAsAltGr", "backAsEscape", "appShortcuts",
+        )) {
+            assertTrue("缺少默认键 $key", "\"$key\"" in defaultEncoded)
+        }
+    }
+
+    @Test fun unknownPhysicalKeyboardEnumsFallBackToDefaults() {
+        val k = parseOk(
+            """{"keyboard": {"layout": "dvorak", "capsLockAction": "hyper", "metaKeyMode": "cmd"}}""",
+        ).keyboard
+        assertEquals(Settings.KeyboardLayout.QWERTY, k.layout)
+        assertEquals(Settings.CapsLockAction.NONE, k.capsLockAction)
+        assertEquals(Settings.MetaKeyMode.SUPER, k.metaKeyMode)
+    }
 }

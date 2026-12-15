@@ -52,7 +52,7 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
 
     internal enum class Mod { CTRL, ALT, SHIFT }
     internal enum class Latch { OFF, ONCE, LOCKED }
-    internal enum class Act { COPY, PASTE, COLLAPSE }
+    internal enum class Act { COPY, PASTE, COLLAPSE, TOGGLE_FULL }
 
     /** 键帽样式：工具行透明键、符号行暗色块、字母数字色块、强调色实底的功能键（⇧ ⌫ ⇥ ↵）。 */
     /** 键的样子：工具行（透明）、符号行、字母数字、修饰键（⇧ ⌫ ⇥，中性色）、回车（强调色，界面 v1.0 只有它用强调色）。 */
@@ -166,6 +166,26 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
     var keyPreview = true
         set(v) { field = v; if (!v) preview.hide() }
 
+    /** 是否处于实体键盘模式：显示「展开/收起完整键盘」切换键，默认只展开功能键行。 */
+    var physicalMode = false
+        set(v) {
+            if (field == v) return
+            field = v
+            barOnly = v
+            toggleFullView?.visibility = if (v) VISIBLE else GONE
+            toggleFullView?.refresh()
+        }
+
+    /** 仅显示功能键行（实体键盘模式下最大化终端区，点工具行键盘按钮可展开完整 QWERTY）。 */
+    var barOnly = false
+        set(v) {
+            if (field == v) return
+            field = v
+            applyLayoutMode()
+        }
+
+    private val rowViews = mutableListOf<View>()
+    private var toggleFullView: KeyView? = null
     private val modViews = mutableMapOf<Mod, MutableList<KeyView>>()
     private val state = KeyState { mod -> modViews[mod]?.forEach { it.refresh() } }
     private val preview = KeyPreview(context)
@@ -182,11 +202,22 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
         setPadding(dp(6), dp(4), dp(6), dp(10) - dp(SHADOW_DP))
         var prevShadow = 0
         ROWS.forEachIndexed { i, r ->
-            addView(row(r), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            val rv = row(r, isToolRow = i == 0)
+            rowViews += rv
+            addView(rv, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
                 if (i > 0) topMargin = dp(6) - prevShadow
             })
             prevShadow = if (r.keys.first().look == Look.TOOL) 0 else dp(SHADOW_DP)
         }
+    }
+
+    private fun applyLayoutMode() {
+        preview.hide()
+        for (i in 1 until rowViews.size) {
+            rowViews[i].visibility = if (barOnly) GONE else VISIBLE
+        }
+        setPadding(dp(6), dp(4), dp(6), if (barOnly) dp(4) else dp(10) - dp(SHADOW_DP))
+        toggleFullView?.refresh()
     }
 
     /** 终端读 CTRL：亮着就用掉。实体键盘按键时也会来读，所以屏幕上的 CTRL 能和实体键盘组合。 */
@@ -203,6 +234,7 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
                     Act.COPY -> listener.onCopy()
                     Act.PASTE -> listener.onPaste()
                     Act.COLLAPSE -> listener.onCollapse()
+                    Act.TOGGLE_FULL -> barOnly = !barOnly
                 }
             },
         )
@@ -228,11 +260,21 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
         if (visibility != VISIBLE) preview.hide()
     }
 
-    private fun row(r: Row) = LinearLayout(context).apply {
+    private fun row(r: Row, isToolRow: Boolean = false) = LinearLayout(context).apply {
         orientation = HORIZONTAL
-        r.keys.forEachIndexed { i, key ->
+        val keys = if (!isToolRow) r.keys else buildList {
+            // 实体键盘模式下在收起键前放一个「展开/收起完整键盘」按钮，平时隐藏不占宽度
+            addAll(r.keys.dropLast(1))
+            add(Key(Does.Action(Act.TOGGLE_FULL), "", Look.TOOL, "展开完整键盘", icon = Icon.Kind.KEYBOARD))
+            add(r.keys.last())
+        }
+        keys.forEachIndexed { i, key ->
             val v = KeyView(context, key, r.textDp)
             if (key.does is Does.Modifier) modViews.getOrPut(key.does.mod) { mutableListOf() } += v
+            if (key.does == Does.Action(Act.TOGGLE_FULL)) {
+                toggleFullView = v
+                v.visibility = if (physicalMode) VISIBLE else GONE
+            }
             val shadow = if (key.look == Look.TOOL) 0 else dp(SHADOW_DP)
             addView(v, LayoutParams(0, dp(r.height) + shadow, key.weight).apply { if (i > 0) marginStart = dp(r.gap) })
         }
@@ -283,6 +325,9 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
             // 点击（含读屏的双击）走 OnClickListener；成对键的长按也给读屏一个入口
             setOnClickListener { press(key, long = false) }
             if (key.does is Does.Ch && key.does.long != null) setOnLongClickListener { press(key, long = true); true }
+            // 不参与实体键盘 Tab / 方向键焦点遍历，避免焦点掉进 ~70 个软键里
+            isFocusable = false
+            isFocusableInTouchMode = false
             refresh()
             setOnTouchListener { _, e ->
                 when (e.actionMasked) {
@@ -325,7 +370,8 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
 
         fun refresh() {
             val latch = (key.does as? Does.Modifier)?.let { state.latch(it.mod) } ?: Latch.OFF
-            val on = latch != Latch.OFF && !down
+            val toggleOn = key.does == Does.Action(Act.TOGGLE_FULL) && physicalMode && !barOnly
+            val on = (latch != Latch.OFF || toggleOn) && !down
             val (face, shade, ink) = when (key.look) {
                 // 工具行：透明；CTRL / ALT 亮着时强调色淡底 + 强调色字
                 Look.TOOL -> Triple(
@@ -358,8 +404,10 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
                 is Icon -> g.color = ink
                 is ShiftGlyph -> { g.color = ink; g.latch = latch }
             }
-            isSelected = latch != Latch.OFF
-            contentDescription = when (latch) {
+            isSelected = latch != Latch.OFF || toggleOn
+            contentDescription = if (key.does == Does.Action(Act.TOGGLE_FULL)) {
+                if (barOnly) "展开完整键盘" else "仅保留功能键行"
+            } else when (latch) {
                 Latch.OFF -> key.desc
                 Latch.ONCE -> "${key.desc}，已按下"
                 Latch.LOCKED -> "${key.desc}，已锁定"

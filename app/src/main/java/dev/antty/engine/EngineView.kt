@@ -4,11 +4,13 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Handler
 import android.os.HandlerThread
+import android.text.Editable
 import android.text.InputType
 import android.util.Log
 import android.view.Choreographer
 import android.view.GestureDetector
 import android.view.HapticFeedbackConstants
+import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
@@ -84,6 +86,11 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
 
     /** 设置里关掉「屏蔽系统输入法」时设为 true，让终端直接接受系统输入法文字 */
     var allowSystemIme = false
+        set(v) {
+            if (field == v) return
+            field = v
+            imeEditable.clear()
+        }
 
     /** 当前是否处于选区模式（UI 线程读写） */
     var selecting = false
@@ -102,12 +109,18 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
     var onSelectionChanged: ((IntArray?) -> Unit)? = null
     /** 未屏蔽系统输入法时，系统输入法提交的文字 */
     var onImeText: ((String) -> Unit)? = null
+    /** 鼠标中键点击且终端未开启鼠标追踪时的粘贴回调 */
+    var onMiddleClickPaste: (() -> Unit)? = null
+
+    private val imeEditable: Editable = Editable.Factory.getInstance().newEditable("")
 
     // ---------- 触屏手势与惯性飞滑（仅 UI 线程） ----------
 
     private val scroller = OverScroller(context)
     private var scrollRemainderPx = 0f
     private var flingRemainderPx = 0f
+    private var wheelRemainder = 0f
+    private var mousePressed = false
     private var lastFlingY = 0
     private var flingX = 0f
     private var flingY = 0f
@@ -170,7 +183,9 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
             requestFocus()
             onTap?.invoke(e)
             val h = uiSession
-            if (h != 0L && NativeEngine.sessionMouseTracking(h)) {
+            if (h != 0L && NativeEngine.sessionMouseTracking(h) &&
+                (!e.isFromSource(InputDevice.SOURCE_MOUSE) || (e.buttonState and MotionEvent.BUTTON_PRIMARY) != 0)
+            ) {
                 val pad = paddingPx
                 NativeEngine.sessionMouse(h, NativeEngine.MOUSE_PRESS, NativeEngine.MOUSE_BTN_LEFT, 0, e.x, e.y, false, width, height, cellW, cellH, pad)
                 NativeEngine.sessionMouse(h, NativeEngine.MOUSE_RELEASE, NativeEngine.MOUSE_BTN_LEFT, 0, e.x, e.y, false, width, height, cellW, cellH, pad)
@@ -292,6 +307,36 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        val h = uiSession
+        if (h != 0L && event.isFromSource(InputDevice.SOURCE_MOUSE) &&
+            !pinchActive && event.pointerCount == 1 && !selecting && NativeEngine.sessionMouseTracking(h)
+        ) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    if ((event.buttonState and MotionEvent.BUTTON_PRIMARY) != 0) {
+                        requestFocus()
+                        onTap?.invoke(event)
+                        mousePressed = true
+                        NativeEngine.sessionMouse(h, NativeEngine.MOUSE_PRESS, NativeEngine.MOUSE_BTN_LEFT, event.metaState, event.x, event.y, true, width, height, cellW, cellH, paddingPx)
+                    }
+                    // 非主键（右键/中键）由 onGenericMotionEvent 的 ACTION_BUTTON_PRESS/RELEASE 处理，不落进 GestureDetector 误发左键
+                    return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (mousePressed) {
+                        NativeEngine.sessionMouse(h, NativeEngine.MOUSE_MOTION, NativeEngine.MOUSE_BTN_LEFT, event.metaState, event.x, event.y, true, width, height, cellW, cellH, paddingPx)
+                    }
+                    return true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (mousePressed) {
+                        mousePressed = false
+                        NativeEngine.sessionMouse(h, NativeEngine.MOUSE_RELEASE, NativeEngine.MOUSE_BTN_LEFT, event.metaState, event.x, event.y, false, width, height, cellW, cellH, paddingPx)
+                    }
+                    return true
+                }
+            }
+        }
         scaleDetector.onTouchEvent(event)
         if (event.pointerCount > 1) pinchActive = true
         if (!scaleDetector.isInProgress && !pinchActive) {
@@ -302,6 +347,57 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
             scaleAccum = 1f
         }
         return true
+    }
+
+    override fun onGenericMotionEvent(event: MotionEvent): Boolean {
+        val h = uiSession
+        when (event.actionMasked) {
+            MotionEvent.ACTION_SCROLL -> if (h != 0L) {
+                val v = event.getAxisValue(MotionEvent.AXIS_VSCROLL)
+                if (v != 0f) {
+                    // 滚轮向上（v > 0）对应负行数（向回滚看历史），每格约 3 行并累计小数
+                    wheelRemainder += -v * 3f
+                    val rows = wheelRemainder.toInt()
+                    if (rows != 0) {
+                        wheelRemainder -= rows
+                        scrollRows(rows, event.x, event.y)
+                    }
+                    return true
+                }
+                if (event.getAxisValue(MotionEvent.AXIS_HSCROLL) != 0f) return true
+            }
+            MotionEvent.ACTION_HOVER_MOVE -> if (h != 0L && NativeEngine.sessionMouseTracking(h)) {
+                NativeEngine.sessionMouse(h, NativeEngine.MOUSE_MOTION, NativeEngine.MOUSE_BTN_NONE, event.metaState, event.x, event.y, false, width, height, cellW, cellH, paddingPx)
+                return true
+            }
+            MotionEvent.ACTION_BUTTON_PRESS -> {
+                val btn = mouseButtonOf(event.actionButton)
+                if (btn != 0) {
+                    requestFocus()
+                    if (h != 0L && NativeEngine.sessionMouseTracking(h)) {
+                        NativeEngine.sessionMouse(h, NativeEngine.MOUSE_PRESS, btn, event.metaState, event.x, event.y, true, width, height, cellW, cellH, paddingPx)
+                        return true
+                    } else if (event.actionButton == MotionEvent.BUTTON_TERTIARY) {
+                        onMiddleClickPaste?.invoke()
+                        return true
+                    }
+                }
+            }
+            MotionEvent.ACTION_BUTTON_RELEASE -> {
+                val btn = mouseButtonOf(event.actionButton)
+                if (btn != 0 && h != 0L && NativeEngine.sessionMouseTracking(h)) {
+                    NativeEngine.sessionMouse(h, NativeEngine.MOUSE_RELEASE, btn, event.metaState, event.x, event.y, false, width, height, cellW, cellH, paddingPx)
+                    return true
+                }
+            }
+        }
+        return super.onGenericMotionEvent(event)
+    }
+
+    private fun mouseButtonOf(actionButton: Int): Int = when (actionButton) {
+        MotionEvent.BUTTON_SECONDARY -> NativeEngine.MOUSE_BTN_RIGHT
+        MotionEvent.BUTTON_TERTIARY -> NativeEngine.MOUSE_BTN_MIDDLE
+        else -> 0
     }
 
     // ---------- 渲染线程通信 ----------
@@ -352,6 +448,9 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
     /** 把会话接上来（0 = 断开）。[session] 应为调用方已 retain 的新引用，或直接由本方法独立 retain。 */
     fun attach(session: Long) {
         abortFling()
+        imeEditable.clear()
+        mousePressed = false
+        wheelRemainder = 0f
         if (selecting) {
             selecting = false
             onSelectionChanged?.invoke(null)
@@ -500,28 +599,61 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
         }
     }
 
-    // 默认屏蔽系统输入法；用户在设置里关掉「屏蔽系统输入法」后走最小 InputConnection
+    // 默认屏蔽系统输入法；用户在设置里关掉「屏蔽系统输入法」后走可编辑 InputConnection 以支持中文预编辑与实体键盘 IME
     override fun onCheckIsTextEditor(): Boolean = allowSystemIme
 
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
         if (!allowSystemIme) return null
-        outAttrs.inputType = InputType.TYPE_NULL
-        outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN or EditorInfo.IME_FLAG_NO_EXTRACT_UI
-        return object : BaseInputConnection(this, false) {
+        outAttrs.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN or EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_ACTION_NONE
+        return object : BaseInputConnection(this, true) {
+            override fun getEditable(): Editable = imeEditable
+
+            private fun flushCommitted() {
+                // 还有预编辑区间时不急着发；已无预编辑时把上屏结果一次交给终端
+                if (getComposingSpanStart(imeEditable) >= 0) return
+                if (imeEditable.isNotEmpty()) {
+                    val s = imeEditable.toString()
+                    imeEditable.clear()
+                    onImeText?.invoke(s)
+                }
+            }
+
             override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
-                val s = text?.toString().orEmpty()
-                if (s.isNotEmpty()) onImeText?.invoke(s)
-                return true
+                val ok = super.commitText(text, newCursorPosition)
+                flushCommitted()
+                return ok
+            }
+
+            override fun finishComposingText(): Boolean {
+                val ok = super.finishComposingText()
+                flushCommitted()
+                return ok
+            }
+
+            override fun performEditorAction(actionCode: Int): Boolean {
+                flushCommitted()
+                if (actionCode == EditorInfo.IME_ACTION_DONE || actionCode == EditorInfo.IME_ACTION_GO ||
+                    actionCode == EditorInfo.IME_ACTION_SEND || actionCode == EditorInfo.IME_ACTION_NEXT
+                ) {
+                    onImeText?.invoke("\r")
+                    return true
+                }
+                return super.performEditorAction(actionCode)
             }
 
             override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
-                if (beforeLength > 0) {
-                    repeat(beforeLength) {
+                val beforeEditable = imeEditable.length
+                val ok = super.deleteSurroundingText(beforeLength, afterLength)
+                val deletedFromBuf = (beforeEditable - imeEditable.length).coerceAtLeast(0)
+                val remain = beforeLength - deletedFromBuf
+                if (remain > 0) {
+                    repeat(remain) {
                         sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL))
                         sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DEL))
                     }
                 }
-                return true
+                return ok
             }
         }
     }

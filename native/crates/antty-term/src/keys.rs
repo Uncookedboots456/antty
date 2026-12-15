@@ -17,6 +17,13 @@ pub struct Mods {
 }
 
 impl Mods {
+    pub const CAPS_LOCK: u16 = sys::GHOSTTY_MODS_CAPS_LOCK as u16;
+    pub const NUM_LOCK: u16 = sys::GHOSTTY_MODS_NUM_LOCK as u16;
+    pub const SHIFT_SIDE: u16 = sys::GHOSTTY_MODS_SHIFT_SIDE as u16;
+    pub const CTRL_SIDE: u16 = sys::GHOSTTY_MODS_CTRL_SIDE as u16;
+    pub const ALT_SIDE: u16 = sys::GHOSTTY_MODS_ALT_SIDE as u16;
+    pub const SUPER_SIDE: u16 = sys::GHOSTTY_MODS_SUPER_SIDE as u16;
+
     pub(crate) fn bits(self) -> sys::GhosttyMods {
         let mut m = 0u32;
         if self.shift {
@@ -32,6 +39,23 @@ impl Mods {
             m |= sys::GHOSTTY_MODS_SUPER;
         }
         m as sys::GhosttyMods
+    }
+
+    fn combine_extra(self, extra: u16) -> sys::GhosttyMods {
+        let mut mask = Self::CAPS_LOCK | Self::NUM_LOCK;
+        if self.shift {
+            mask |= Self::SHIFT_SIDE;
+        }
+        if self.ctrl {
+            mask |= Self::CTRL_SIDE;
+        }
+        if self.alt {
+            mask |= Self::ALT_SIDE;
+        }
+        if self.meta {
+            mask |= Self::SUPER_SIDE;
+        }
+        self.bits() | (extra & mask)
     }
 }
 
@@ -81,12 +105,35 @@ impl KeyEncoder {
         text: &str,
         unshifted: Option<char>,
     ) -> Result<Vec<u8>, Error> {
+        self.encode_with(
+            term, action, key, mods, consumed, 0, false, text, unshifted,
+        )
+    }
+
+    /// 完整按键编码：在 [`Self::encode`] 基础上支持 `Mods::CAPS_LOCK` / `NUM_LOCK` / `*_SIDE`
+    /// 与死键组合状态 `composing`。
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_with(
+        &mut self,
+        term: &Terminal,
+        action: KeyAction,
+        key: Key,
+        mods: Mods,
+        consumed: Mods,
+        extra_mods: u16,
+        composing: bool,
+        text: &str,
+        unshifted: Option<char>,
+    ) -> Result<Vec<u8>, Error> {
         // 头文件要求：不传 C0 控制字符和 DEL，这些键交给逻辑键编码
         let text = if text.chars().any(|c| (c as u32) < 0x20 || c == '\u{7f}') {
             ""
         } else {
             text
         };
+        let unshifted_cp = unshifted
+            .filter(|&c| (c as u32) >= 0x20 && c != '\u{7f}')
+            .map_or(0, |c| c as u32);
         let action = match action {
             KeyAction::Press => sys::GhosttyKeyAction::GHOSTTY_KEY_ACTION_PRESS,
             KeyAction::Repeat => sys::GhosttyKeyAction::GHOSTTY_KEY_ACTION_REPEAT,
@@ -100,11 +147,15 @@ impl KeyEncoder {
             ))?;
             check(sys::ghostty_key_event_set_action(self.ev, action))?;
             check(sys::ghostty_key_event_set_key(self.ev, key))?;
-            check(sys::ghostty_key_event_set_mods(self.ev, mods.bits()))?;
+            check(sys::ghostty_key_event_set_mods(
+                self.ev,
+                mods.combine_extra(extra_mods),
+            ))?;
             check(sys::ghostty_key_event_set_consumed_mods(
                 self.ev,
                 consumed.bits(),
             ))?;
+            check(sys::ghostty_key_event_set_composing(self.ev, composing))?;
             check(sys::ghostty_key_event_set_utf8(
                 self.ev,
                 sys::GhosttyString {
@@ -114,7 +165,7 @@ impl KeyEncoder {
             ))?;
             check(sys::ghostty_key_event_set_unshifted_codepoint(
                 self.ev,
-                unshifted.map_or(0, |c| c as u32),
+                unshifted_cp,
             ))?;
 
             let mut buf = vec![0u8; 64];
@@ -145,7 +196,7 @@ impl KeyEncoder {
             );
             check(r)?;
             buf.truncate(written);
-            Ok(legacy_ctrl_fallback(term, buf))
+            Ok(legacy_ctrl_fallback(term, mods, buf))
         }
     }
 }
@@ -153,11 +204,14 @@ impl KeyEncoder {
 /// libghostty 按 fixterms 把 Ctrl+I / Ctrl+M / Ctrl+[（以及加 Alt）编成 CSI u（`ESC [ 105;5 u` 等），
 /// 以便和 Tab / 回车 / ESC 区分。但程序没开 Kitty 键盘协议时，bash、cat、vi 都不认 CSI u：
 /// Ctrl+M 提交不了一行、Ctrl+[ 不是 ESC。这时按 xterm 的传统方式发 C0 字节（Alt 加 ESC 前缀）。
+/// 开着 CapsLock 且没按 Shift 时，libghostty 会把 Ctrl+I/M 编成大写码点 73/77，一并还原。
 /// 程序开了 Kitty 键盘协议就保留 CSI u；modifyOtherKeys 2 下 libghostty 发的是 `CSI 27;…~`，不会走到这里。
-fn legacy_ctrl_fallback(term: &Terminal, encoded: Vec<u8>) -> Vec<u8> {
+fn legacy_ctrl_fallback(term: &Terminal, mods: Mods, encoded: Vec<u8>) -> Vec<u8> {
     let byte = match encoded.as_slice() {
         b"\x1b[105;5u" | b"\x1b[105;7u" => 0x09,
+        b"\x1b[73;5u" | b"\x1b[73;7u" if !mods.shift => 0x09,
         b"\x1b[109;5u" | b"\x1b[109;7u" => 0x0d,
+        b"\x1b[77;5u" | b"\x1b[77;7u" if !mods.shift => 0x0d,
         b"\x1b[91;5u" | b"\x1b[91;7u" => 0x1b,
         _ => return encoded,
     };

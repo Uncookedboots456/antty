@@ -37,7 +37,7 @@ internal fun SettingsActivity.buildHome(body: LinearLayout) {
         addRow(g, row("主题与配色", icon = Icon.Kind.PALETTE, value = Themes.byId(s.appearance.theme).name) { push(Screen.APPEARANCE) })
         addRow(g, row("光标", icon = Icon.Kind.CURSOR, value = cursorLabel(s)) { push(Screen.CURSOR) })
         addRow(g, row("字体", icon = Icon.Kind.FONT, value = fontLabel(s)) { push(Screen.FONT) })
-        addRow(g, row("键盘与输入", icon = Icon.Kind.KEYBOARD, value = "内置") { push(Screen.KEYBOARD) })
+        addRow(g, row("键盘与输入", icon = Icon.Kind.KEYBOARD, value = keyboardLabel(s)) { push(Screen.KEYBOARD) })
     }
 
     section(body, "会话")
@@ -74,6 +74,13 @@ internal fun SettingsActivity.fontLabel(s: Settings): String {
     val name = if (s.terminal.font == Settings.FONT_BUILTIN || store.fontFile(s.terminal.font) == null) "JetBrains Mono"
     else s.terminal.font.substringBeforeLast('.')
     return "$name · ${s.terminal.fontSize}"
+}
+
+/** 首页「键盘与输入」一行的值：「实体键盘」或「编程 · 自动实体」。 */
+internal fun keyboardLabel(s: Settings): String = when {
+    s.keyboard.layout == Settings.KeyboardLayout.PHYSICAL -> "实体键盘"
+    s.keyboard.autoPhysicalKeyboard -> "编程 · 自动实体"
+    else -> "编程"
 }
 
 internal fun SettingsActivity.pickScrollback() {
@@ -137,7 +144,14 @@ private val ENTRIES = listOf(
     Entry("导入字体", "外观与输入 › 字体", "ttf otf nerd font", action = go(Screen.FONT)),
     Entry("键盘与输入", "外观与输入", "keyboard 键盘 输入", action = go(Screen.KEYBOARD)),
     Entry("功能键行", "外观与输入 › 键盘与输入", "esc ctrl alt extra keys", action = go(Screen.KEYBOARD)),
-    Entry("键盘布局", "外观与输入 › 键盘与输入", "qwerty 紧凑 物理键盘", action = go(Screen.KEYBOARD)),
+    Entry("键盘布局", "外观与输入 › 键盘与输入", "qwerty 紧凑 实体键盘 物理键盘", action = go(Screen.KEYBOARD, "section:布局")),
+    Entry("实体键盘", "外观与输入 › 键盘与输入", "physical external 外接 蓝牙 usb pogo 功能键行", action = go(Screen.KEYBOARD, "section:布局")),
+    Entry("外置键盘", "外观与输入 › 键盘与输入", "实体键盘 蓝牙 usb 自动切换 autoPhysicalKeyboard", action = go(Screen.KEYBOARD, "section:外置键盘")),
+    Entry("CapsLock 映射", "外观与输入 › 键盘与输入 › 外置键盘", "capslock 大写锁定 ctrl esc 映射", action = go(Screen.KEYBOARD, "section:外置键盘")),
+    Entry("Meta / Win 键", "外观与输入 › 键盘与输入 › 外置键盘", "meta super win cmd alt 映射", action = go(Screen.KEYBOARD, "section:外置键盘")),
+    Entry("右 Alt 作 AltGr", "外观与输入 › 键盘与输入 › 外置键盘", "altgr right alt 组合键 特殊字符", action = go(Screen.KEYBOARD, "section:外置键盘")),
+    Entry("返回键映射为 Esc", "外观与输入 › 键盘与输入 › 外置键盘", "back escape esc 返回键", action = go(Screen.KEYBOARD, "section:外置键盘")),
+    Entry("平板快捷键", "外观与输入 › 键盘与输入 › 外置键盘", "shortcuts 快捷键 复制 粘贴 缩放 标签", action = go(Screen.KEYBOARD, "section:外置键盘")),
     Entry("屏蔽系统输入法", "外观与输入 › 键盘与输入", "ime 系统键盘 输入法", action = go(Screen.KEYBOARD)),
     Entry("按键预览", "外观与输入 › 键盘与输入", "key preview popup 气泡 弹出 放大", action = go(Screen.KEYBOARD)),
     Entry("键盘字体", "外观与输入 › 键盘与输入", "roboto bold 粗体 大写 keyboard font 键名", action = go(Screen.KEYBOARD)),

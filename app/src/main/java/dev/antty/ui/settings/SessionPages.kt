@@ -5,6 +5,7 @@ import android.view.View
 import android.widget.ImageView
 import android.widget.LinearLayout
 import dev.antty.sandbox.RootfsInstaller
+import dev.antty.settings.Settings
 import dev.antty.ui.Fonts
 import dev.antty.ui.Icon
 import dev.antty.ui.Palette
@@ -49,12 +50,15 @@ internal fun SettingsActivity.buildKeyboard(body: LinearLayout) {
     body.addView(keys, lp())
 
     section(body, "布局")
-    fun kb(label: String, caption: String, kind: MiniPreview.Kb, todo: Boolean) =
-        OptCard(label, caption, !todo, { MiniPreview(it, MiniPreview.Look.Keyboard(kind)) }, todo)
+    val activeLayout = if (k.layout == Settings.KeyboardLayout.PHYSICAL) Settings.KeyboardLayout.PHYSICAL else Settings.KeyboardLayout.QWERTY
+    fun kb(label: String, caption: String, kind: MiniPreview.Kb, v: Settings.KeyboardLayout, todo: Boolean) =
+        OptCard(label, caption, !todo && activeLayout == v, { MiniPreview(it, MiniPreview.Look.Keyboard(kind)) }, todo) {
+            updateSettings { it.copy(keyboard = it.keyboard.copy(layout = v)) }
+        }
     optionCards(body, "键盘布局", listOf(
-        kb("编程", "QWERTY", MiniPreview.Kb.QWERTY, todo = false),
-        kb("紧凑", "还没做", MiniPreview.Kb.COMPACT, todo = true),
-        kb("实体键盘", "还没做", MiniPreview.Kb.PHYSICAL, todo = true),
+        kb("编程", "QWERTY", MiniPreview.Kb.QWERTY, Settings.KeyboardLayout.QWERTY, todo = false),
+        kb("紧凑", "还没做", MiniPreview.Kb.COMPACT, Settings.KeyboardLayout.COMPACT, todo = true),
+        kb("实体键盘", "功能键行", MiniPreview.Kb.PHYSICAL, Settings.KeyboardLayout.PHYSICAL, todo = false),
     ))
 
     section(body, "行为")
@@ -75,6 +79,24 @@ internal fun SettingsActivity.buildKeyboard(body: LinearLayout) {
         addRow(g, row("键盘字体", value = "Roboto 粗体"))
     }
 
+    section(body, "外置键盘")
+    group(body).let { g ->
+        addRow(g, toggleRow("自动切换实体键盘", null, k.autoPhysicalKeyboard) { on ->
+            updateSettings { it.copy(keyboard = it.keyboard.copy(autoPhysicalKeyboard = on)) }
+        })
+        addRow(g, row("CapsLock 映射", value = capsLockLabel(k.capsLockAction)) { pickCapsLock(k.capsLockAction) })
+        addRow(g, row("Meta / Win 键", value = metaKeyLabel(k.metaKeyMode)) { pickMetaKey(k.metaKeyMode) })
+        addRow(g, toggleRow("右 Alt 作 AltGr", null, k.rightAltAsAltGr) { on ->
+            updateSettings { it.copy(keyboard = it.keyboard.copy(rightAltAsAltGr = on)) }
+        })
+        addRow(g, toggleRow("返回键映射为 Esc", null, k.backAsEscape) { on ->
+            updateSettings { it.copy(keyboard = it.keyboard.copy(backAsEscape = on)) }
+        })
+        addRow(g, toggleRow("平板快捷键", null, k.appShortcuts) { on ->
+            updateSettings { it.copy(keyboard = it.keyboard.copy(appShortcuts = on)) }
+        })
+    }
+
     section(body, "文字层 · librime")
     group(body).let { g ->
         addRow(g, row("输入方案", todo = true))
@@ -82,6 +104,32 @@ internal fun SettingsActivity.buildKeyboard(body: LinearLayout) {
         addRow(g, row("剪贴板预览", todo = true))
     }
     note(body, "中文暂时用主屏的「插一句」。")
+}
+
+private fun capsLockLabel(a: Settings.CapsLockAction): String = when (a) {
+    Settings.CapsLockAction.NONE -> "保持不变"
+    Settings.CapsLockAction.CTRL -> "Ctrl"
+    Settings.CapsLockAction.ESC -> "Esc"
+}
+
+private fun metaKeyLabel(m: Settings.MetaKeyMode): String = when (m) {
+    Settings.MetaKeyMode.SUPER -> "透传 Super"
+    Settings.MetaKeyMode.ALT -> "映射为 Alt"
+    Settings.MetaKeyMode.IGNORE -> "忽略"
+}
+
+private fun SettingsActivity.pickCapsLock(current: Settings.CapsLockAction) {
+    val choices = listOf(Settings.CapsLockAction.NONE, Settings.CapsLockAction.CTRL, Settings.CapsLockAction.ESC)
+    choose("CapsLock 映射", null, choices.map(::capsLockLabel), choices.indexOf(current)) { i ->
+        updateSettings { it.copy(keyboard = it.keyboard.copy(capsLockAction = choices[i])) }
+    }
+}
+
+private fun SettingsActivity.pickMetaKey(current: Settings.MetaKeyMode) {
+    val choices = listOf(Settings.MetaKeyMode.SUPER, Settings.MetaKeyMode.ALT, Settings.MetaKeyMode.IGNORE)
+    choose("Meta / Win 键", null, choices.map(::metaKeyLabel), choices.indexOf(current)) { i ->
+        updateSettings { it.copy(keyboard = it.keyboard.copy(metaKeyMode = choices[i])) }
+    }
 }
 
 // ---------- 会话守护 ----------

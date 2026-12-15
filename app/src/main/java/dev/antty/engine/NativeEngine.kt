@@ -52,8 +52,11 @@ object NativeEngine {
         listener: SessionListener,
     ): Long
 
-    /** 一次按键。[text] / [unshifted] 是 KeyEvent.getUnicodeChar 的结果（0 表示没有）。返回 false 表示没处理。 */
-    external fun sessionKey(h: Long, keyCode: Int, meta: Int, text: Int, unshifted: Int, down: Boolean, repeat: Boolean): Boolean
+    /** 一次按键。[text] 是输入字符（null 表示没有），[unshifted] 是不带修饰键的码点（0 表示没有），[composing] 表示死键组合中。返回 false 表示没处理。 */
+    external fun sessionKey(
+        h: Long, keyCode: Int, meta: Int, text: String?, unshifted: Int,
+        down: Boolean, repeat: Boolean, composing: Boolean,
+    ): Boolean
     external fun sessionWrite(h: Long, bytes: ByteArray)
     external fun sessionText(h: Long): String
     /** 粘贴：程序开了括号粘贴就包起来，没开就把换行换成回车；控制字符换成空格 */

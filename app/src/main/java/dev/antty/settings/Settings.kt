@@ -125,6 +125,20 @@ data class Settings(
 
     @Serializable
     data class Keyboard(
+        /** 键盘布局：编程（QWERTY）、紧凑（暂未开放）、实体键盘（仅功能键行）。 */
+        val layout: KeyboardLayout = KeyboardLayout.QWERTY,
+        /** 接入蓝牙 / USB / 平板实体键盘时自动切换为实体键盘模式。 */
+        val autoPhysicalKeyboard: Boolean = true,
+        /** 实体键盘 CapsLock 映射：保持不变 / Ctrl / Esc。 */
+        val capsLockAction: CapsLockAction = CapsLockAction.NONE,
+        /** 实体键盘 Meta / Win 键处理：透传 Super / 映射为 Alt / 忽略。 */
+        val metaKeyMode: MetaKeyMode = MetaKeyMode.SUPER,
+        /** 右 Alt 作为 AltGr 组合输入特殊字符（欧洲等布局）。 */
+        val rightAltAsAltGr: Boolean = true,
+        /** 系统返回键（Back）映射为终端 Esc。 */
+        val backAsEscape: Boolean = false,
+        /** 启用平板外接键盘快捷键（复制粘贴、缩放、切标签等）。 */
+        val appShortcuts: Boolean = true,
         /** 默认屏蔽系统输入法（设计决定）：聚焦终端时不弹系统键盘，打字走内置键盘和实体键盘。 */
         val blockSystemIme: Boolean = true,
         /** 内置键盘按键振动。 */
@@ -134,6 +148,30 @@ data class Settings(
         /** 按键预览：按下时在键上方浮出 T 形气泡，显示实际发出的字符或组合（a、A、^C、M-x）。 */
         val keyPreview: Boolean = true,
     )
+
+    /** 键盘布局。 */
+    @Serializable
+    enum class KeyboardLayout {
+        @SerialName("qwerty") QWERTY,
+        @SerialName("compact") COMPACT,
+        @SerialName("physical") PHYSICAL,
+    }
+
+    /** 实体键盘 CapsLock 映射。 */
+    @Serializable
+    enum class CapsLockAction {
+        @SerialName("none") NONE,
+        @SerialName("ctrl") CTRL,
+        @SerialName("esc") ESC,
+    }
+
+    /** 实体键盘 Meta / Win 键处理方式。 */
+    @Serializable
+    enum class MetaKeyMode {
+        @SerialName("super") SUPER,
+        @SerialName("alt") ALT,
+        @SerialName("ignore") IGNORE,
+    }
 
     @Serializable
     data class Session(

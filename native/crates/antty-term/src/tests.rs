@@ -511,3 +511,229 @@ fn pty_enables_iutf8_and_disables_xon_xoff() {
     pty.write_all(b"\n").unwrap();
     assert_eq!(pty.wait().unwrap(), 0);
 }
+
+#[test]
+fn capslock_ctrl_fallback_locks_altgr_composing_and_numpad_nav() {
+    let mut t = Terminal::new(20, 5).unwrap();
+    let mut enc = KeyEncoder::new().unwrap();
+    let none = Mods::default();
+    let ctrl = Mods { ctrl: true, ..none };
+    let ctrl_alt = Mods {
+        ctrl: true,
+        alt: true,
+        ..none
+    };
+    let ctrl_shift = Mods {
+        ctrl: true,
+        shift: true,
+        ..none
+    };
+
+    // CapsLock 下（未按 Shift）Ctrl+I / Ctrl+M（大写码点 I/M）仍发传统 Tab / 回车
+    assert_eq!(
+        enc.encode_with(
+            &t,
+            KeyAction::Press,
+            Key::GHOSTTY_KEY_I,
+            ctrl,
+            none,
+            Mods::CAPS_LOCK,
+            false,
+            "I",
+            Some('i')
+        )
+        .unwrap(),
+        b"\t"
+    );
+    assert_eq!(
+        enc.encode_with(
+            &t,
+            KeyAction::Press,
+            Key::GHOSTTY_KEY_M,
+            ctrl,
+            none,
+            Mods::CAPS_LOCK,
+            false,
+            "M",
+            Some('m')
+        )
+        .unwrap(),
+        b"\r"
+    );
+    assert_eq!(
+        enc.encode_with(
+            &t,
+            KeyAction::Press,
+            Key::GHOSTTY_KEY_I,
+            ctrl_alt,
+            none,
+            Mods::CAPS_LOCK,
+            false,
+            "I",
+            Some('i')
+        )
+        .unwrap(),
+        b"\x1b\t"
+    );
+    // Ctrl+Shift+I / M 不应被还原成 Tab / 回车
+    assert_eq!(
+        enc.encode_with(
+            &t,
+            KeyAction::Press,
+            Key::GHOSTTY_KEY_I,
+            ctrl_shift,
+            Mods {
+                shift: true,
+                ..none
+            },
+            0,
+            false,
+            "I",
+            Some('i')
+        )
+        .unwrap(),
+        b"\x1b[105;6u"
+    );
+
+    // AltGr（右 Alt 被布局消费）：传统模式下不加 ESC 前缀
+    let alt = Mods { alt: true, ..none };
+    assert_eq!(
+        enc.encode_with(
+            &t,
+            KeyAction::Press,
+            Key::GHOSTTY_KEY_DIGIT_2,
+            alt,
+            alt,
+            Mods::ALT_SIDE,
+            false,
+            "@",
+            Some('2')
+        )
+        .unwrap(),
+        b"@"
+    );
+    // 左 Alt（未被消费）仍发 ESC 前缀
+    assert_eq!(
+        enc.encode_with(
+            &t,
+            KeyAction::Press,
+            Key::GHOSTTY_KEY_DIGIT_2,
+            alt,
+            none,
+            0,
+            false,
+            "2",
+            Some('2')
+        )
+        .unwrap(),
+        b"\x1b2"
+    );
+
+    // 死键组合阶段（composing=true）不立即吐出字节
+    assert!(
+        enc.encode_with(
+            &t,
+            KeyAction::Press,
+            Key::GHOSTTY_KEY_QUOTE,
+            none,
+            none,
+            0,
+            true,
+            "",
+            Some('\'')
+        )
+        .unwrap()
+        .is_empty()
+    );
+
+    // 小键盘关 NumLock 映射到的导航键与新增物理键
+    assert_eq!(
+        enc.encode(&t, KeyAction::Press, Key::GHOSTTY_KEY_NUMPAD_INSERT, none, none, "", None)
+            .unwrap(),
+        b"\x1b[2~"
+    );
+    assert_eq!(
+        enc.encode(&t, KeyAction::Press, Key::GHOSTTY_KEY_NUMPAD_BEGIN, none, none, "", None)
+            .unwrap(),
+        b"\x1b[E"
+    );
+    assert_eq!(
+        enc.encode(&t, KeyAction::Press, Key::GHOSTTY_KEY_NUMPAD_DELETE, none, none, "", None)
+            .unwrap(),
+        b"\x1b[3~"
+    );
+    assert_eq!(
+        enc.encode(&t, KeyAction::Press, Key::GHOSTTY_KEY_NUMPAD_PAREN_LEFT, none, none, "(", Some('('))
+            .unwrap(),
+        b"("
+    );
+    assert_eq!(
+        enc.encode(&t, KeyAction::Press, Key::GHOSTTY_KEY_CONTEXT_MENU, none, none, "", None)
+            .unwrap(),
+        b"\x1b[29~"
+    );
+    assert_eq!(
+        enc.encode(&t, KeyAction::Press, Key::GHOSTTY_KEY_HELP, none, none, "", None)
+            .unwrap(),
+        b"\x1b[28~"
+    );
+    assert_eq!(
+        enc.encode(&t, KeyAction::Press, Key::GHOSTTY_KEY_INTL_RO, none, none, "\\", Some('\\'))
+            .unwrap(),
+        b"\\"
+    );
+
+    // Kitty 协议全开（31）：上报 CapsLock(64)、NumLock(128) 与 Shift+CapsLock 抵消
+    t.write(b"\x1b[>31u");
+    assert_eq!(
+        enc.encode_with(
+            &t,
+            KeyAction::Press,
+            Key::GHOSTTY_KEY_A,
+            Mods {
+                shift: true,
+                ..none
+            },
+            Mods {
+                shift: true,
+                ..none
+            },
+            Mods::CAPS_LOCK,
+            false,
+            "a",
+            Some('a')
+        )
+        .unwrap(),
+        b"\x1b[97;66;97u"
+    );
+    assert_eq!(
+        enc.encode_with(
+            &t,
+            KeyAction::Press,
+            Key::GHOSTTY_KEY_NUMPAD_0,
+            none,
+            none,
+            Mods::NUM_LOCK,
+            false,
+            "0",
+            Some('0')
+        )
+        .unwrap(),
+        b"\x1b[57399;129;48u"
+    );
+    assert!(
+        enc.encode_with(
+            &t,
+            KeyAction::Press,
+            Key::GHOSTTY_KEY_QUOTE,
+            none,
+            none,
+            0,
+            true,
+            "",
+            Some('\'')
+        )
+        .unwrap()
+        .is_empty()
+    );
+}

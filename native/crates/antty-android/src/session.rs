@@ -51,33 +51,24 @@ impl Shared {
         }
     }
 
-    /// 按键 → 字节 → PTY。返回 false 表示这个键既不认识也没产生文字（让 Kotlin 交给系统处理）。
+    /// 按键 → 字节 → PTY。返回 false 表示这个键未由终端消费（让 Kotlin 交给系统处理）。
     #[allow(clippy::too_many_arguments)]
     pub fn key(
         &self,
         key_code: i32,
         meta: i32,
-        text: Option<char>,
+        text: Option<&str>,
         unshifted: Option<char>,
         down: bool,
         repeat: bool,
+        composing: bool,
     ) -> bool {
-        let key = keymap::ghostty_key(key_code);
-        if key == antty_term::Key::GHOSTTY_KEY_UNIDENTIFIED && text.is_none() {
+        let key = keymap::ghostty_key(key_code, meta, text.is_some());
+        if key == Key::GHOSTTY_KEY_UNIDENTIFIED && text.is_none() {
             return false;
         }
-        let mods = Mods {
-            shift: meta & keymap::META_SHIFT_ON != 0,
-            ctrl: meta & keymap::META_CTRL_ON != 0,
-            alt: meta & keymap::META_ALT_ON != 0,
-            meta: meta & keymap::META_META_ON != 0,
-        };
-        let text_s = text.map(String::from).unwrap_or_default();
-        // 打出的字和不按 shift 时不同，说明 shift 被用掉了
-        let consumed = Mods {
-            shift: mods.shift && text.is_some() && text != unshifted,
-            ..Mods::default()
-        };
+        let (mods, extra_mods) = keymap::extract_mods(meta);
+        let consumed = compute_consumed(mods, extra_mods, meta, text, unshifted);
         let action = match (down, repeat) {
             (false, _) => KeyAction::Release,
             (true, true) => KeyAction::Repeat,
@@ -85,13 +76,22 @@ impl Shared {
         };
         let bytes = {
             let mut t = self.term.lock().unwrap();
-            let r = self
-                .encoder
-                .lock()
-                .unwrap()
-                .encode(&t, action, key, mods, consumed, &text_s, unshifted);
-            if down {
-                // 打字时视口回到底部并清掉选区
+            let r = self.encoder.lock().unwrap().encode_with(
+                &t,
+                action,
+                key,
+                mods,
+                consumed,
+                extra_mods,
+                composing,
+                text.unwrap_or(""),
+                unshifted,
+            );
+            if let Ok(b) = &r
+                && down
+                && !b.is_empty()
+            {
+                // 只有真正发出输入字节时才回到底部并清选区，免得单按 Shift/Ctrl 破坏浏览/选区
                 let _ = t.scroll_viewport_bottom();
                 let _ = t.clear_selection();
             }
@@ -103,8 +103,16 @@ impl Shared {
                     self.send(b);
                     // 视口可能滚回了底部，也要画一帧
                     self.notify_output();
+                    return true;
                 }
-                true
+                if keymap::is_modifier_key(key) || keymap::is_passthrough_when_empty(key) {
+                    return false;
+                }
+                if composing {
+                    return true;
+                }
+                // 常规终端键松开时也消费，防止 Android View 在 keyup 触发点击或焦点跳转
+                !down
             }
             Err(e) => {
                 log::warn!("按键编码失败：{e}");
@@ -324,12 +332,7 @@ impl Shared {
         any_pressed: bool,
         size: MouseSize,
     ) -> bool {
-        let mods = Mods {
-            shift: meta & keymap::META_SHIFT_ON != 0,
-            ctrl: meta & keymap::META_CTRL_ON != 0,
-            alt: meta & keymap::META_ALT_ON != 0,
-            meta: meta & keymap::META_META_ON != 0,
-        };
+        let (mods, _) = keymap::extract_mods(meta);
         let bytes = {
             let t = self.term.lock().unwrap();
             if !t.mouse_tracking().unwrap_or(false) {
@@ -458,5 +461,112 @@ fn write_loop(w: PtyWriter, rx: mpsc::Receiver<Vec<u8>>) {
             log::info!("写 PTY 结束：{e}");
             break;
         }
+    }
+}
+
+/// 推算生成 `text` 时消费掉的修饰键（Shift / AltGr）。
+fn compute_consumed(
+    mods: Mods,
+    extra_mods: u16,
+    meta: i32,
+    text: Option<&str>,
+    unshifted: Option<char>,
+) -> Mods {
+    let text_str = text.unwrap_or("");
+    let mut chars = text_str.chars();
+    let single_char = match (chars.next(), chars.next()) {
+        (Some(c), None) => Some(c),
+        _ => None,
+    };
+    let printable = !text_str.is_empty()
+        && !text_str
+            .chars()
+            .any(|c| (c as u32) < 0x20 || c == '\u{7f}');
+    let caps_lock = (extra_mods & Mods::CAPS_LOCK) != 0;
+    let alt_right = (extra_mods & Mods::ALT_SIDE) != 0 && (meta & keymap::META_ALT_LEFT_ON) == 0;
+
+    // 打出的字和 unshifted 不同，或者 CapsLock + Shift 相互抵消回小写字母时，说明 Shift 被用掉了
+    let shift_consumed = mods.shift
+        && printable
+        && (single_char != unshifted
+            || (caps_lock
+                && single_char.is_some_and(|c| c.to_uppercase().ne(c.to_lowercase()))));
+
+    // 仅右 Alt（AltGr）且产生了非大小写变换的新字符时，认为 Alt 已被布局消费（不加 ESC 前缀）
+    let capslock_case_only = caps_lock
+        && !mods.shift
+        && single_char.is_some()
+        && unshifted.is_some_and(|u| single_char == u.to_uppercase().next());
+    let alt_consumed = mods.alt
+        && alt_right
+        && printable
+        && single_char != unshifted
+        && !shift_consumed
+        && !capslock_case_only;
+
+    Mods {
+        shift: shift_consumed,
+        alt: alt_consumed,
+        ..Mods::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn consumed_handles_capslock_shift_cancel_and_altgr() {
+        let shift_caps = Mods {
+            shift: true,
+            ..Mods::default()
+        };
+        let c = compute_consumed(shift_caps, Mods::CAPS_LOCK, 0, Some("a"), Some('a'));
+        assert!(c.shift);
+        assert!(!c.alt);
+
+        // Shift + Space 不应算作消费 Shift
+        let space = compute_consumed(shift_caps, Mods::CAPS_LOCK, 0, Some(" "), Some(' '));
+        assert!(!space.shift);
+
+        // AltGr + '2' -> '@'：消费 alt，不发 ESC 前缀
+        let alt = Mods {
+            alt: true,
+            ..Mods::default()
+        };
+        let altgr = compute_consumed(
+            alt,
+            Mods::ALT_SIDE,
+            keymap::META_ALT_RIGHT_ON,
+            Some("@"),
+            Some('2'),
+        );
+        assert!(altgr.alt);
+
+        // 左 Alt + Shift + '2' -> '@'：Shift 被消费，左 Alt 不被消费
+        let left_alt_shift = Mods {
+            alt: true,
+            shift: true,
+            ..Mods::default()
+        };
+        let las = compute_consumed(
+            left_alt_shift,
+            0,
+            keymap::META_ALT_LEFT_ON | keymap::META_SHIFT_ON,
+            Some("@"),
+            Some('2'),
+        );
+        assert!(las.shift);
+        assert!(!las.alt);
+
+        // CapsLock + 右 Alt + 'a' -> 'A'：仅 CapsLock 变大写，不算 AltGr 消费
+        let caps_ralt = compute_consumed(
+            alt,
+            Mods::CAPS_LOCK | Mods::ALT_SIDE,
+            keymap::META_ALT_RIGHT_ON | keymap::META_CAPS_LOCK_ON,
+            Some("A"),
+            Some('a'),
+        );
+        assert!(!caps_ralt.alt);
     }
 }
