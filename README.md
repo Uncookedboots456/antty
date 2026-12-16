@@ -1,37 +1,163 @@
-# antty
+<p align="center">
+  <img src="docs/assets/logo.svg" width="96" height="96" alt="antty logo">
+</p>
 
-[简体中文](README.zh-CN.md)
+<h1 align="center">antty</h1>
 
-An agent-native terminal for Android. A real Linux environment runs on the phone, people and agents share the
-same terminal, and anything that touches Android itself (`su`, `adb`) goes through a bridge that you approve.
+<p align="center">
+  <b>An agent-native terminal for Android.</b><br>
+  Real Debian on your phone. You and your agent share one terminal.<br>
+  Anything that touches Android itself waits for your tap.
+</p>
 
-> Early test builds. Expect rough edges.
+<p align="center">
+  <a href="https://github.com/Uncookedboots456/antty/releases"><img alt="Release" src="https://img.shields.io/github/v/release/Uncookedboots456/antty?style=flat-square&labelColor=1a1b26&color=39C5BB"></a>
+  <img alt="Android 10+" src="https://img.shields.io/badge/Android-10%2B%20·%20arm64-39C5BB?style=flat-square&labelColor=1a1b26&logo=android&logoColor=white">
+  <img alt="Debian 13" src="https://img.shields.io/badge/Debian-13%20trixie-39C5BB?style=flat-square&labelColor=1a1b26&logo=debian&logoColor=white">
+  <a href="LICENSE"><img alt="License: GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0--or--later-39C5BB?style=flat-square&labelColor=1a1b26"></a>
+</p>
 
-## What's in it
+<p align="center">
+  <a href="README.zh-CN.md">简体中文</a> ·
+  <a href="#install">Install</a> ·
+  <a href="#how-approval-works">How approval works</a> ·
+  <a href="#for-agents">For agents</a> ·
+  <a href="#build-from-source">Build</a>
+</p>
 
-- **Linux environment**: a Debian 13 (trixie) slim root filesystem (official debuerreotype build, arm64, glibc)
-  ships inside the APK, is unpacked offline on first launch and runs under proot. No root needed. Install packages with `apt`.
-- **Terminal**: the classic engine is based on Termux's terminal-view / terminal-emulator. A new GPU engine
-  (libghostty-vt + Rust + GLES 3) is in progress and can be tried from the "+" menu.
-- **Bridge and approval**: `su` and `adb` inside the environment forward to the `antty` command, which talks to the
-  app over a Unix socket. The app shows an approval card, or a notification when it is in the background.
-  On a rooted device (Magisk / KernelSU / APatch) `su` runs as root through antty's root helper, and `adb` is a facade
-  for the common commands (`shell`, `exec-out`, `install`, `uninstall`, `push`, `pull`, `logcat`, `reboot`) that run
-  on the phone itself as the shell user. Shizuku support for devices without root is next.
-  Rules work like sudo: everything needs approval no matter who typed it, "Allow & remember" only lasts for the
-  current session, high-risk commands are never remembered, and unanswered requests are denied on timeout.
-- **For agents**: `~/AGENTS.md` describes the environment and the remembered grants. `antty` returns immediately with
-  "pending" when stdin is not a terminal. Exit codes are fixed: 75 pending, 77 denied or timed out, 69 unavailable, 64 usage error.
-  Everything antty prints for agents is in English.
-- **Input**: a built-in coding keyboard (function row, symbols, numbers, QWERTY) that sends key events, plus
-  hardware keyboard support with modifier remapping.
-- **Settings**: themes (Tokyo Night and more), cursor shapes and animation, fonts, session daemon,
-  environment check and repair. All settings live in a JSON file you can edit from inside the environment.
-- **Languages**: English, Simplified Chinese, Traditional Chinese.
+<p align="center">
+  <img src="docs/assets/hero.svg" width="100%" alt="An agent runs su inside antty's Debian environment and gets exit code 75; the app shows an approval card with Deny and Allow once">
+</p>
 
-Not yet: Shizuku (adb without root), Chinese input (librime), SSH, other distributions, MCP.
+> [!NOTE]
+> antty is in early testing. Expect rough edges, and expect `main` to move faster than the releases.
 
-## Build
+## Why antty
+
+<table>
+<tr>
+<td width="33%" valign="top">
+
+**A real Linux, not a port**
+
+Debian 13 slim (glibc, standard paths) ships inside the APK and runs under proot. No root needed.
+`apt install` works, and so do the prebuilt binaries your agent downloads.
+
+</td>
+<td width="33%" valign="top">
+
+**One terminal, two users**
+
+Run Claude Code, Codex, pi or any other agent in the environment. You watch the same session,
+type into it, and step in whenever you want.
+
+</td>
+<td width="33%" valign="top">
+
+**Approval at the bridge**
+
+`su` and `adb` inside the environment are thin shims to `antty`. Every request reaches the app and waits
+for you, whether a person or an agent typed it. No string filters to slip past.
+
+</td>
+</tr>
+</table>
+
+## Install
+
+Grab the latest APK from [Releases](https://github.com/Uncookedboots456/antty/releases) and install it on an
+**arm64-v8a** device running **Android 10 or later**. Builds are debug-signed for now.
+
+- The Linux environment works on any device. Root is not required.
+- `su` and `adb` from the environment currently need a rooted device (Magisk, KernelSU or APatch).
+  Shizuku support for devices without root is next.
+- Features on `main` that are newer than the last release (the `adb` facade, multiple environments, `antty doctor`)
+  need a [build from source](#build-from-source).
+
+## How approval works
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant E as You or your agent<br/>(Debian, proot)
+    participant C as antty CLI
+    participant A as antty app
+    participant H as Privileged helper<br/>(root / shell uid)
+    E->>C: su -c 'pm list packages -3'
+    C->>A: request + caller's stdin/stdout/stderr (SCM_RIGHTS)
+    A-->>A: classify risk, check remembered grants
+    A->>A: approval card, or a notification when in the background
+    Note over A: Deny · Allow once · Allow & remember
+    A->>H: run the parsed operation
+    H-->>E: output streams straight to the caller's fds
+    A-->>C: exit code
+```
+
+The rules work like `sudo`:
+
+- **Everything is asked.** It does not matter who typed the command. The bridge token belongs to the terminal
+  session and dies with it.
+- **Remembering is narrow.** "Allow & remember" covers the exact command, for the current session only.
+  Remembering globally is a separate setting that is off by default.
+- **High risk is never remembered.** `su`, `adb install`, `uninstall`, `reboot` and friends are asked every time.
+- **Silence means no.** A request nobody answers is denied on timeout, and the caller is told why.
+- **One approval, one run.** An approved request can be claimed once, and only by the session that made it.
+- **The environment has no real root.** proot's root is fake. The app process is not dumpable, and a patched PRoot
+  keeps the environment away from the app's `/proc` entries, binder nodes and `/dev/socket`.
+
+## For agents
+
+Agents do not need special support. They read `~/AGENTS.md`, run shell commands and check exit codes.
+
+```sh
+cat ~/AGENTS.md                      # what this environment is, remembered grants, known limitations
+ANTTY_WAIT=0 su -c id; echo $?       # stdin is not a terminal: returns "pending" right away (75)
+antty wait 1                         # block until request #1 is answered, then run it
+adb shell getprop ro.product.model   # runs on the phone itself as the shell user, after approval
+antty doctor                         # checks CA certificates, DNS, apt settings and more
+antty --json info                    # machine-readable replies
+```
+
+| Exit code | Meaning |
+|:---:|---|
+| `75` | Pending: waiting for the user. Run `antty wait <id>` or continue with other work. |
+| `77` | Denied by the user, or timed out. |
+| `69` | Bridge unavailable. |
+| `64` | Usage error, reported before any approval is requested. |
+
+Everything antty prints for agents is in English, whatever language the app is in. The user's language is passed
+separately in `ANTTY_USER_LANG`.
+
+## What's inside
+
+| | |
+|---|---|
+| **Environment** | Debian 13 (trixie) slim from the official debuerreotype build, pinned by commit and SHA-256. Unpacked offline on first launch. Each environment lives in its own directory, and app updates never touch it. Environment check and repair for dpkg damage. |
+| **Bridge** | `su` runs as root through a libsu RootService helper. `adb` is a facade for `shell`, `exec-out`, `install`, `uninstall`, `push`, `pull`, `logcat` and `reboot`, executed on the phone as uid 2000. Streaming, binary-safe, no size limit. |
+| **Terminal** | Classic engine based on Termux's terminal-view. A new GPU engine (libghostty-vt + Rust + GLES 3, with a spring-animated cursor) can be tried from the "+" menu. |
+| **Input** | Built-in coding keyboard that sends real key events: function row, symbols, numbers, QWERTY. Hardware keyboards with modifier remapping. |
+| **Look** | Tokyo Night (four variants), Titanium, Graphite, Obsidian, Onyx, Mahogany, Light, Alabaster, Birch. Rounded cursor in five shapes, honoring DECSCUSR. |
+| **Settings** | All settings live in one JSON file you can edit from inside the environment; changes apply as soon as you save. Approval settings are kept outside the environment. |
+| **Languages** | English, 简体中文, 繁體中文. |
+
+## Roadmap
+
+- [x] Debian environment, offline install, multiple environments
+- [x] Approval bridge with session-scoped grants, notifications and fixed exit codes
+- [x] Root helper, `adb` facade, risk levels per command and subcommand
+- [x] Environment isolation from the app process
+- [x] `antty doctor` and a compatibility knowledge base
+- [ ] Shizuku (adb without root)
+- [ ] Prefix rules and an MCP adapter (`antty mcp`)
+- [ ] Import other distributions (tar, OCI images, a signed catalog)
+- [ ] New terminal engine as the default, then drop Termux
+- [ ] Chinese input with librime
+- [ ] SSH sessions
+
+## Build from source
+
+<details>
+<summary>Requirements and commands</summary>
 
 You need the Android SDK (compileSdk 35), NDK 28.2.13676358 and JDK 17. The new terminal engine also needs Rust
 ([rustup](https://rustup.rs); the version is pinned in `native/rust-toolchain.toml`) and `cargo install cargo-ndk`.
@@ -49,39 +175,30 @@ tools/sandbox/build-rootfs.sh
 # 3. Build the APK and install it. Gradle first runs tools/terminal/build-engine.sh to build libantty_engine.so;
 #    the first run downloads Zig and libghostty-vt per tools/terminal/libghostty.lock (SHA-256 and minisign checked)
 ./gradlew :app:installDebug
-
-# Unit tests
-./gradlew :app:testDebugUnitTest
-
-# Check that the three languages have the same strings
-python3 tools/i18n/check-strings.py
-
-# New engine tests (desktop; build the host libghostty-vt once first)
-tools/terminal/build-libghostty.sh host
-(cd native && cargo test)
-
-# New engine desktop sandbox: opens a window running your shell (WSLg / Linux desktop)
-tools/terminal/run-desktop.sh
 ```
 
-arm64-v8a devices only.
+Tests and tools:
 
-## Try it in the environment
+```bash
+./gradlew :app:testDebugUnitTest              # unit tests
+python3 tools/i18n/check-strings.py           # the three languages have the same strings
 
-```sh
-antty info
-su -c id                         # shows an approval card; your root manager asks again after that
-ANTTY_WAIT=0 su -c id; echo $?   # what an agent sees: returns "pending" right away, exit code 75
-antty wait 1                     # wait for the result of request #1
-cat ~/AGENTS.md                  # the environment notes for agents
+tools/terminal/build-libghostty.sh host       # once, for the desktop tests
+(cd native && cargo test)                     # new engine tests
+tools/terminal/run-desktop.sh                 # new engine desktop sandbox (WSLg / Linux desktop)
 ```
 
-## Design
+</details>
 
-Low-fidelity wireframes on a Claude design canvas:
-https://claude.ai/code/artifact/7dfad420-5f9d-4da9-8e9c-f2601b66d517
+## Acknowledgements
+
+antty stands on [PRoot](https://github.com/proot-me/proot), [Debian](https://www.debian.org),
+[Termux](https://github.com/termux/termux-app)'s terminal emulator, [libghostty-vt](https://ghostty.org),
+[libsu](https://github.com/topjohnwu/libsu) and [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono).
+The sandbox setup is adapted from [Mika](https://github.com/wangzan101/mika), and the material and light themes
+use colors from [oh-my-pi](https://github.com/can1357/oh-my-pi).
+See [NOTICE](NOTICE) for details.
 
 ## License
 
-GPL-3.0-or-later. Parts are adapted from [Mika](https://github.com/wangzan101/mika) (Apache-2.0);
-see [NOTICE](NOTICE).
+[GPL-3.0-or-later](LICENSE). Parts are adapted from Mika (Apache-2.0); see [NOTICE](NOTICE).

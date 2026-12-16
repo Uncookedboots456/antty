@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="500" viewBox="0 0 1200 500" role="img" aria-label="An agent asks for root inside antty's Debian environment; antty shows an approval card with Deny and Allow once">
+  <!-- README 首图：左边是终端（Agent 不等待时拿到 75，再 antty wait），右边是 App 的批准卡片（高风险，没有「记住」）。
+       文案照抄 BridgeProtocol.Replies 和 strings_approval.xml；配色是 Tokyo Night night × Miku。 -->
+  <defs>
+    <radialGradient id="glow" cx="0.82" cy="0.5" r="0.45">
+      <stop offset="0" stop-color="#39C5BB" stop-opacity="0.16"/>
+      <stop offset="1" stop-color="#39C5BB" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="150%">
+      <feDropShadow dx="0" dy="14" stdDeviation="18" flood-color="#000" flood-opacity="0.45"/>
+    </filter>
+    <style>
+      .mono { font-family: "JetBrains Mono", "SF Mono", SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", monospace; font-size: 14.5px; }
+      .sans { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
+      .fg { fill: #c0caf5; } .dim { fill: #737aa2; } .blue { fill: #7aa2f7; } .green { fill: #9ece6a; }
+      .purple { fill: #bb9af7; } .red { fill: #f7768e; } .cyan { fill: #7dcfff; }
+    </style>
+  </defs>
+
+  <rect width="1200" height="500" rx="24" fill="#16161e"/>
+  <rect width="1200" height="500" rx="24" fill="url(#glow)"/>
+
+  <!-- 终端 -->
+  <rect x="28" y="28" width="792" height="444" rx="18" fill="#1a1b26"/>
+  <!-- 顶栏：会话标签 + 「+」+ 设置 -->
+  <rect x="44" y="40" width="118" height="36" rx="10" fill="#292e42"/>
+  <g fill="none" stroke="#39C5BB" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M58 52 l5 6 -5 6"/><path d="M67 64 h7"/>
+  </g>
+  <text x="84" y="63" class="sans fg" font-size="14" font-weight="500">Debian</text>
+  <text x="182" y="63" class="sans dim" font-size="14" font-weight="500">Debian 2</text>
+  <g fill="none" stroke="#a9b1d6" stroke-width="1.8" stroke-linecap="round">
+    <path d="M748 58 h14 M755 51 v14"/>
+    <path d="M784 52 h18 M784 58 h18 M784 64 h18"/>
+    <circle cx="790" cy="52" r="2.2" fill="#1a1b26"/><circle cx="798" cy="58" r="2.2" fill="#1a1b26"/><circle cx="788" cy="64" r="2.2" fill="#1a1b26"/>
+  </g>
+
+  <g class="mono">
+    <text x="52" y="116"><tspan class="blue">~</tspan><tspan class="fg"> # </tspan><tspan class="purple">ANTTY_WAIT=0</tspan><tspan class="fg"> su -c </tspan><tspan class="green">'pm list packages -3'</tspan></text>
+    <text x="52" y="139" class="fg">[bridge] User approval required · request #3</text>
+    <text y="162" class="fg"><tspan x="69">Action:</tspan><tspan x="139">su -c 'pm list packages -3'</tspan></text>
+    <text y="185" class="fg"><tspan x="69">Risk:</tspan><tspan x="139" class="red">high</tspan> (Run as root)</text>
+    <text y="208" class="fg"><tspan x="69">Status:</tspan><tspan x="139">user notified; denied automatically if not answered within 300 s</tspan></text>
+    <text y="231" class="fg"><tspan x="69">Next:</tspan><tspan x="139">antty wait 3</tspan><tspan x="269">(or carry on with other work)</tspan></text>
+    <text x="52" y="254"><tspan class="blue">~</tspan><tspan class="fg"> # echo $?</tspan></text>
+    <text x="52" y="277" class="fg">75</text>
+    <text x="52" y="300"><tspan class="blue">~</tspan><tspan class="fg"> # antty wait 3</tspan></text>
+    <text x="52" y="323" class="fg">[bridge] Waiting for your approval in antty (request #3, 300 s)...</text>
+  </g>
+  <!-- 圆角块光标（半径 = 格宽 × 0.25） -->
+  <rect x="52" y="331" width="9" height="20" rx="2.2" fill="#c0caf5" opacity="0.9"/>
+
+  <!-- 底栏输入框 -->
+  <rect x="44" y="412" width="760" height="44" rx="12" fill="#1f2335"/>
+  <text x="62" y="439" class="sans dim" font-size="14">Quick insert for the agent…</text>
+  <g fill="none" stroke="#737aa2" stroke-width="1.6" stroke-linejoin="round">
+    <rect x="766" y="425" width="24" height="18" rx="4"/>
+  </g>
+  <g fill="#737aa2"><rect x="770" y="429" width="3" height="3" rx="1"/><rect x="776" y="429" width="3" height="3" rx="1"/><rect x="782" y="429" width="3" height="3" rx="1"/><rect x="772" y="436" width="12" height="3" rx="1"/></g>
+
+  <!-- 批准卡片 -->
+  <g filter="url(#shadow)">
+    <rect x="852" y="86" width="320" height="328" rx="20" fill="#24283b"/>
+  </g>
+  <text x="876" y="124" class="sans dim" font-size="13">Debian · su bridge · Request #3</text>
+  <text x="876" y="158" class="sans fg" font-size="21" font-weight="600">Run as root</text>
+  <rect x="876" y="176" width="272" height="44" rx="10" fill="#1a1b26"/>
+  <text x="892" y="203" class="mono fg" font-size="13.5">su -c 'pm list packages -3'</text>
+  <rect x="876" y="236" width="272" height="48" rx="10" fill="#f7768e" fill-opacity="0.13"/>
+  <text x="892" y="256" class="sans red" font-size="13" font-weight="500">High risk: Runs as root</text>
+  <text x="892" y="274" class="sans red" font-size="12.5" opacity="0.85">Can't be remembered</text>
+  <rect x="876" y="304" width="130" height="44" rx="12" fill="#3b4261"/>
+  <text x="941" y="331" class="sans fg" font-size="15" font-weight="600" text-anchor="middle">Deny</text>
+  <rect x="1018" y="304" width="130" height="44" rx="12" fill="#39C5BB"/>
+  <text x="1083" y="331" class="sans" fill="#1a1b26" font-size="15" font-weight="600" text-anchor="middle">Allow once</text>
+  <text x="1012" y="388" class="sans dim" font-size="12.5" text-anchor="middle">Auto-deny in 4:52</text>
+</svg>

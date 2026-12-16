@@ -1,31 +1,158 @@
-# antty
+<p align="center">
+  <img src="docs/assets/logo.svg" width="96" height="96" alt="antty 图标">
+</p>
 
-[English](README.md)
+<h1 align="center">antty</h1>
 
-给 Agent 用的 Android 原生终端：手机里跑一个真正的 Linux 环境，人和 Agent 用同一个终端，
-需要碰 Android 本身（su、adb）时，一律经过桥接、由你批准。
+<p align="center">
+  <b>给 Agent 用的 Android 原生终端。</b><br>
+  手机里跑真正的 Debian，你和 Agent 用同一个终端；<br>
+  凡是要碰 Android 本身的操作，都等你点头。
+</p>
 
-> 测试版本，还很粗糙。
+<p align="center">
+  <a href="https://github.com/Uncookedboots456/antty/releases"><img alt="Release" src="https://img.shields.io/github/v/release/Uncookedboots456/antty?style=flat-square&labelColor=1a1b26&color=39C5BB"></a>
+  <img alt="Android 10+" src="https://img.shields.io/badge/Android-10%2B%20·%20arm64-39C5BB?style=flat-square&labelColor=1a1b26&logo=android&logoColor=white">
+  <img alt="Debian 13" src="https://img.shields.io/badge/Debian-13%20trixie-39C5BB?style=flat-square&labelColor=1a1b26&logo=debian&logoColor=white">
+  <a href="LICENSE"><img alt="License: GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0--or--later-39C5BB?style=flat-square&labelColor=1a1b26"></a>
+</p>
 
-## 有什么
+<p align="center">
+  <a href="README.md">English</a> ·
+  <a href="#安装">安装</a> ·
+  <a href="#审批怎么工作">审批怎么工作</a> ·
+  <a href="#给-agent">给 Agent</a> ·
+  <a href="#从源码构建">构建</a>
+</p>
 
-- **Linux 环境**：Debian 13（trixie）slim 根文件系统（Debian 官方 debuerreotype 构建，arm64，glibc）随 APK 发布，
-  首次启动时离线解压，proot 运行，不需要 Root。用 `apt` 装包。
-- **终端**：经典引擎基于 Termux 的 terminal-view / terminal-emulator。新的 GPU 引擎（libghostty-vt + Rust + GLES 3）
-  正在做，可以从「+」菜单试用。
-- **桥接与审批**：环境里的 `su`、`adb` 都转给 `antty` 命令，再经 Unix 套接字交给 App；App 弹出批准卡片，在后台时发通知。
-  Root 设备（Magisk / KernelSU / APatch）上 `su` 经 antty 的 root helper 以 root 执行；`adb` 是常用子命令的门面
-  （`shell`、`exec-out`、`install`、`uninstall`、`push`、`pull`、`logcat`、`reboot`），在手机本机以 shell 身份执行。没有 Root 的设备接下来用 Shizuku 支持。
-  规则像 sudo：不分是谁敲的，一律要批准；「允许并记住」只在当前会话有效；高风险命令永远不记住；超时自动拒绝。
-- **给 Agent**：`~/AGENTS.md` 说明环境和已记住的授权；标准输入不是终端时 `antty` 立即返回「待批准」。
-  退出码固定：75 待批准、77 拒绝或超时、69 不可用、64 用法错误。给 Agent 的输出一律英文。
-- **输入**：内置编程键盘（功能键行、符号、数字、QWERTY），只发按键事件；支持实体键盘和修饰键重映射。
-- **设置**：主题（Tokyo Night 等）、光标形状和动画、字体、会话守护、环境检查与修复。所有设置都在一个 JSON 文件里，可以在环境里直接改。
-- **语言**：English、简体中文、繁體中文。
+<p align="center">
+  <img src="docs/assets/hero.svg" width="100%" alt="Agent 在 antty 的 Debian 环境里执行 su，拿到退出码 75；App 弹出批准卡片，可以拒绝或允许一次">
+</p>
 
-还没有：Shizuku（没有 Root 时的 adb）、中文输入（librime）、SSH、其他发行版、MCP。
+> [!NOTE]
+> antty 还在早期测试，会有粗糙的地方；`main` 分支比发布版走得快。
 
-## 构建
+## 为什么是 antty
+
+<table>
+<tr>
+<td width="33%" valign="top">
+
+**真正的 Linux，不是移植版**
+
+Debian 13 slim（glibc、标准路径）随 APK 发布，proot 运行，不需要 Root。
+`apt install` 能用，Agent 下载的预编译程序也能直接跑。
+
+</td>
+<td width="33%" valign="top">
+
+**一个终端，两个人用**
+
+在环境里跑 Claude Code、Codex、pi 或别的 Agent。你看着同一个会话，
+随时可以敲字、随时接手。
+
+</td>
+<td width="33%" valign="top">
+
+**审批在桥接入口**
+
+环境里的 `su`、`adb` 只是转给 `antty` 的小脚本。每个请求都到 App 等你批准，
+不管是人敲的还是 Agent 调的。不靠字符串过滤，也就没有绕过去的写法。
+
+</td>
+</tr>
+</table>
+
+## 安装
+
+到 [Releases](https://github.com/Uncookedboots456/antty/releases) 下载最新的 APK，装在 **arm64-v8a**、
+**Android 10 及以上**的设备上。目前是 debug 签名。
+
+- Linux 环境任何设备都能用，不需要 Root。
+- 环境里的 `su`、`adb` 现在需要 Root 设备（Magisk、KernelSU 或 APatch）。没有 Root 的设备接下来用 Shizuku 支持。
+- `main` 上比最新发布版新的功能（`adb` 门面、多环境、`antty doctor`）要[从源码构建](#从源码构建)。
+
+## 审批怎么工作
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant E as 你或你的 Agent<br/>（Debian，proot）
+    participant C as antty 命令
+    participant A as antty App
+    participant H as 特权 helper<br/>（root / shell uid）
+    E->>C: su -c 'pm list packages -3'
+    C->>A: 请求 + 调用方的 stdin/stdout/stderr（SCM_RIGHTS）
+    A-->>A: 判断风险、查已记住的授权
+    A->>A: 批准卡片；App 在后台时发通知
+    Note over A: 拒绝 · 允许一次 · 允许并记住
+    A->>H: 执行解析后的操作
+    H-->>E: 输出直接写到调用方的 fd
+    A-->>C: 退出码
+```
+
+规则和 `sudo` 一样：
+
+- **一律要批准。** 不分是谁敲的。桥接令牌跟着终端会话走，会话关掉就作废。
+- **记住的范围很窄。** 「允许并记住」只记这一条完整命令，只在当前会话有效。记成全局是单独的设置，默认关闭。
+- **高风险永远不记住。** `su`、`adb install`、`uninstall`、`reboot` 等每次都问。
+- **没人回应就是拒绝。** 超时自动拒绝，并告诉调用方原因。
+- **批一次，用一次。** 批准过的请求只能领取一次，也只能由发出它的会话领取。
+- **环境里没有真 root。** proot 的 root 是假的；App 进程不可 dump，打过补丁的 PRoot 让环境碰不到 App 的
+  `/proc` 条目、binder 设备节点和 `/dev/socket`。
+
+## 给 Agent
+
+Agent 不需要专门适配：读 `~/AGENTS.md`、跑 shell 命令、看退出码就够了。
+
+```sh
+cat ~/AGENTS.md                      # 环境说明、已记住的授权、已知限制
+ANTTY_WAIT=0 su -c id; echo $?       # 标准输入不是终端：立即返回「待批准」（75）
+antty wait 1                         # 等 1 号请求有结果，批准后执行
+adb shell getprop ro.product.model   # 批准后在手机本机以 shell 身份执行
+antty doctor                         # 检查 CA 证书、DNS、apt 设置等
+antty --json info                    # 机器可读的回复
+```
+
+| 退出码 | 含义 |
+|:---:|---|
+| `75` | 待批准：在等用户。执行 `antty wait <编号>`，或者先做别的事。 |
+| `77` | 被用户拒绝，或超时。 |
+| `69` | 桥接不可用。 |
+| `64` | 用法错误，在发出审批请求之前就返回。 |
+
+`antty` 给 Agent 的输出一律英文，不跟 App 语言走；用户的语言另外写在环境变量 `ANTTY_USER_LANG` 里。
+
+## 里面有什么
+
+| | |
+|---|---|
+| **环境** | Debian 13（trixie）slim，Debian 官方 debuerreotype 构建，按提交和 SHA-256 钉住；首次启动离线解压。每个环境一个目录，App 升级不动它。自带环境检查与修复（dpkg 损坏）。 |
+| **桥接** | `su` 经 libsu RootService helper 以 root 执行；`adb` 是 `shell`、`exec-out`、`install`、`uninstall`、`push`、`pull`、`logcat`、`reboot` 的门面，在手机本机以 uid 2000 执行。流式、二进制安全、没有大小上限。 |
+| **终端** | 经典引擎基于 Termux 的 terminal-view。新的 GPU 引擎（libghostty-vt + Rust + GLES 3，光标是弹簧动画）可以从「+」菜单试用。 |
+| **输入** | 内置编程键盘，发真正的按键事件：功能键行、符号、数字、QWERTY。支持实体键盘和修饰键重映射。 |
+| **外观** | Tokyo Night（四个变体）、Titanium、Graphite、Obsidian、Onyx、Mahogany、Light、Alabaster、Birch。圆角光标五种形状，跟随 DECSCUSR。 |
+| **设置** | 所有设置都在一个 JSON 文件里，可以在环境里直接改，保存即生效。审批相关的设置放在环境外面。 |
+| **语言** | English、简体中文、繁體中文。 |
+
+## 路线图
+
+- [x] Debian 环境、离线安装、多环境
+- [x] 审批桥接：按会话记住、通知、固定退出码
+- [x] Root helper、`adb` 门面、按「命令 + 子命令」分风险
+- [x] 环境和 App 进程隔离
+- [x] `antty doctor` 和适配知识库
+- [ ] Shizuku（没有 Root 时的 adb）
+- [ ] 前缀规则和 MCP 适配（`antty mcp`）
+- [ ] 导入其他发行版（tar、OCI 镜像、签名的发行版目录）
+- [ ] 新终端引擎转正，然后去掉 Termux
+- [ ] librime 中文输入
+- [ ] SSH 会话
+
+## 从源码构建
+
+<details>
+<summary>环境要求和命令</summary>
 
 需要 Android SDK（compileSdk 35）、NDK 28.2.13676358、JDK 17；新终端引擎还要 Rust（[rustup](https://rustup.rs)，
 版本由 `native/rust-toolchain.toml` 钉住）和 `cargo install cargo-ndk`。主机目前只支持 Linux x86_64（含 WSL）。
@@ -42,39 +169,29 @@ tools/sandbox/build-rootfs.sh
 # 3. 编 APK 并装到手机。Gradle 会先调 tools/terminal/build-engine.sh 编新终端引擎 libantty_engine.so：
 #    第一次按 tools/terminal/libghostty.lock 下载 Zig 和 libghostty-vt（核对 SHA-256 和 minisign 签名），要几分钟
 ./gradlew :app:installDebug
-
-# 单元测试
-./gradlew :app:testDebugUnitTest
-
-# 检查三种语言的字符串是否一致
-python3 tools/i18n/check-strings.py
-
-# 新终端引擎的测试（桌面上跑；先编一次桌面版 libghostty-vt）
-tools/terminal/build-libghostty.sh host
-(cd native && cargo test)
-
-# 新终端引擎的桌面沙盒：在 WSLg / Linux 桌面开窗口跑你的 shell
-tools/terminal/run-desktop.sh
 ```
 
-只支持 arm64-v8a 设备。
+测试和工具：
 
-## 在环境里试一下
+```bash
+./gradlew :app:testDebugUnitTest              # 单元测试
+python3 tools/i18n/check-strings.py           # 检查三种语言的字符串是否一致
 
-```sh
-antty info
-su -c id                         # 弹出批准；宿主的 su 管理器还会再确认一次
-ANTTY_WAIT=0 su -c id; echo $?   # 模拟 Agent：立即返回「待批准」，退出码 75
-antty wait 1                     # 等待 1 号请求的结果
-cat ~/AGENTS.md                  # 给 Agent 看的环境说明
+tools/terminal/build-libghostty.sh host       # 第一次跑桌面测试前编一次
+(cd native && cargo test)                     # 新终端引擎的测试
+tools/terminal/run-desktop.sh                 # 新终端引擎的桌面沙盒（WSLg / Linux 桌面）
 ```
 
-## 设计稿
+</details>
 
-低保真线框在 Claude 的设计画布里：
-https://claude.ai/code/artifact/7dfad420-5f9d-4da9-8e9c-f2601b66d517
+## 致谢
+
+antty 建立在 [PRoot](https://github.com/proot-me/proot)、[Debian](https://www.debian.org)、
+[Termux](https://github.com/termux/termux-app) 的终端模拟器、[libghostty-vt](https://ghostty.org)、
+[libsu](https://github.com/topjohnwu/libsu) 和 [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) 之上。
+沙盒的做法改编自 [Mika](https://github.com/wangzan101/mika)，材质和浅色主题的色值来自
+[oh-my-pi](https://github.com/can1357/oh-my-pi)。详见 [NOTICE](NOTICE)。
 
 ## 授权
 
-GPL-3.0-or-later。部分代码改编自 [Mika](https://github.com/wangzan101/mika)（Apache-2.0），
-详见 [NOTICE](NOTICE)。
+[GPL-3.0-or-later](LICENSE)。部分代码改编自 Mika（Apache-2.0），详见 [NOTICE](NOTICE)。
