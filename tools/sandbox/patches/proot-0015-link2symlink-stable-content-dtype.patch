@@ -1,0 +1,794 @@
+antty：link2symlink 的内容文件不再改名、getdents 的 d_type 和 lstat 一致、按 fd 建硬链接（2026-12-16）
+
+真机上 npm 和 bun install 的两个问题都出在 link2symlink 上：
+
+1. 多线程竞态（npm 的 ENOENT）。旧布局把链接数写在内容文件名末尾（.l2s.<名>0001.0002），每次 link /
+   unlink 都给内容文件改名。别的线程的系统调用在进入时已经被换成了内容文件的旧名字，等它真正执行时文件
+   已经改名，就是 ENOENT。npm（cacache）移缓存文件是 link 之后并发 unlink + chmod，碰上时 chmod 失败、
+   退回 rename 又因为源已删掉而失败。
+   现在内容文件叫 .l2s.<名>NNNN.data，建好后名字不变；链接数记在 .l2s.<名>NNNN.nlink（符号链接，目标是数字，
+   临时链接 + rename 原子更新）。旧布局的组不改名，第一次 link / unlink 时补上 .nlink，从此按它计数。
+   不知道链接数时（.nlink 被删）删除时留下内容文件，不误删别的链接的内容。
+   第一次链接时原路径的新符号链接先建在旁边，内容挪走后马上 rename 过去，原路径缺席的时间缩到两次 rename 之间。
+
+2. d_type（bun install 的 EINVAL）。假硬链接在磁盘上是符号链接，getdents64 给 DT_LNK，经 PRoot 的 lstat
+   却是普通文件、readlink 是 EINVAL。bun、ripgrep、fd、walkdir 这类按 d_type 遍历目录的程序看到 DT_LNK 就去
+   readlink，失败。getdents64 退出时把假硬链接（和中间链接）的 d_type 改成 DT_REG，并且不列出 .nlink
+   （git clone --local 遇到符号链接会拒绝；全被藏掉时留一个，免得返回 0 让程序以为目录读完了）。
+
+3. 按 fd 建硬链接：linkat(AT_FDCWD, "/proc/self/fd/N", ..., AT_SYMLINK_FOLLOW) 里的魔法链接 PRoot 原样交给
+   内核，旧版拿它当普通文件去改名，ENOENT。现在换成它指向的文件；已删除的文件（含 O_TMPFILE）和旧内核上
+   普通用户一样报 ENOENT。linkat(fd, "", AT_EMPTY_PATH) 在 6.10 之前的内核上普通用户本来就是 ENOENT，不动。
+
+4. 源已经是假硬链接时（AT_SYMLINK_FOLLOW 跟随后路径是内容文件，或者源就是中间链接）并入同一组。旧版把
+   内容文件当成新文件又包一层，别的链接全部断掉。
+
+5. 目标已存在（EEXIST）或所在目录不存在（ENOENT、ENOTDIR）时在进入时就返回错误。旧版先把源文件转成了
+   假硬链接、链接数多算一次，内核才失败。
+
+6. 直接删除中间链接或内容文件（rm -rf 整个目录）时顺带删掉 .nlink。
+
+--- a/src/extension/link2symlink/link2symlink.c	2026-12-16 06:02:35.748700126 -0600
++++ b/src/extension/link2symlink/link2symlink.c	2026-12-16 06:06:43.491614240 -0600
+@@ -1,5 +1,5 @@
+-#include <stdio.h>     /* rename(2), */
+-#include <stdlib.h>    /* atoi */
++#include <stdio.h>     /* rename(2), snprintf */
++#include <stdlib.h>    /* atoi, malloc, free */
+ #include <unistd.h>    /* symlink(2), symlinkat(2), readlink(2), lstat(2), unlink(2), unlinkat(2)*/
+ #include <string.h>    /* str*, strrchr, strcat, strcpy, strncpy, strncmp */
+ #include <sys/types.h> /* lstat(2), */
+@@ -9,6 +9,8 @@
+ #include <fcntl.h>     /* AT_FDCWD, */
+ #include <stddef.h>    /* offsetof, */
+ #include <stdint.h>    /* uint32_t, */
++#include <ctype.h>     /* isdigit, */
++#include <dirent.h>    /* DT_*, */
+ 
+ #include "extension/extension.h"
+ #include "tracee/tracee.h"
+@@ -22,6 +24,21 @@
+ #define PREFIX ".l2s."
+ #define DELETED_SUFFIX " (deleted)"
+ 
++/* antty：假硬链接的布局（2026-12-16 起）
++ *
++ *     原路径           -> <目录>/.l2s.<名>NNNN          （中间链接）
++ *     .l2s.<名>NNNN    -> <目录>/.l2s.<名>NNNN.data     （内容文件，名字不再变）
++ *     .l2s.<名>NNNN.nlink -> "3"                        （链接数，符号链接的目标就是数字）
++ *
++ * 旧布局把链接数写在内容文件名的末尾（.l2s.<名>NNNN.0003），每次 link / unlink 都给内容文件改名。
++ * 别的线程的系统调用在进入时已经被换成了内容文件的旧名字，等它真正执行时文件已改名，就是 ENOENT
++ * （npm 的 cacache：link 后并发 unlink + chmod）。现在内容文件的名字建好后不再变；旧布局的内容文件
++ * 也不改名，第一次 link / unlink 时补一个 .nlink，从此按它计数。.data 和旧的 .NNNN 都是 5 个字符，
++ * 从内容文件名去掉最后 5 个字符就是中间链接。 */
++#define DATA_SUFFIX ".data"
++#define NLINK_SUFFIX ".nlink"
++#define FINAL_SUFFIX_LEN 5
++
+ /**
+  * Copy the contents of the @symlink into @value (nul terminated).
+  * This function returns -errno if an error occured, otherwise 0.
+@@ -40,6 +57,185 @@
+ 	return 0;
+ }
+ 
++/* 路径最后一段是否以 PREFIX 开头。 */
++static bool has_l2s_name(const char *path)
++{
++	const char *name = strrchr(path, '/');
++
++	name = (name == NULL) ? path : name + 1;
++	return strncmp(name, PREFIX, strlen(PREFIX)) == 0;
++}
++
++/* @final 是不是内容文件的名字：新布局以 .data 结尾，旧布局以 .NNNN 结尾。 */
++static bool is_final_name(const char *final)
++{
++	size_t len = strlen(final);
++	int i;
++
++	if (!has_l2s_name(final) || len <= FINAL_SUFFIX_LEN)
++		return false;
++	if (strcmp(final + len - FINAL_SUFFIX_LEN, DATA_SUFFIX) == 0)
++		return true;
++	if (final[len - FINAL_SUFFIX_LEN] != '.')
++		return false;
++	for (i = 1; i < FINAL_SUFFIX_LEN; i++)
++		if (!isdigit((unsigned char) final[len - FINAL_SUFFIX_LEN + i]))
++			return false;
++	return true;
++}
++
++/* 由内容文件名得到中间链接名。 */
++static int intermediate_of(const char final[PATH_MAX], char intermediate[PATH_MAX])
++{
++	size_t len = strlen(final);
++
++	if (!is_final_name(final))
++		return -EINVAL;
++	memcpy(intermediate, final, len - FINAL_SUFFIX_LEN);
++	intermediate[len - FINAL_SUFFIX_LEN] = '\0';
++	return 0;
++}
++
++static int nlink_path(const char intermediate[PATH_MAX], char path[PATH_MAX])
++{
++	int status = snprintf(path, PATH_MAX, "%s%s", intermediate, NLINK_SUFFIX);
++	if (status < 0 || status >= PATH_MAX)
++		return -ENAMETOOLONG;
++	return 0;
++}
++
++/**
++ * 读 @intermediate 这一组的链接数（内容文件是 @final）：先看 .nlink，没有再看旧布局的文件名后缀。
++ * 返回链接数（>= 1），不知道时返回 -1。
++ */
++static int read_link_count(const char intermediate[PATH_MAX], const char final[PATH_MAX])
++{
++	char path[PATH_MAX];
++	char value[PATH_MAX];
++	char *end;
++	long count;
++	size_t len;
++
++	if (nlink_path(intermediate, path) == 0 && my_readlink(path, value) == 0) {
++		errno = 0;
++		count = strtol(value, &end, 10);
++		if (errno == 0 && end != value && *end == '\0' && count >= 1 && count < INT_MAX)
++			return (int) count;
++	}
++
++	len = strlen(final);
++	if (is_final_name(final) && strcmp(final + len - FINAL_SUFFIX_LEN, DATA_SUFFIX) != 0) {
++		count = atoi(final + len - FINAL_SUFFIX_LEN + 1);
++		if (count >= 1)
++			return (int) count;
++	}
++
++	return -1;
++}
++
++/**
++ * 原子地让符号链接 @link 指向 @target：先建临时链接，再 rename 覆盖。
++ * 同一个根文件系统可能有几个 PRoot（几个会话），临时名带上 PRoot 的 pid。
++ */
++static int replace_symlink(const char *target, const char link[PATH_MAX])
++{
++	char tmp[PATH_MAX];
++	int status;
++
++	status = snprintf(tmp, PATH_MAX, "%s.tmp%d", link, (int) getpid());
++	if (status < 0 || status >= PATH_MAX)
++		return -ENAMETOOLONG;
++
++	(void) unlink(tmp);
++	if (symlink(target, tmp) < 0)
++		return -errno;
++	if (rename(tmp, link) < 0) {
++		status = -errno;
++		(void) unlink(tmp);
++		return status;
++	}
++	return 0;
++}
++
++static int write_link_count(const char intermediate[PATH_MAX], int count)
++{
++	char path[PATH_MAX];
++	char value[16];
++	int status;
++
++	status = nlink_path(intermediate, path);
++	if (status < 0)
++		return status;
++	snprintf(value, sizeof(value), "%d", count);
++	return replace_symlink(value, path);
++}
++
++/**
++ * @original 是 link(2) 的源（已规范化成宿主路径）。找出它所在的假硬链接组：
++ * 成功时 @intermediate、@final 填好并返回 1；不是假硬链接返回 0；出错返回 -errno。
++ *
++ * 源可能是原路径（指向中间链接的符号链接），也可能直接是内容文件——linkat(AT_SYMLINK_FOLLOW)
++ * 跟随路径，TRANSLATED_PATH 已经把它换成了内容文件。旧版这时把内容文件当成普通文件又包了一层，
++ * 别的链接全部断掉。
++ */
++static int find_group(const char original[PATH_MAX], const struct stat *statl,
++		char intermediate[PATH_MAX], char final[PATH_MAX])
++{
++	char value[PATH_MAX];
++	int status;
++
++	if (S_ISLNK(statl->st_mode)) {
++		struct stat target;
++
++		status = my_readlink(original, intermediate);
++		if (status < 0)
++			return status;
++		if (!has_l2s_name(intermediate))
++			return 0;
++		/* 源就是中间链接（git clone --local 之类会把目录里看得见的文件都链接一遍）。  */
++		if (is_final_name(intermediate) && lstat(intermediate, &target) == 0 && S_ISREG(target.st_mode)) {
++			strcpy(final, intermediate);
++			strcpy(intermediate, original);
++			return 1;
++		}
++		status = my_readlink(intermediate, final);
++		if (status < 0)
++			return status;
++		return 1;
++	}
++
++	if (!S_ISREG(statl->st_mode) || !is_final_name(original))
++		return 0;
++	if (intermediate_of(original, intermediate) < 0)
++		return 0;
++	if (my_readlink(intermediate, value) < 0 || strcmp(value, original) != 0)
++		return 0;
++	strcpy(final, original);
++	return 1;
++}
++
++/* /proc/<pid>/fd/<n>（PRoot 原样交给内核的魔法链接）。 */
++static bool is_proc_fd_path(const char *path)
++{
++	const char *p;
++
++	if (strncmp(path, "/proc/", 6) != 0)
++		return false;
++	p = path + 6;
++	if (!isdigit((unsigned char) *p))
++		return false;
++	while (isdigit((unsigned char) *p))
++		p++;
++	if (strncmp(p, "/fd/", 4) != 0)
++		return false;
++	p += 4;
++	if (!isdigit((unsigned char) *p))
++		return false;
++	while (isdigit((unsigned char) *p))
++		p++;
++	return *p == '\0';
++}
++
+ /**
+  * Move the path pointed to by @tracee's @sysarg to a new location,
+  * symlink the original path to this new one, make @tracee's @sysarg
+@@ -50,16 +246,15 @@
+ {
+ 	char original[PATH_MAX];
+ 	char intermediate[PATH_MAX];
+-	char new_intermediate[PATH_MAX];
+ 	char final[PATH_MAX];
+-	char new_final[PATH_MAX];
++	char tmp[PATH_MAX];
+ 	char * name;
+ 	struct stat statl;
+ 	ssize_t size;
+ 	int status;
+-	int link_count;
+-	int first_link = 1;
+-	int intermediate_suffix = 1;
++	int count;
++	int suffix;
++	size_t dir_len;
+ 
+ 	/* Note: this path was already canonicalized.  */
+ 	size = read_string(tracee, original, peek_reg(tracee, CURRENT, sysarg), PATH_MAX);
+@@ -68,6 +263,23 @@
+ 	if (size >= PATH_MAX)
+ 		return -ENAMETOOLONG;
+ 
++	/* linkat(AT_FDCWD, "/proc/self/fd/N", ..., AT_SYMLINK_FOLLOW) 是按 fd 建硬链接的常见写法，
++	 * PRoot 把魔法链接原样留给内核。这里换成它指向的文件；已删除的文件（含 O_TMPFILE）
++	 * 没有名字可以指，和普通用户在旧内核上一样报 ENOENT。  */
++	if (is_proc_fd_path(original)) {
++		char target[PATH_MAX];
++		size_t len;
++
++		status = my_readlink(original, target);
++		if (status < 0)
++			return status;
++		len = strlen(target);
++		if (target[0] != '/' || (len >= strlen(DELETED_SUFFIX)
++				&& strcmp(target + len - strlen(DELETED_SUFFIX), DELETED_SUFFIX) == 0))
++			return -ENOENT;
++		strcpy(original, target);
++	}
++
+ 	/* Sanity check: directories can't be linked.  */
+ 	status = lstat(original, &statl);
+ 	if (status < 0)
+@@ -75,85 +287,75 @@
+ 	if (S_ISDIR(statl.st_mode))
+ 		return -EPERM;
+ 
+-	/* Check if it is a symbolic link.  */
+-	if (S_ISLNK(statl.st_mode)) {
+-		/* get name */
+-		size = my_readlink(original, intermediate);
+-		if (size < 0)
+-			return size;
++	status = find_group(original, &statl, intermediate, final);
++	if (status < 0)
++		return status;
+ 
+-		name = strrchr(intermediate, '/');
++	if (status > 0) {
++		/* 已经是假硬链接：只改计数，内容文件和中间链接都不动。  */
++		count = read_link_count(intermediate, final);
++		if (count < 1)
++			count = 1;
++		status = write_link_count(intermediate, count + 1);
++		if (status < 0)
++			return status;
++	} else {
++		/* 第一次：内容挪到 .l2s.<名>NNNN.data，原路径换成指向中间链接的符号链接。  */
++		name = strrchr(original, '/');
+ 		if (name == NULL)
+-			name = intermediate;
+-		else
+-			name++;
+-
+-		if (strncmp(name, PREFIX, strlen(PREFIX)) == 0)
+-			first_link = 0;
+-	}
+-	if (first_link) {
+-		/* compute new name */
+-		if (strlen(PREFIX) + strlen(original) + 5 >= PATH_MAX)
+-			return -ENAMETOOLONG;
++			return -EINVAL;
++		name++;
++		dir_len = name - original;
+ 
+-		name = strrchr(original,'/');
+-		if (name == NULL)
+-			name = original;
+-		else
+-			name++;
++		for (suffix = 1; suffix < 10000; suffix++) {
++			struct stat unused;
+ 
+-		strncpy(intermediate, original, strlen(original) - strlen(name));
+-		intermediate[strlen(original) - strlen(name)] = '\0';
+-		strcat(intermediate, PREFIX);
+-		strcat(intermediate, name);
+-	}
+-
+-	if (first_link) {
+-		/*Move the original content to the new path. */
+-		do {
+-			sprintf(new_intermediate, "%s%04d", intermediate, intermediate_suffix);
+-			intermediate_suffix++;
+-		} while ((access(new_intermediate,F_OK) != -1) && (intermediate_suffix < 1000));
+-		strcpy(intermediate, new_intermediate);
+-
+-		strcpy(final, intermediate);
+-		strcat(final, ".0002");
+-		status = rename(original, final);
+-		if (status < 0)
+-			return -errno;
++			status = snprintf(intermediate, PATH_MAX, "%.*s%s%s%04d",
++					(int) dir_len, original, PREFIX, name, suffix);
++			if (status < 0 || status + strlen(NLINK_SUFFIX) + 16 >= PATH_MAX)
++				return -ENAMETOOLONG;
++			if (lstat(intermediate, &unused) == 0)
++				continue;
++			snprintf(final, PATH_MAX, "%s%s", intermediate, DATA_SUFFIX);
++			if (lstat(final, &unused) == 0)
++				continue;
++			nlink_path(intermediate, tmp);
++			if (lstat(tmp, &unused) == 0)
++				continue;
++			break;
++		}
++		if (suffix >= 10000)
++			return -EMLINK;
+ 
+-		/* Symlink the intermediate to the final file.  */
+-		status = symlink(final, intermediate);
++		status = write_link_count(intermediate, 2);
+ 		if (status < 0)
+-			return -errno;
++			return status;
+ 
+-		/* Symlink the original path to the intermediate one.  */
+-			status = symlink(intermediate, original);
+-			if (status < 0)
+-			return -errno;
+-	} else {
+-		/*Move the original content to new location, by incrementing count at end of path. */
+-		size = my_readlink(intermediate, final);
+-		if (size < 0)
+-			return size;
++		if (symlink(final, intermediate) < 0) {
++			status = -errno;
++			goto undo_count;
++		}
+ 
+-		link_count = atoi(final + strlen(final) - 4);
+-		link_count++;
++		/* 原路径的新符号链接先建在旁边，内容挪走后马上 rename 过去：原路径缺席的时间只有两次 rename 之间。  */
++		snprintf(tmp, PATH_MAX, "%s.tmp%d", intermediate, (int) getpid());
++		(void) unlink(tmp);
++		if (symlink(intermediate, tmp) < 0) {
++			status = -errno;
++			goto undo_intermediate;
++		}
+ 
+-		strncpy(new_final, final, strlen(final) - 4);
+-		sprintf(new_final + strlen(final) - 4, "%04d", link_count);
++		if (rename(original, final) < 0) {
++			status = -errno;
++			(void) unlink(tmp);
++			goto undo_intermediate;
++		}
+ 
+-		status = rename(final, new_final);
+-		if (status < 0)
+-			return -errno;
+-		strcpy(final, new_final);
+-		/* Symlink the intermediate to the final file.  */
+-		status = unlink(intermediate);
+-		if (status < 0)
+-			return -errno;
+-		status = symlink(final, intermediate);
+-		if (status < 0)
+-			return -errno;
++		if (rename(tmp, original) < 0) {
++			status = -errno;
++			(void) rename(final, original);
++			(void) unlink(tmp);
++			goto undo_intermediate;
++		}
+ 	}
+ 
+ 	status = set_sysarg_path(tracee, intermediate, sysarg);
+@@ -161,9 +363,47 @@
+ 		return status;
+ 
+ 	return 0;
++
++undo_intermediate:
++	(void) unlink(intermediate);
++undo_count:
++	nlink_path(intermediate, tmp);
++	(void) unlink(tmp);
++	return status;
+ }
+ 
+ 
++/**
++ * link(2) 的目标已存在或所在目录不存在时，内核会失败；但源文件的转换发生在进入时，
++ * 旧版这时已经把源文件变成假硬链接、链接数也多算了一次。这里先照内核的规则检查。
++ */
++static int check_new_path(Tracee *tracee, Reg sysarg)
++{
++	char path[PATH_MAX];
++	struct stat statl;
++	ssize_t size;
++	char *slash;
++
++	size = read_string(tracee, path, peek_reg(tracee, CURRENT, sysarg), PATH_MAX);
++	if (size < 0)
++		return size;
++	if (size >= PATH_MAX)
++		return -ENAMETOOLONG;
++
++	if (lstat(path, &statl) == 0)
++		return -EEXIST;
++
++	slash = strrchr(path, '/');
++	if (slash == NULL || slash == path)
++		return 0;
++	*slash = '\0';
++	if (stat(path, &statl) < 0)
++		return -errno;
++	if (!S_ISDIR(statl.st_mode))
++		return -ENOTDIR;
++	return 0;
++}
++
+ /* Whether the path in @tracee's @sysarg exists (without following
+  * it).  rename(2) of a missing source fails, so the link count of
+  * the target must not be touched.  */
+@@ -190,8 +430,7 @@
+ 	char original[PATH_MAX];
+ 	char intermediate[PATH_MAX];
+ 	char final[PATH_MAX];
+-	char new_final[PATH_MAX];
+-	char * name;
++	char path[PATH_MAX];
+ 	struct stat statl;
+ 	ssize_t size;
+ 	int status;
+@@ -209,6 +448,19 @@
+ 	if (status < 0)
+ 		return 0;
+ 
++	/* 直接删内部文件（rm -rf 整个目录、手动清理）：中间链接或内容文件没了，这一组的计数也没用了。  */
++	if (has_l2s_name(original)) {
++		char group[PATH_MAX];
++
++		if (S_ISREG(statl.st_mode) && intermediate_of(original, group) == 0
++		    && nlink_path(group, path) == 0)
++			(void) unlink(path);
++		else if (S_ISLNK(statl.st_mode) && my_readlink(original, final) == 0
++			 && is_final_name(final) && nlink_path(original, path) == 0)
++			(void) unlink(path);
++		return 0;
++	}
++
+ 	if (!S_ISLNK(statl.st_mode))
+ 		return 0;
+ 
+@@ -216,14 +468,8 @@
+ 	if (size < 0)
+ 		return size;
+ 
+-	name = strrchr(intermediate, '/');
+-	if (name == NULL)
+-		name = intermediate;
+-	else
+-		name++;
+-
+ 	/* Check if an l2s file is pointed to */
+-	if (strncmp(name, PREFIX, strlen(PREFIX)) != 0)
++	if (!has_l2s_name(intermediate))
+ 		return 0;
+ 
+ 	/* A dangling fake link (its content is already gone):
+@@ -232,42 +478,178 @@
+ 	if (size < 0)
+ 		return 0;
+ 
+-	link_count = atoi(final + strlen(final) - 4);
++	/* 不知道链接数（.nlink 被删了）时宁可留下内容文件，也不误删别的链接的内容；
++	 * 没人指着的 .l2s.* 由 antty 的环境检查清理。  */
++	link_count = read_link_count(intermediate, final);
++	if (link_count < 0)
++		return 0;
+ 	link_count--;
+ 
+ 	/* Check if it is or is not the last link to delete */
+ 	if (link_count > 0) {
+-		strncpy(new_final, final, strlen(final) - 4);
+-		sprintf(new_final + strlen(final) - 4, "%04d", link_count);
+-
+-		status = rename(final, new_final);
++		status = write_link_count(intermediate, link_count);
+ 		if (status < 0)
+-			return -errno;
+-
+-		strcpy(final, new_final);
+-
+-		/* Symlink the intermediate to the final file.  */
+-		status = unlink(intermediate);
+-		if (status < 0)
+-			return -errno;
+-
+-		status = symlink(final, intermediate);
+-		if (status < 0)
+-			return -errno;
++			return status;
+ 	} else {
+-		/* If it is the last, delete the intermediate and final */
++		/* If it is the last, delete the intermediate, the final and the count */
+ 		status = unlink(intermediate);
+ 		if (status < 0 && errno != ENOENT)
+ 			return -errno;
+ 		status = unlink(final);
+ 		if (status < 0 && errno != ENOENT)
+ 			return -errno;
++		if (nlink_path(intermediate, path) == 0)
++			(void) unlink(path);
+ 	}
+ 
+ 	return 0;
+ }
+ 
+ /**
++ * 假硬链接在磁盘上是符号链接，getdents 给的 d_type 是 DT_LNK，但经 PRoot 的 lstat 是普通文件、
++ * readlink 是 EINVAL。按 d_type 遍历目录的程序（bun install、ripgrep、fd、walkdir……）看到 DT_LNK
++ * 就去 readlink，失败。这里把假硬链接（和中间链接）的 d_type 改成 DT_REG，和 lstat 一致。
++ */
++static bool is_fake_link_entry(int dir_fd, const char *name)
++{
++	char first[PATH_MAX];
++	char second[PATH_MAX];
++	struct stat statl;
++	ssize_t size;
++
++	size = readlinkat(dir_fd, name, first, PATH_MAX);
++	if (size < 0 || size >= PATH_MAX)
++		return false;
++	first[size] = '\0';
++	if (!has_l2s_name(first))
++		return false;
++
++	if (fstatat(dir_fd, first, &statl, AT_SYMLINK_NOFOLLOW) < 0)
++		return false;
++	/* 这一项是中间链接，@first 是内容文件。  */
++	if (S_ISREG(statl.st_mode))
++		return true;
++	if (!S_ISLNK(statl.st_mode))
++		return false;
++
++	/* 这一项是原路径，@first 是中间链接。  */
++	size = readlinkat(dir_fd, first, second, PATH_MAX);
++	if (size < 0 || size >= PATH_MAX)
++		return false;
++	second[size] = '\0';
++	if (!has_l2s_name(second))
++		return false;
++	return fstatat(dir_fd, second, &statl, AT_SYMLINK_NOFOLLOW) == 0 && S_ISREG(statl.st_mode);
++}
++
++struct l2s_dirent64 {
++	uint64_t d_ino;
++	int64_t d_off;
++	unsigned short d_reclen;
++	unsigned char d_type;
++	char d_name[];
++};
++
++/* 名字是 .l2s.*.nlink：只是计数，不给环境里的程序看（git clone --local 遇到符号链接会拒绝）。  */
++static bool is_nlink_name(const char *name, size_t len)
++{
++	size_t suffix = strlen(NLINK_SUFFIX);
++
++	return len > suffix && strncmp(name, PREFIX, strlen(PREFIX)) == 0
++		&& memcmp(name + len - suffix, NLINK_SUFFIX, suffix) == 0;
++}
++
++static int fix_getdents64_types(Tracee *tracee)
++{
++	word_t result;
++	word_t buffer;
++	char proc_fd[64];
++	char *entries;
++	size_t offset;
++	bool has_link = false;
++	bool changed = false;
++	size_t total = 0, kept = 0, hidden_offset = 0, hidden_len = 0;
++	int dir_fd;
++	int status = 0;
++
++	result = peek_reg(tracee, CURRENT, SYSARG_RESULT);
++	if ((long) result <= 0 || result > 16 * 1024 * 1024)
++		return 0;
++	buffer = peek_reg(tracee, ORIGINAL, SYSARG_2);
++
++	entries = malloc(result);
++	if (entries == NULL)
++		return 0;
++	if (read_data(tracee, entries, buffer, result) < 0)
++		goto end;
++
++	for (offset = 0; offset + sizeof(struct l2s_dirent64) <= result; ) {
++		struct l2s_dirent64 *entry = (struct l2s_dirent64 *) (entries + offset);
++		if (entry->d_reclen == 0)
++			break;
++		if (entry->d_type == DT_LNK)
++			has_link = true;
++		offset += entry->d_reclen;
++	}
++	if (!has_link)
++		goto end;
++	total = offset;
++
++	/* 经 /proc/<tracee>/fd/<n> 打开同一个目录（目录被改名也不影响）。  */
++	snprintf(proc_fd, sizeof(proc_fd), "/proc/%d/fd/%d", tracee->pid,
++		(int) peek_reg(tracee, ORIGINAL, SYSARG_1));
++	dir_fd = open(proc_fd, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
++	if (dir_fd < 0)
++		goto end;
++
++	/* 逐项处理，留下的项往前挪（kept 是写到哪儿了）。  */
++	for (offset = 0; offset < total; ) {
++		struct l2s_dirent64 *entry = (struct l2s_dirent64 *) (entries + offset);
++		size_t reclen = entry->d_reclen;
++		size_t max_name, name_len;
++
++		if (reclen < sizeof(struct l2s_dirent64) || offset + reclen > total)
++			break;
++		max_name = reclen - offsetof(struct l2s_dirent64, d_name);
++		name_len = strnlen(entry->d_name, max_name);
++		if (entry->d_type == DT_LNK && name_len < max_name) {
++			if (is_nlink_name(entry->d_name, name_len)) {
++				hidden_offset = offset;
++				hidden_len = reclen;
++				changed = true;
++				offset += reclen;
++				continue;
++			}
++			if (is_fake_link_entry(dir_fd, entry->d_name)) {
++				entry->d_type = DT_REG;
++				changed = true;
++			}
++		}
++		if (kept != offset)
++			memmove(entries + kept, entries + offset, reclen);
++		kept += reclen;
++		offset += reclen;
++	}
++	close(dir_fd);
++
++	if (!changed || offset != total)
++		goto end;
++
++	/* 全被藏掉时返回 0 会让程序以为读完了：这种少见的情况就把最后一个 .nlink 留着。  */
++	if (kept == 0) {
++		memmove(entries, entries + hidden_offset, hidden_len);
++		kept = hidden_len;
++	}
++
++	status = write_data(tracee, buffer, entries, kept);
++	if (status == 0 && kept != result)
++		poke_reg(tracee, SYSARG_RESULT, (word_t) kept);
++end:
++	free(entries);
++	return status;
++}
++
++/**
+  * Make it so fake hard links look like real hard link with respect to number of links and inode
+  * This function returns -errno if an error occured, otherwise 0.
+  */
+@@ -279,6 +661,9 @@
+ 
+ 	switch (sysnum) {
+ 
++	case PR_getdents64:
++		return fix_getdents64_types(tracee);
++
+ 	case PR_fstatat64:                 //int fstatat(int dirfd, const char *pathname, struct stat *buf, int flags);
+ 	case PR_newfstatat:                //int fstatat(int dirfd, const char *pathname, struct stat *buf, int flags);
+ 	case PR_stat64:                    //int stat(const char *path, struct stat *buf);
+@@ -374,7 +759,14 @@
+ 		if (status < 0)
+ 			return 0;
+ 
+-		finalStat.st_nlink = atoi(final + strlen(final) - 4);
++		if (intermediate_of(final, intermediate) < 0)
++			return 0;
++		{
++			int link_count = read_link_count(intermediate, final);
++			if (link_count < 1)
++				return 0;
++			finalStat.st_nlink = link_count;
++		}
+ 
+ 		/* statx(2) doesn't use the 'stat' layout: the path
+ 		 * already resolves to the final file, so only the
+@@ -491,6 +883,7 @@
+ 			{ PR_rename,		FILTER_SYSEXIT },
+ 			{ PR_renameat,		FILTER_SYSEXIT },
+ 			{ PR_renameat2,		FILTER_SYSEXIT },
++			{ PR_getdents64,	FILTER_SYSEXIT },
+ 			FILTERED_SYSNUM_END,
+ 		};
+ 		extension->filtered_sysnums = filtered_sysnums;
+@@ -584,6 +977,10 @@
+ 			 *     int symlink(const char *oldpath, const char *newpath);
+ 			 */
+ 
++			status = check_new_path(tracee, SYSARG_2);
++			if (status < 0)
++				return status;
++
+ 			status = move_and_symlink_path(tracee, SYSARG_1);
+ 			if (status < 0)
+ 				return status;
+@@ -614,6 +1011,10 @@
+ 			 *   newdirfd + newpath -> newpath
+ 			 */
+ 
++			status = check_new_path(tracee, SYSARG_4);
++			if (status < 0)
++				return status;
++
+ 			status = move_and_symlink_path(tracee, SYSARG_2);
+ 			if (status < 0)
+ 				return status;

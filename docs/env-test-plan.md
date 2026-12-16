@@ -86,7 +86,7 @@
 | 级别 | 定位与适用时机 | 预计耗时 | 环境要求 | 包含用例集合 |
 |---|---|---|---|---|
 | **L0 离线快速冒烟** | 发版前、合并 PR 前必跑（无需联网、`gcc` 或外设） | **~10–15 分钟** | 默认离线环境 + `adb -P 5039`（部分进程/生命周期检查） | `CMD-01~06, 08, 10~13, 15~22, 28~30, 32~33`；`FS-01, 02, 04, 08, 09, 13~15`；`SEC-01~07, 09, 11~13`；`AND-02, 08, 11`；`TTY-01~05, 08~16`；`LOC-01~06, 09`；`PKG-01`；`GAP-02, 11` |
-| **L1 核心回归** | 发版回归、改 PRoot / 引擎 / 包管理后必跑（需联网 `apt` + 双引擎对比） | **~30 分钟** | 联网 + 双引擎各跑一次 + `gcc`/`python3`/`node`/`tmux` 等 | `CMD-07, 09, 14, 23~27, 31`；`FS-03, 05~07, 10~12, 16~18`；`SEC-08, 10`；`AND-03~06, 09`；`NET-01, 04~06`；`UPG-06~07`；`TTY-06~07, 17`；`PKG-02~08`；`AGT-01~04, 06~12`；`GAP-01, 03~06, 08, 13~14` |
+| **L1 核心回归** | 发版回归、改 PRoot / 引擎 / 包管理后必跑（需联网 `apt` + 双引擎对比） | **~30 分钟** | 联网 + 双引擎各跑一次 + `gcc`/`python3`/`node`/`tmux` 等 | `CMD-07, 09, 14, 23~27, 31`；`FS-03, 05~07, 10~12, 16~18`；`SEC-08, 10`；`AND-03~06, 09`；`NET-01, 04~06`；`UPG-06~07`；`TTY-06~07, 17`；`PKG-02~08`；`AGT-01~04, 06~15`；`GAP-01, 03~06, 08, 13~14` |
 | **L2 深度矩阵** | 大版本发布、内核/系统跨代兼容、压力与故障恢复验收 | **~60–90 分钟** | Root vs 非 Root 真机、Android 10–13 vs 14–17、16 KB 页设备、受限/IPv6/DoT 网络、蓝牙物理键盘、模拟低存储/升级包 | `AND-01, 07, 10`；`NET-02, 03`；`UPG-01~05`；`LOC-07, 08`；`AGT-05`；`GAP-07, 09, 10, 12` |
 
 > **关键执行顺序约束**：**必须先在全新未装包环境中执行开箱失败基线用例**（`CMD-07` 无 `xz`、`CMD-13` `zless` 失效、`CMD-22` 无 `netbase`、`CMD-23` 无 `ca-certificates` 时 `curl --no-install-recommends` 失败、`PKG-02` + `PKG-03` 无 `ca-certificates` 切换 HTTPS apt 源失败、`LOC-09` 未装 `vi`/`nano` 报错），**之后再执行 `apt install` 安装 `ca-certificates` / `less` / `nano` / `netbase` 等包**，避免前置装包掩盖裸机缺陷！
@@ -452,7 +452,7 @@
 | **PKG-07** | L1 | `docker` nodoc 排除与 `policy-rc.d` 拦截后台服务 | `apt install -y man-db openssh-server` | `apt install -y man-db openssh-server && ls /usr/share/man/man1/ls.1.gz 2>&1; service ssh status 2>&1; echo rc=$?` | `ls.1.gz` 不存在（`docker` nodoc 排除）；`openssh-server` 不拉起 `sshd` 后台守护进程（`policy-rc.d` `exit 101` 拦截）。 |
 | **PKG-08** | L1 | 大包重装后 `EnvDoctor` 零误报自检（合并后精简版） | 已跑通 `PKG-04` | 打开 `设置 › 系统 › 环境检查与修复`（`HomePage.kt:55`）点「重新检查」 | 包含大量重装包与 `.l2s.*` 假硬链接后，`EnvDoctor` 仍报告「没有发现问题」（损坏态 UI 修复闭环见 `FS-17`/`GAP-02`）。 |
 
-#### 2.4.3 Agent 真实负载与工具链用例（`AGT-01` ~ `AGT-12`）
+#### 2.4.3 Agent 真实负载与工具链用例（`AGT-01` ~ `AGT-15`）
 
 > 关联归口说明：非 TTY/TTY `ANTTY_WAIT=0`/`64`/`75`/`77` 桥接契约见 **`SEC-04`~`SEC-06`**；1 MiB 字节与 UTF-8 截断见 **`SEC-12`**。
 
@@ -470,6 +470,9 @@
 | **AGT-10** | L1 | 基准 Agent `pi` 端到端（read / write / edit / bash） | `ca-certificates nodejs npm git` + 可用 API Key | 装 `pi` 并于交互终端令其依次：读 `~/AGENTS.md` → 新建并编辑 `/tmp/antty-pi-test.txt` → 用 `bash` 跑 `python3 --version && git --version` → 测后 `rm -f /tmp/antty-pi-test.txt` | `pi` TUI 无 TLS/查询卡顿，4 个核心工具全通。 |
 | **AGT-11** | L1 | 多路并发审批队列（已合并精简，1 MiB 截断见 `SEC-12`） | 设备已 Root | 后台并发发起 5 条审批：`for i in 1 2 3 4 5; do ANTTY_WAIT=0 su -c "echo req_$i" 2>&1; done` → 观察卡片角标总数 `1/5` 并逐一批准/拒绝（或等超时清理） | 5 条审批依次排队互不串扰，每批准/拒绝一张计数准确递减（超 `256` 队列边界见 `GAP-10`）。 |
 | **AGT-12** | L1 | `~/AGENTS.md` 动态同步与可读性 | 开两个终端会话 A、B | 会话 A 跑 `cat ~/AGENTS.md` 核对 `$ANTTY_SESSION`；在 `设置 › 权限与桥接` 修改超时秒数后立即于会话 B `cat ~/AGENTS.md`（测后还原超时 `300s`） | `~/AGENTS.md` 实时反映最新超时设置；证实用户/Agent 手改 `~/AGENTS.md` 会在授权/新建会话时被覆写。 |
+| **AGT-13** | L1 | 硬链接 + 多线程不再 `ENOENT`（补丁 `0015`：内容文件不改名）与 `npm install -g` | `apt install -y ca-certificates nodejs npm` | 1. 8 个并发、每轮 `link` 后并发 `unlink` + `chmod` 的脚本（`fs.link` → `Promise.all([fs.unlink(src), fs.chmod(dst, 0o444)])` → 读回）跑 5 轮，每轮 400 次；<br>2. `rm -rf ~/.npm && npm install -g --ignore-scripts @earendil-works/pi-coding-agent` 连跑两次；<br>3. 测后 `dpkg --audit`，再打开「环境检查与修复」 | 5 轮 0 失败（补丁前每轮 0~5 次 `ENOENT chmod`）；两次安装都成功、无 `ENOENT: rename … _cacache`；`dpkg --audit` 干净，`EnvDoctor` 不把 `.l2s.*.nlink` 报成残留。 |
+| **AGT-14** | L1 | `bun install` 默认后端（补丁 `0015`：getdents 的 `d_type`） | `AGT-03` 装好的 `bun` | `rm -rf ~/.bun/install/cache && mkdir /tmp/antty-bp && cd /tmp/antty-bp && bun init -y && bun add lodash express chalk && bun -e 'console.log(require("lodash").VERSION)'` → 删 `node_modules` 后 `bun install` 连跑 3 次 → `ln a b` 后 `find . -maxdepth 1 -type f` 列出 `a`、`b` → 测后 `rm -rf /tmp/antty-bp` | 不需要 `--backend=copyfile`，安装和重装都不报 `EINVAL: failed copying files from cache`；`find -type f` 列出两个硬链接，`find -type l` 不列。 |
+| **AGT-15** | L1 | 官方安装器装 Claude Code / agy / pi，命令直接能用 | `apt install -y ca-certificates curl unzip` | 新开会话：`umask` → `curl -fsSL https://claude.ai/install.sh \| bash`、`curl -fsSL https://antigravity.google/cli/install.sh \| bash`、`curl -fsSL https://pi.dev/install.sh \| sh`（交互：装独立 Node 选 Y）→ 不改 PATH 直接 `claude --version`、`agy --version`、`pi --version` | `umask` 是 `0022`；三个命令都能直接找到（`~/.local/bin` 已在 PATH）、能显示版本，TUI 能起来停在登录。Claude Code 二进制约 337 MB，网速慢时下载要几十分钟。 |
 
 ---
 

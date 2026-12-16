@@ -59,7 +59,12 @@ class ProotCommandTest {
     @Test fun pathStartsWithOverlayBin() {
         val env = ProotCommand.env(dirs, e, "bridge", "token", "id", shell = "/bin/sh")
         val path = env.first { it.startsWith("PATH=") }
-        assertTrue(path, path.startsWith("PATH=/.antty/bin:"))
+        assertTrue(path, path.startsWith("PATH=/.antty/bin:/root/.local/bin:"))
         assertTrue("ANTTY_ENV=debian" in env)
+    }
+
+    @Test fun loginShellStartsWithUmask022() {
+        val a = ProotCommand.args(dirs, e, "/bin/bash") { false }
+        assertEquals(listOf("/bin/sh", "-c", "umask 022; exec \"\$0\" -l", "/bin/bash"), a.takeLast(4))
     }
 }

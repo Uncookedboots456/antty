@@ -108,8 +108,30 @@ class EnvDoctorTest {
         link("/x/.l2s.a0001", "/x/.l2s.a0001.0002")
         link("/x/a", "/x/.l2s.a0001")
         link("/etc/alternatives/awk", "/usr/bin/mawk") // 普通的断链不管
+        // 补丁 0015 的布局：内容文件 .data，链接数在 .nlink
+        file("/y/.l2s.b0001.data", "b")
+        link("/y/.l2s.b0001", "$hostRoot/y/.l2s.b0001.data")
+        link("/y/.l2s.b0001.nlink", "2")
+        link("/y/b", "$hostRoot/y/.l2s.b0001")
+        link("/z/c", "$hostRoot/y/.l2s.b0001")
         val r = doctor().scan()
         assertTrue(r.toString(), r.ok)
+    }
+
+    @Test
+    fun newLayoutOrphansIncludeCount() {
+        file("/var/lib/dpkg/status", "Package: a\nStatus: install ok installed\n")
+        file("/y/.l2s.b0001.data", "bb")
+        link("/y/.l2s.b0001", "$hostRoot/y/.l2s.b0001.data")
+        link("/y/.l2s.b0001.nlink", "1")
+        // PRoot 改计数时被杀留下的临时链接
+        link("/y/.l2s.c0001.nlink.tmp123", "2")
+        val r = doctor().scan()
+        assertEquals(
+            listOf("/y/.l2s.b0001", "/y/.l2s.b0001.data", "/y/.l2s.b0001.nlink", "/y/.l2s.c0001.nlink.tmp123"),
+            r.orphans,
+        )
+        assertEquals(2L, r.orphanBytes)
     }
 
     @Test

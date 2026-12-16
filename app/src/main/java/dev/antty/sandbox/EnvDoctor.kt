@@ -129,7 +129,12 @@ class EnvDoctor(
         tmp.sort()
         val removable = tmp.toSet() + broken
         val referenced = chains.filter { it.first !in removable }.flatMapTo(HashSet()) { it.second }
-        val orphanPaths = l2s.filter { it !in referenced && guestOf(it) !in removable }
+        // .l2s.名字NNNN.nlink 是新版 PRoot 记链接数的地方，跟着它的中间链接算
+        val orphanPaths = l2s.filter { p ->
+            val owner = p.fileName.toString().takeIf { it.endsWith(NLINK_SUFFIX) }
+                ?.let { p.resolveSibling(it.removeSuffix(NLINK_SUFFIX)) } ?: p
+            owner !in referenced && guestOf(p) !in removable
+        }
         val orphans = orphanPaths.map(::guestOf).sorted()
         val orphanBytes = orphanPaths.sumOf { p ->
             if (Files.isRegularFile(p, NOFOLLOW_LINKS)) runCatching { Files.size(p) }.getOrDefault(0L) else 0L
@@ -329,7 +334,7 @@ class EnvDoctor(
         return out
     }
 
-    /** 顺着假硬链接走到内容文件（`.l2s.名字NNNN.NNNN`），它还在就算完好。 */
+    /** 顺着假硬链接走到内容文件（新版 `.l2s.名字NNNN.data`，旧版 `.l2s.名字NNNN.NNNN`），它还在就算完好。 */
     private fun fakeLinkOk(link: Path): Boolean = contentOf(link) != null
 
     /**
@@ -382,6 +387,8 @@ class EnvDoctor(
         /** 修复前的备份放在环境里的这里，每次一个子目录。 */
         const val BACKUP_DIR = "/var/backups/antty-repair"
         private const val DPKG_TMP = ".dpkg-tmp"
+        /** 新版 PRoot（补丁 0015）把一组假硬链接的链接数记在 `.l2s.名字NNNN.nlink`（符号链接，目标是数字）。 */
+        private const val NLINK_SUFFIX = ".nlink"
         /** dpkg 用「写 -new → 链接成 -old → 改名」更新的数据库文件。 */
         private val DB_FILES = listOf(STATUS, "diversions", "statoverride", "available")
         private val CONFIGURE_STATES = setOf("unpacked", "half-configured", "triggers-awaited", "triggers-pending")

@@ -80,6 +80,20 @@ class AnttyOverlayTest {
         assertTrue("apt update && apt install -y" in p)
         // /etc/profile 会重设 PATH，这里把 /.antty/bin 补回最前
         assertTrue("PATH=\"/.antty/bin:\$PATH\"" in p)
+        assertTrue("PATH=\"\$HOME/.local/bin:\$PATH\"" in p)
+    }
+
+    @Test fun profilePathOrder() {
+        // 照 Debian 的 /etc/profile 先把 PATH 重设成标准值，再读片段：/.antty/bin 最前，~/.local/bin 其次，读两次不重复
+        val f = kotlin.io.path.createTempFile("profile", ".sh").toFile()
+        try {
+            f.writeText(AnttyOverlay.profile("apt"))
+            val out = ProcessBuilder("sh", "-c", "PATH=/usr/bin:/bin; HOME=/root; . \"\$1\"; . \"\$1\"; printf %s \"\$PATH\"", "sh", f.path)
+                .redirectErrorStream(true).start().run { inputStream.bufferedReader().readText().also { waitFor() } }
+            assertEquals("/.antty/bin:/root/.local/bin:/usr/bin:/bin", out)
+        } finally {
+            f.delete()
+        }
     }
 
     @Test fun profileWithoutKnownPackageManager() {

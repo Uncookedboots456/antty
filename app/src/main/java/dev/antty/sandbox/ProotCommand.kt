@@ -17,8 +17,15 @@ import kotlin.math.abs
  */
 object ProotCommand {
     /** /.antty/bin 在最前：su、adb 先找到转给桥接的小脚本（见 [AnttyOverlay]）。 */
-    const val PATH = "${AnttyOverlay.GUEST_BIN}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
     const val HOME = "/root"
+    /** 用户自己装的命令（Claude Code、agy 的官方安装器都装到这里）；Debian 的 skel .profile 也把它放在系统目录前面。 */
+    const val USER_BIN = "$HOME/.local/bin"
+    const val PATH = "${AnttyOverlay.GUEST_BIN}:$USER_BIN:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    /**
+     * 登录 shell 前先把 umask 设成 022：App 进程的 umask 是 0077，会一路继承下去，下载、npm 装的文件都成了 0600 / 0700。
+     * 放在启动这一步而不是 profile 里：zsh、fish 不读 /etc/profile，Agent 起的子进程也都继承这里的值。
+     */
+    const val UMASK = "022"
     /** 环境里看到的设置目录，和 SettingsStore.ENV_CONFIG_DIR 一致。 */
     const val CONFIG_DIR = "$HOME/.config/antty"
 
@@ -78,8 +85,8 @@ object ProotCommand {
             // 普通设置（外观、终端、键盘）绑进来，人可以在终端里改；审批相关的设置在 App 私有目录，不绑
             addAll(listOf("-b", "${dirs.config.path}:$CONFIG_DIR"))
             addAll(listOf("-w", HOME))
-            add(shell)
-            add("-l")
+            // sh 设好 umask 后 exec 成登录 shell（进程还是同一个）；$0 是 [shell]
+            addAll(listOf("/bin/sh", "-c", "umask $UMASK; exec \"\$0\" -l", shell))
         }.toTypedArray()
 
     /**
