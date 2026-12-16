@@ -153,7 +153,8 @@ class SessionManager private constructor(context: Context) {
     private fun doctor(env: EnvDirs): EnvDoctor {
         // PRoot 在假硬链接里写宿主上的绝对路径：现在的位置，加上迁移之前的 files/sandbox/rootfs（改写漏掉的也认得）
         val hostRoots = listOf(env.rootfs.path) + hostPaths("files/envs/${env.id}/rootfs") + hostPaths(LEGACY_ROOTFS)
-        return EnvDoctor(env.rootfs.toPath(), hostRoots)
+        // 改写链接时用规范路径（PRoot 自己写的那种）
+        return EnvDoctor(env.rootfs.toPath(), hostRoots, linkRoot = EnvStore.hostRoot(env.rootfs))
     }
 
     /** 检查默认环境（后台线程，只读）。正在查或正在修时不重复起。环境没装好时什么也不做。 */

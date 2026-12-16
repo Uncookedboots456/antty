@@ -61,8 +61,13 @@ class Doctor(
             val r = facts.dpkg()
             when {
                 r == null -> Result(e.id, INFO, "Not checked")
+                // dpkg / apt 正在运行时包的状态可能只是还在装，结果不准：只提醒，不当成损坏
+                r.busy && r.damagedEnv -> Result(e.id, WARN,
+                    "dpkg or apt is running, so the package check is not reliable right now; run antty doctor again when it has finished")
                 r.damagedEnv -> fail(e, "Package database or package files are damaged " +
-                    "(${r.dbFiles.size} database files, ${r.brokenLinks.size} broken links, ${r.unconfigured.size} unconfigured, ${r.damaged.size} packages)")
+                    "(${r.dbFiles.size} database files, ${r.brokenLinks.size + r.relinkable.size} broken links, " +
+                    "${r.unconfigured.size} unconfigured, ${r.damaged.size} packages" +
+                    (if (r.journalPending) ", interrupted dpkg run" else "") + ")")
                 else -> ok(e, "Package database is intact")
             }
         }

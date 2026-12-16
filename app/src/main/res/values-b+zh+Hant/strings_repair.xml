@@ -105,4 +105,13 @@
     <plurals name="repair_done_orphans">
         <item quantity="other">已刪除 %1$d 個沒人使用的 .l2s 檔案</item>
     </plurals>
+    <string name="repair_sum_journal">有中斷的安裝</string>
+    <string name="repair_fix_configure_journal">dpkg --configure -a（有安裝被中斷）</string>
+    <plurals name="repair_fix_relink">
+        <item quantity="other">重新指向 %1$d 個搬了家的連結</item>
+    </plurals>
+    <plurals name="repair_done_relink">
+        <item quantity="other">已重新指向 %1$d 個連結</item>
+    </plurals>
+    <string name="repair_step_relink">重新指向搬了家的連結</string>
 </resources>

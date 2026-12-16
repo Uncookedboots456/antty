@@ -118,4 +118,15 @@
         <item quantity="one">Deleted %1$d unused .l2s file</item>
         <item quantity="other">Deleted %1$d unused .l2s files</item>
     </plurals>
+    <string name="repair_sum_journal">Interrupted install</string>
+    <string name="repair_fix_configure_journal">dpkg --configure -a (an install was interrupted)</string>
+    <plurals name="repair_fix_relink">
+        <item quantity="one">Re-point %1$d moved link</item>
+        <item quantity="other">Re-point %1$d moved links</item>
+    </plurals>
+    <plurals name="repair_done_relink">
+        <item quantity="one">Re-pointed %1$d link</item>
+        <item quantity="other">Re-pointed %1$d links</item>
+    </plurals>
+    <string name="repair_step_relink">re-point moved links</string>
 </resources>

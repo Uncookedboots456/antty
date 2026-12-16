@@ -50,7 +50,10 @@ internal fun SettingsActivity.issueSummary(r: EnvDoctor.Report): String = buildL
     if (r.dbFiles.isNotEmpty()) add(getString(R.string.repair_sum_db))
     if (r.damaged.isNotEmpty()) add(plural(R.plurals.repair_sum_damaged, r.damaged.size))
     if (r.unconfigured.isNotEmpty()) add(plural(R.plurals.repair_sum_unconfigured, r.unconfigured.size))
-    if (r.brokenLinks.isNotEmpty()) add(plural(R.plurals.repair_sum_links, r.brokenLinks.size))
+    // 搬过家的链接对程序来说也是断的，一起数
+    val links = r.brokenLinks.size + r.relinkable.size
+    if (links > 0) add(plural(R.plurals.repair_sum_links, links))
+    if (r.journalPending) add(getString(R.string.repair_sum_journal))
     if (r.leftoverTmp.isNotEmpty() || r.orphans.isNotEmpty()) add(getString(R.string.repair_sum_leftovers))
 }.joinToString(getString(R.string.repair_sep_clause))
 
@@ -58,8 +61,8 @@ internal fun SettingsActivity.issueSummary(r: EnvDoctor.Report): String = buildL
 private fun fixesOf(r: EnvDoctor.Report): List<Fix> = buildList {
     if (r.dbFiles.any { it.restoreFrom != null }) add(Fix.DB)
     if (r.damaged.isNotEmpty()) add(Fix.REINSTALL)
-    if (r.unconfigured.isNotEmpty() || Fix.DB in this) add(Fix.CONFIGURE)
-    if (r.brokenLinks.isNotEmpty()) add(Fix.LINKS)
+    if (r.unconfigured.isNotEmpty() || r.journalPending || Fix.DB in this) add(Fix.CONFIGURE)
+    if (r.brokenLinks.isNotEmpty() || r.relinkable.isNotEmpty()) add(Fix.LINKS)
     if (r.leftoverTmp.isNotEmpty() || r.orphans.isNotEmpty()) add(Fix.TMP)
 }
 
@@ -130,11 +133,18 @@ internal fun SettingsActivity.buildRepair(body: LinearLayout) {
                         getString(R.string.repair_fix_db_sub, it.path, it.restoreFrom!!.substringAfterLast('/'))
                     }
                 Fix.REINSTALL -> getString(R.string.repair_fix_reinstall) to
-                    getString(R.string.repair_fix_reinstall_sub, sample(report.damaged.keys))
-                Fix.CONFIGURE -> getString(R.string.repair_fix_configure) to
-                    if (report.unconfigured.isEmpty()) getString(R.string.repair_fix_configure_after_db)
-                    else getString(R.string.repair_fix_configure_list, sample(report.unconfigured))
-                Fix.LINKS -> resources.getQuantityString(R.plurals.repair_fix_links, report.brokenLinks.size, report.brokenLinks.size) to null
+                    getString(R.string.repair_fix_reinstall_sub, sample(
+                        (report.damaged.keys - report.removeWanted).ifEmpty { report.removeWanted }))
+                Fix.CONFIGURE -> getString(R.string.repair_fix_configure) to when {
+                    report.unconfigured.isNotEmpty() -> getString(R.string.repair_fix_configure_list, sample(report.unconfigured))
+                    report.journalPending && report.dbFiles.none { it.restoreFrom != null } -> getString(R.string.repair_fix_configure_journal)
+                    else -> getString(R.string.repair_fix_configure_after_db)
+                }
+                // 断掉的删掉，搬过家的改指到新位置；两样都有时标题说删除，说明里补一句改指
+                Fix.LINKS -> if (report.brokenLinks.isNotEmpty())
+                    resources.getQuantityString(R.plurals.repair_fix_links, report.brokenLinks.size, report.brokenLinks.size) to
+                        report.relinkable.size.takeIf { it > 0 }?.let { resources.getQuantityString(R.plurals.repair_fix_relink, it, it) }
+                else resources.getQuantityString(R.plurals.repair_fix_relink, report.relinkable.size, report.relinkable.size) to null
                 Fix.TMP -> (if (report.orphanBytes >= 1024) getString(R.string.repair_fix_tmp_size, formatBytes(report.orphanBytes))
                     else getString(R.string.repair_fix_tmp)) to buildList {
                     if (report.leftoverTmp.isNotEmpty()) add(resources.getQuantityString(R.plurals.repair_tmp_old, report.leftoverTmp.size, report.leftoverTmp.size))
@@ -206,7 +216,10 @@ private fun SettingsActivity.confirmRepair(report: EnvDoctor.Report, fixes: Set<
     // 宿主上要做的，按勾选的项说（重装前也要删掉那些包里断掉的文件）
     val host = buildList {
         if (Fix.DB in fixes) add(getString(R.string.repair_step_db))
-        if (Fix.LINKS in fixes || Fix.REINSTALL in fixes) add(getString(R.string.repair_step_links))
+        if (Fix.LINKS in fixes && report.relinkable.isNotEmpty()) add(getString(R.string.repair_step_relink))
+        // 只有搬过家的链接时什么都不删；重装前删的是受损包里断掉的文件
+        if ((Fix.LINKS in fixes && report.brokenLinks.isNotEmpty()) ||
+            (Fix.REINSTALL in fixes && report.damaged.values.any { it.isNotEmpty() })) add(getString(R.string.repair_step_links))
         if (Fix.TMP in fixes) add(getString(R.string.repair_step_tmp))
     }
     val terminal = fixes.any { it == Fix.CONFIGURE || it == Fix.REINSTALL }
@@ -248,6 +261,7 @@ private fun SettingsActivity.confirmRepair(report: EnvDoctor.Report, fixes: Set<
 private fun SettingsActivity.doneText(d: EnvDoctor.Done): String = when (d) {
     is EnvDoctor.Done.RestoredDb -> getString(R.string.repair_done_restored, d.from, d.path)
     is EnvDoctor.Done.RemovedLinks -> resources.getQuantityString(R.plurals.repair_done_links, d.count, d.count)
+    is EnvDoctor.Done.Repointed -> resources.getQuantityString(R.plurals.repair_done_relink, d.count, d.count)
     is EnvDoctor.Done.RemovedTmp -> resources.getQuantityString(R.plurals.repair_done_tmp, d.count, d.count)
     is EnvDoctor.Done.RemovedOrphans -> resources.getQuantityString(R.plurals.repair_done_orphans, d.count, d.count)
 }

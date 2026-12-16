@@ -10,11 +10,16 @@
 
 ### 0.1 内置 Debian 13.8 (`trixie`) arm64 slim 资产基线
 
+> **2026-12-16 更新（`debian-13.8-2`，推荐版 rootfs）**：在下表的 slim 基础上加装了 `ca-certificates`、`curl`、`unzip`（连依赖共 26 个包，
+> 来自 snapshot.debian.org `20261123T000000Z`，版本逐个钉在 `rootfs.lock` 的 `added` 行），`rootfs.tar.xz` 变为 `21,066,080` B，
+> 解开后约 `122 MB`，共 104 个包。下表其余数字仍是 `debian-13.8-1`（纯 slim）的实查值；「缺 `ca-certificates`」类用例只适用于
+> `13.8-2` 之前建的环境，新环境要先 `apt purge ca-certificates` 再测。
+
 数据实查自 `app/src/main/assets/runtime/rootfs.tar.xz`、`tools/sandbox/rootfs.lock`、`tools/sandbox/build-rootfs.sh` 及 `RootfsInstaller.kt`：
 
 | 基线维度 | 实查指标与内容 | 源码 / 资产依据与口径说明 |
 |---|---|---|
-| **发行版与版本标记** | Debian GNU/Linux 13 (`trixie`) `13.8` (`arm64` / `aarch64`，`glibc 2.41`)；`BUNDLED_VERSION = "debian-13.8-1"` | `./usr/lib/os-release`、`./etc/debian_version`、`RootfsInstaller.kt:246` |
+| **发行版与版本标记** | Debian GNU/Linux 13 (`trixie`) `13.8` (`arm64` / `aarch64`，`glibc 2.41`)；`BUNDLED_VERSION = "debian-13.8-2"`（`-1` 是纯 slim） | `./usr/lib/os-release`、`./etc/debian_version`、`RootfsInstaller.kt:246` |
 | **镜像来源与锁校验** | `debuerreotype/docker-debian-artifacts` 分支 `dist-arm64v8`，路径 `trixie/slim/oci`（commit `657d5664...`，layer `sha256:48fb0092...`，epoch `1795392000`） | `tools/sandbox/rootfs.lock`、`tools/sandbox/build-rootfs.sh` |
 | **归档与解压体量** | `rootfs.tar.xz` 压缩包 **`17,091,456` B**（约 `16.3 MiB` / `17 MB`）；解压普通文件字节合计 **`100,637,052` B**（表观 **`96.0 MiB`**），ext4/f2fs 磁盘实际占用 **`du -sh` 约 `105 MB`** | 文件资产与 `build/rootfs/tree` 实测（升级/安装空间预检建议至少留 ≥ `150 MB`） |
 | **tar 条目与目录统计** | 总条目 **`3,264`**（`2,676` 普通文件、`414` 目录、`173` 符号链接、`1` 条 tar 硬链接 `./usr/bin/perl5.40.1 -> ./usr/bin/perl`）；`/usr/bin`+`/usr/sbin` 可执行条目 **`334`**；`/usr/share/man/` 文件数 **`0`** | `tar -tJf rootfs.tar.xz` |
@@ -31,7 +36,7 @@
 | `bash` / `dash` / `sh` | **预装** | `/usr/bin/{bash,dash,sh}`（`/bin -> usr/bin`） | 交互登录为 `bash -l`；`/bin/sh -> dash` 不支持 bashism |
 | 文件与归档：`ls`、`cp`、`mv`、`rm`、`ln`、`chmod`、`chown`、`stat`、`mkfifo`、`mknod`、`mktemp`、`find`、`xargs`、`tar`、`gzip`、`diff`、`cmp` | **预装** | `coreutils` 9.7、`findutils` 4.10、`tar` 1.35、`gzip` 1.13、`diffutils` 3.10 | `ln` 经 `link2symlink` 模拟；`mknod` 建设备受限；`tar` 仅支持 `.tar`/`.tar.gz` |
 | `zless` | **预装但损坏** | `/usr/bin/zless`（`gzip`） | 脚本末尾 `exec less`，未装 `less` 时必报 `not found`（退出 `127`） |
-| `xz` / `bzip2` / `zstd` / `unzip` / `patch` / `file` | **缺失** | 需 `apt install xz-utils bzip2 zstd unzip patch file` | `.tar.xz`/`.tar.bz2`/`.tar.zst` 开箱解压失败；`command_not_found_handle` 对 `xz` 报不存在包名 |
+| `xz` / `bzip2` / `zstd` / `unzip` / `patch` / `file` | **`unzip` 自 `13.8-2` 预装**；其余缺失 | 需 `apt install xz-utils bzip2 zstd unzip patch file` | `.tar.xz`/`.tar.bz2`/`.tar.zst` 开箱解压失败；`command_not_found_handle` 对 `xz` 报不存在包名 |
 | 文本与分页：`grep`/`sed`/`awk`(`mawk`)/`sort`/`uniq`/`cut`/`tr`/`wc`/`iconv`/`more`/`pager` | **预装** | `mawk`、`libc-bin`、`/usr/bin/pager -> /bin/more` | `awk` 非 `gawk`（不支持 `gensub`/`asort`）；`pager` 为 `more` 而非 `less` |
 | `less` / `vi` / `vim` / `nano` / `ed` | **缺失** | 需 `apt install less vim nano` | **阻塞设置页「打开配置文件」**（`OPEN_CONFIG_COMMAND` 落到 `vi` 报错） |
 | `ps`/`top`/`free`/`uptime`/`pkill`/`pgrep`/`killall`/`/usr/bin/kill` | **缺失** | 需 `apt install procps`（及 `psmisc`） | 仅 shell 内建 `kill` 可用，`env kill`/`xargs kill` 报 `ENOENT`；`ps` 仅见同 UID 进程 |
@@ -39,8 +44,8 @@
 | `perl-base`（`Socket`/`POSIX`/`Fcntl`） | **预装** | `/usr/bin/perl` 5.40.1（无 `Term::ReadLine`） | 可离线跑底层探针；注意 `perl` 与 `glibc` 的 locale 回退机制不同 |
 | `terminfo` 与 `Locale` | **部分预装** | `/usr/share/terminfo/` 含 `xterm-256color` 等；`/usr/lib/locale/` 仅 `C.utf8` | **无 `xterm-ghostty`**；无 `locales`、`en_US.UTF-8`、`zh_CN.UTF-8`；无 `/etc/inputrc` |
 | `man-db` / `/usr/share/man/*` | **缺失** | `docker` dpkg 配置排除了 `man`/`doc`/`locale` | 装 `man-db` 后已装包仍无手册页 |
-| `ca-certificates` / `netbase` (`/etc/services`, `/etc/protocols`) | **缺失** | 需 `apt install ca-certificates netbase` | **P0 阻塞全生态 HTTPS/TLS 校验**；缺 `netbase` 导致 `getservbyname`/`getent services` 失败 |
-| `curl`/`wget`/`openssl`/`ping`/`ip`/`ss`/`dig`/`nc`/`ssh` | **缺失** | 需分别 `apt install` 对应包 | 开箱无任何网络下载、探测与 SSH 客户端工具 |
+| `ca-certificates` / `netbase` (`/etc/services`, `/etc/protocols`) | **`ca-certificates` 自 `13.8-2` 预装**；`netbase` 缺失 | 需 `apt install ca-certificates netbase` | **P0 阻塞全生态 HTTPS/TLS 校验**；缺 `netbase` 导致 `getservbyname`/`getent services` 失败 |
+| `curl`/`wget`/`openssl`/`ping`/`ip`/`ss`/`dig`/`nc`/`ssh` | **`curl`、`openssl` 自 `13.8-2` 预装**；其余缺失 | 需分别 `apt install` 对应包 | 开箱无任何网络下载、探测与 SSH 客户端工具 |
 | `git` / `python3` / `nodejs` / `gcc` / `make` / `tmux` / `htop` | **缺失** | 需 `apt install` | 运行开发/Agent 用例前按前置条件安装 |
 | `antty` / `su` / `adb` | **注入/转移** | `/usr/local/bin/antty`（绑定 `libantty.so`）；`/usr/bin/{su,adb}` + `dpkg-divert` `.distrib` | 容器内永远无真 root；`su` 走桥接审批，`adb` 在 v0.1.1 未实现 |
 
@@ -84,6 +89,18 @@
 > - **补丁 `0015` 后复测通过**：`AGT-13`（并发 link + unlink + chmod 5 轮 × 400 次 0 失败；`npm install -g` 清缓存连装两次成功）、`AGT-14`（`bun install` 默认后端装 67 个包、重装 3 次成功；`find -type f` 列出硬链接）、`AGT-15`（`umask` 为 `0022`；三个官方安装器装完后 `claude` / `agy` / `pi` 直接能用，TUI 正常；agy 在 39 位虚拟地址的内核上能跑）、`FS-08`、`PKG-04`（`dpkg --audit` 干净，新旧两种假硬链接布局并存）。
 > - **`AGT-10` 通过**（pi 1.10.0，独立 Node 22）：read `~/AGENTS.md` → write / edit `/tmp/antty-pi-test.txt` → bash；`su -c id` 得 `75` 后 pi 自己执行 `antty wait`，批准后得 `0`；`adb shell getprop …` 拒绝后得 `77`，pi 按提示不重试。pi 能覆盖 Agent 侧的验收，Claude Code、agy 只验到安装和启动。
 > - **仍然存在**：`git fsck` 把对象目录里假硬链接的内部文件报成 `bad sha1 file`；`linkat(fd, "", AT_EMPTY_PATH)` 是 `ENOENT`（6.10 之前的内核上普通用户本来如此）；Debian trixie 的 Node 是 20，pi 等要求 Node 22 的工具要用它们自己的安装器。
+
+### 0.6 2026-12-16 推荐版 rootfs 与「环境检查与修复」误报排查（一加平板 OPD2413 / Android 16）
+
+> - **构建**：`build-rootfs.sh` 在 `unshare -r -m -p` + chroot（qemu-aarch64 binfmt）里从 snapshot 装包，装完还原软件源、删掉索引 / 缓存 / 日志；
+>   两次构建 SHA-256 相同（`9ad53a6b…`），包里没有构建残留，时间戳统一为快照时刻。
+> - **真机**：设置 ›「有新版本」→「用 debian-13.8-2 重建」后 `/root`（pi、Claude Code、agy、bun）保留；`curl https://deb.debian.org` 不用先装包就是 `200`、证书校验 `0`；
+>   `~/AGENTS.md` 写「Preinstalled: ca-certificates, curl and unzip」；`antty doctor` 全部 ok。
+> - **修复页误报（已修）**：bun 按目录内容逐个建硬链接，`getdents` 能看到缓存目录里的 `.l2s.X0001` 和 `.l2s.X0001.data`，于是 node_modules 里多出一批名字像 `.l2s.*`、
+>   实际是同一组的又一个名字的假硬链接；EnvDoctor 只看名字，把 7460 个报成「没人用的 .l2s 文件」，修复会在宿主上直接删掉它们（`.nlink` 计数从此偏大）。
+>   现在按链接目标区分 PRoot 自己的文件和复制出来的名字，同一个环境复查「没有发现问题」。另外这一轮还修了：符号链接 / FIFO 的硬链接被当成断链、目录搬家后删掉还能找回的内容、
+>   dpkg 在跑时 `antty doctor` 报 FAIL、旧报告让修复覆盖已经好了的 `status`、重装失败仍打印「Repair complete」、期望删除的包被重装、`/var/lib/dpkg/updates` 里中断的日志没报。
+> - **仍然存在**：PRoot 的 `getdents` 只藏了 `.nlink`，中间链接和内容文件仍然可见，所以 bun 这类程序会把它们也复制一份（无害，只多出几个名字）；有大量 node_modules 时检查要半分钟左右。
 
 ---
 
@@ -132,7 +149,7 @@
 | **BUG-P0-03** | **同 UID `/proc` 全暴露 + 未拦 `process_vm_readv/writev` + 未禁 `DUMPABLE`** | `ProotCommand.kt:51`；`enter.c:128, 614-621`；`seccomp.c:331-432`；`cli.c:454-588`；`BridgeServer.kt:63` | 多会话同 UID 可读 `/proc/<pidA>/environ` 窃取 `ANTTY_TOKEN` 并冒充复用授权；内核未禁止容器进程向 `proot` 发 `process_vm_writev`（在已永久授 KernelSU root 的设备上存在绕过 `BridgeServer` 的潜在逃逸面）。 | `SEC-09`, `SEC-10` |
 | **BUG-P0-04** | **PRoot 5.4.0 完全缺失 `clone3` (435) 支持** | `sysnums-arm64.h:268-274`；`tracee.c:386-406`（`L404-405`）；`proot-0002` | 完全依赖宿主 Android seccomp 恰好 trap `clone3` 转 `-ENOSYS`；若 Android 14–17 或 OEM 内核放行 `clone3`，`new_child` 中 `clone_flags` 退化为 `0`，把线程误当进程深拷贝 `heap`/`fs` 导致多线程崩溃。 | `AND-09` |
 | **BUG-P0-05** | **静态硬编码 DNS (`1.1.1.1`/`8.8.8.8`) 且不传系统代理** | `RootfsInstaller.kt:193`；`ProotCommand.kt:67-93` | 不读取宿主 `LinkProperties.dnsServers`，屏蔽 53 端口公共 DNS、严格私有 DNS (DoT 853)、VPN Split-DNS 及纯 IPv6+DNS64 网络下全网解析超时失败。 | `NET-01~04`, `CMD-22` |
-| **BUG-P0-06** | **缺失 `ca-certificates` 阻塞全生态 HTTPS 与非默认源** | `rootfs.tar.xz` 无 `/etc/ssl`；`EnvDoc.kt:37` 仅文本提示 | 默认 `debian.sources` 走 HTTP 可更新，但用户切 HTTPS 源或使用 `curl`/`node`/`uv`/`git`/`pi` 访问 LLM API 时全部 TLS 校验失败。 | `PKG-03`, `CMD-23`, `AGT-01` |
+| **BUG-P0-06** | **缺失 `ca-certificates` 阻塞全生态 HTTPS 与非默认源**（**`13.8-2` 已修**：推荐版 rootfs 预装；老环境由 `antty doctor` 的 `ca-certificates` 检查提示） | `rootfs.tar.xz` 无 `/etc/ssl`；`EnvDoc.kt:37` 仅文本提示 | 默认 `debian.sources` 走 HTTP 可更新，但用户切 HTTPS 源或使用 `curl`/`node`/`uv`/`git`/`pi` 访问 LLM API 时全部 TLS 校验失败。 | `PKG-03`, `CMD-23`, `AGT-01` |
 | **BUG-P0-07** | **`libtermux.so` 仅 4 KB 对齐且段权限冲突** | `app-debug.apk` `readelf -lW`；`Settings.kt:56` | 其余 4 个原生库均 `0x4000` (16 KB) 对齐，唯独默认启用的经典引擎 `libtermux.so` 为 `0x1000`（`R E` `0x0..0x1aa8` 与 `RW` `0x2cd0..0x3000` 同页冲突），阻塞纯 16 KB 页设备与商店合规。 | `AND-10` |
 | **BUG-P0-08** | **Android 12+ Phantom Process Killer (32 子进程上限)** | 系统限制（非 Root 真机需实测） | 每个会话至少占 2 个进程；编译（`cargo`/`make -j`）或并发 Agent 极易越过 32 上限，触发 PPK 强杀 `proot` 并由 `0001` `EXITKILL` 连坐整会话闪退。 | `AND-07`, `AGT-05` |
 | **BUG-P0-09** | **新引擎 `pty.rs` 未清除 `IXON`/`IXOFF` 流控标志** | `pty.rs:100, 118-122`（对比 `libtermux.so` `and $0xffffabff; or $0x4000`） | 内核 `openpty` 默认开启 `IXON (0x0400)`；新引擎按 `Ctrl+S` 会立刻冻结全部 PTY 输出直到按 `Ctrl+Q` 才恢复。 | `TTY-01`, `TTY-02` |
