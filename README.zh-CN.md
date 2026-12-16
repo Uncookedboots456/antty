@@ -142,6 +142,7 @@ antty --json info                    # 机器可读的回复
 - [x] Root helper、`adb` 门面、按「命令 + 子命令」分风险
 - [x] 环境和 App 进程隔离
 - [x] `antty doctor` 和适配知识库
+- [x] Agent 工具链：npm、`bun install` 能用，Claude Code / agy / pi 的官方安装器装完就能用
 - [ ] Shizuku（没有 Root 时的 adb）
 - [ ] 前缀规则和 MCP 适配（`antty mcp`）
 - [ ] 导入其他发行版（tar、OCI 镜像、签名的发行版目录）

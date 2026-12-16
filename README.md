@@ -147,6 +147,7 @@ separately in `ANTTY_USER_LANG`.
 - [x] Root helper, `adb` facade, risk levels per command and subcommand
 - [x] Environment isolation from the app process
 - [x] `antty doctor` and a compatibility knowledge base
+- [x] Agent toolchains: npm and `bun install` work, the official Claude Code / agy / pi installers work out of the box
 - [ ] Shizuku (adb without root)
 - [ ] Prefix rules and an MCP adapter (`antty mcp`)
 - [ ] Import other distributions (tar, OCI images, a signed catalog)

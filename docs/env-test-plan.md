@@ -77,6 +77,14 @@
 >   - 已验证通过：`TTY-01`（新引擎 `stty -a` 为 `-ixon -ixoff iutf8`，`Ctrl+S` 收到 `0x13` 不冻结）、`LOC-05`（锁定 `⇧` 下 `Esc`=`0x1b`、`↵`=`0x0d` 执行正常）、`AND-09`（`clone3` 返回 `ENOSYS (38)`，16 线程并发通过）、`FS-09`（depth 1–4 `perl lstat` 全部 `0:0`）、`proot-0008` 下 `apt-get install/purge ed` `dpkg` 备份回归无 `Illegal seek` / `status` 清空；
 >   - 安全权衡与残余项：`proot-0007` 已禁止读取 `proot` 进程 `/proc/<pid>/maps|mem` 并拦截 `process_vm_readv/writev`（返回 `-EPERM`，**副作用**：依赖跨进程内存采样的调试/剖析工具如 `py-spy` 将不可用，属可接受的安全权衡）；但同容器跨会话读取 `/proc/<其他会话pid>/environ`（`ANTTY_TOKEN`）仍待产品拍板是否在 PRoot 层屏蔽非本会话树 `/proc/<pid>`。
 
+
+### 0.5 2026-12-16 Agent 工具链真机实测（一加平板 OPD2413 / Android 16 / 内核 5.10 / `882ddab`）
+
+> - **补丁 `0015` 前发现**：npm（Debian 的 9.2 / Node 20）偶发 `ENOENT: rename … _cacache`，根因是 link2symlink 每次 link / unlink 都给内容文件改名，和别的线程的 `chmod` 撞上；`bun install` 默认后端全部 `EINVAL`，根因是假硬链接在 `getdents` 里是 `DT_LNK`、`lstat` 却是普通文件；环境 `umask` 是 `0077`；Claude Code、agy 装在 `~/.local/bin`，不在 PATH。
+> - **补丁 `0015` 后复测通过**：`AGT-13`（并发 link + unlink + chmod 5 轮 × 400 次 0 失败；`npm install -g` 清缓存连装两次成功）、`AGT-14`（`bun install` 默认后端装 67 个包、重装 3 次成功；`find -type f` 列出硬链接）、`AGT-15`（`umask` 为 `0022`；三个官方安装器装完后 `claude` / `agy` / `pi` 直接能用，TUI 正常；agy 在 39 位虚拟地址的内核上能跑）、`FS-08`、`PKG-04`（`dpkg --audit` 干净，新旧两种假硬链接布局并存）。
+> - **`AGT-10` 通过**（pi 1.10.0，独立 Node 22）：read `~/AGENTS.md` → write / edit `/tmp/antty-pi-test.txt` → bash；`su -c id` 得 `75` 后 pi 自己执行 `antty wait`，批准后得 `0`；`adb shell getprop …` 拒绝后得 `77`，pi 按提示不重试。pi 能覆盖 Agent 侧的验收，Claude Code、agy 只验到安装和启动。
+> - **仍然存在**：`git fsck` 把对象目录里假硬链接的内部文件报成 `bad sha1 file`；`linkat(fd, "", AT_EMPTY_PATH)` 是 `ENOENT`（6.10 之前的内核上普通用户本来如此）；Debian trixie 的 Node 是 20，pi 等要求 Node 22 的工具要用它们自己的安装器。
+
 ---
 
 ## 1. 执行路线图与测试前置准备
