@@ -1,8 +1,36 @@
-# Debian 13 (trixie) slim arm64 的根文件系统，由 tools/sandbox/build-rootfs.sh 写入，请连同提交。
-# 来源：https://github.com/debuerreotype/docker-debian-artifacts 分支 dist-arm64v8 的 trixie/slim/oci
+# Debian 13 (trixie) slim arm64 的根文件系统 + antty 推荐版加装的包，由 tools/sandbox/build-rootfs.sh 写入，请连同提交。
+# 来源：https://github.com/debuerreotype/docker-debian-artifacts 分支 dist-arm64v8 的 trixie/slim/oci；加装的包来自 snapshot.debian.org 的 snapshot 时刻
 repo debuerreotype/docker-debian-artifacts
 path trixie/slim
 commit 657d5664bd8e7d6833fa48225b8110774cc17666
 layer sha256:48fb00926fe468d83ca04ee6775f36350d17e0f328dfcb03aadb5de0c52ae3f6
 debian_version 13.8
 debuerreotype-epoch 1795392000
+snapshot 20261123T000000Z
+packages ca-certificates curl unzip
+added ca-certificates 20250419+deb13u1 all
+added curl 8.14.1-2+deb13u7 arm64
+added libbrotli1 1.1.0-2+deb13u1 arm64
+added libcom-err2 1.47.2-3+b12 arm64
+added libcurl4t64 8.14.1-2+deb13u7 arm64
+added libffi8 3.4.8-2 arm64
+added libgnutls30t64 3.8.9-3+deb13u4 arm64
+added libgssapi-krb5-2 1.21.3-5+deb13u2 arm64
+added libidn2-0 2.3.8-2 arm64
+added libk5crypto3 1.21.3-5+deb13u2 arm64
+added libkeyutils1 1.6.3-6 arm64
+added libkrb5-3 1.21.3-5+deb13u2 arm64
+added libkrb5support0 1.21.3-5+deb13u2 arm64
+added libldap2 2.6.10+dfsg-1 arm64
+added libnghttp2-14 1.64.0-1.1+deb13u2 arm64
+added libnghttp3-9 1.8.0-1 arm64
+added libp11-kit0 0.25.5-3 arm64
+added libpsl5t64 0.21.2-1.1+b1 arm64
+added librtmp1 2.4+20151223.gitfa8646d.1-2+b5 arm64
+added libsasl2-2 2.1.28+dfsg1-9 arm64
+added libsasl2-modules-db 2.1.28+dfsg1-9 arm64
+added libssh2-1t64 1.11.1-1+deb13u2 arm64
+added libtasn1-6 4.20.0-2+deb13u1 arm64
+added libunistring5 1.3-2 arm64
+added openssl 3.5.9-1~deb13u1 arm64
+added unzip 6.0-29+deb13u1 arm64

@@ -14,8 +14,8 @@ import java.nio.file.Paths
 import java.nio.file.StandardOpenOption
 
 /**
- * 把 APK 里自带的 Debian 13（trixie）slim 根文件系统（assets/runtime/rootfs.tar.xz，
- * 由 tools/sandbox/build-rootfs.sh 从 Debian 官方的 debuerreotype 构建生成）解到一个环境的 rootfs（files/envs/<id>/rootfs）。
+ * 把 APK 里自带的 Debian 13（trixie）根文件系统（assets/runtime/rootfs.tar.xz：Debian 官方 debuerreotype 的 slim
+ * 加装 ca-certificates、curl、unzip 的 antty 推荐版，由 tools/sandbox/build-rootfs.sh 生成）解到一个环境的 rootfs（files/envs/<id>/rootfs）。
  * 运行环境随 APK 发布、离线安装（照 Mika 的思路）。完成后写环境的清单（env.json）。
  *
  * 只在两种时候用：新建环境；用户在设置里点「重置」（App 升级不会自动重装已有环境，见 [EnvStore]）。
@@ -329,7 +329,7 @@ class RootfsInstaller(private val env: EnvDirs) {
          * 格式「发行版-版本-修订号」：第一段用来判断换没换发行版（决定旧主目录搬到哪）。
          * Debian 版本号见 tools/sandbox/rootfs.lock 的 debian_version。
          */
-        const val BUNDLED_VERSION = "debian-13.8-1"
+        const val BUNDLED_VERSION = "debian-13.8-2"
         const val ASSET_PATH = "runtime/rootfs.tar.xz"
 
         /** 同发行版升级前导出的旧已安装包清单文件名（位于新 `/root` 下）。 */

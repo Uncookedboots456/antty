@@ -24,8 +24,32 @@ class EnvDocTest {
         assertTrue(doc, "Debian 13 (trixie, glibc)" in doc)
         assertTrue(doc, "apt update" in doc && "apt install -y python3 nodejs git" in doc)
         assertFalse(doc, "apk add" in doc || "Alpine" in doc || "musl" in doc)
-        // slim 缺的东西说清楚，后面空一行再接「# 桥接」
-        assertTrue(doc, "apt install -y ca-certificates curl vim`)\n\n# Bridge" in doc)
+        // 推荐版自带 curl 等，后面空一行再接「# 桥接」
+        assertTrue(doc, "Preinstalled: ca-certificates, curl and unzip" in doc)
+        assertTrue(doc, "`apt install -y vim`)\n\n# Bridge" in doc)
+        // 老环境（slim）缺什么就写什么
+        val slim = EnvDoc.render(300, ApprovalCenter.Remembered(), missing = listOf("ca-certificates", "curl", "unzip"))
+        assertTrue(slim, "Not installed: ca-certificates, curl, unzip, and no editor" in slim)
+        assertTrue(slim, "apt install -y ca-certificates curl unzip vim`)\n\n# Bridge" in slim)
+    }
+
+    @Test fun basicsFollowTheRootfs() {
+        val env = dev.antty.sandbox.EnvDirs("debian", tmp.newFolder("env2"))
+        val rootfs = env.rootfs.apply { mkdirs() }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val approvals = ApprovalCenter(scope)
+            assertTrue("Not installed: ca-certificates, curl, unzip," in EnvDoc.text(env, approvals))
+            File(rootfs, "usr/bin").mkdirs()
+            File(rootfs, "usr/bin/curl").writeText("")
+            File(rootfs, "usr/bin/unzip").writeText("")
+            assertTrue("Not installed: ca-certificates, and no editor" in EnvDoc.text(env, approvals))
+            File(rootfs, "etc/ssl/certs").mkdirs()
+            File(rootfs, "etc/ssl/certs/ca-certificates.crt").writeText("x")
+            assertTrue("Preinstalled: ca-certificates, curl and unzip" in EnvDoc.text(env, approvals))
+        } finally {
+            scope.cancel()
+        }
     }
 
     @Test fun listsKnownLimitations() {

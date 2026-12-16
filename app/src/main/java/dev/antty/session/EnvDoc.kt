@@ -26,8 +26,29 @@ object EnvDoc {
     fun text(env: EnvDirs, approvals: ApprovalCenter, userLang: String = "en", limitations: List<Compat.Entry> = emptyList()): String {
         val home = runCatching { RootPath.resolve(env.rootfs.toPath(), ProotCommand.HOME) }.getOrNull()
         val oldHome = OLD_HOME.takeIf { home != null && Files.isDirectory(home.resolve(it), NOFOLLOW_LINKS) }?.let { "~/$it" }
-        return render(approvals.timeoutSec, approvals.remembered.value, oldHome, userLang, envId = env.id, limitations = limitations)
+        val missing = BASICS.filter { (_, path) ->
+            !runCatching { Files.isRegularFile(RootPath.resolve(env.rootfs.toPath(), path)) }.getOrDefault(false)
+        }.map { it.first }
+        return render(approvals.timeoutSec, approvals.remembered.value, oldHome, userLang, envId = env.id, limitations = limitations, missing = missing)
     }
+
+    /**
+     * 推荐版 rootfs（tools/sandbox/build-rootfs.sh）自带的几个包 → 判断装没装的文件。老环境是 slim，没有它们；
+     * 用户也可能卸掉。AGENTS.md 按环境里实际有的写。
+     */
+    internal val BASICS = listOf(
+        "ca-certificates" to "/etc/ssl/certs/ca-certificates.crt",
+        "curl" to "/usr/bin/curl",
+        "unzip" to "/usr/bin/unzip",
+    )
+
+    /** [missing] 是 [BASICS] 里没装的包名。 */
+    internal fun basicsLine(missing: List<String>): String =
+        if (missing.isEmpty()) {
+            "Preinstalled: ca-certificates, curl and unzip (enough for `curl -fsSL ... | bash` installers). There is no editor; install one if you need it (for example `apt install -y vim`)"
+        } else {
+            "Not installed: ${missing.joinToString(", ")}, and no editor. Install what you need first (for example `apt install -y ${missing.joinToString(" ")} vim`)"
+        }
 
     /** 语言标签 → 英文语言名（给 Agent 看，固定英文，不进资源）。 */
     internal fun languageName(tag: String): String = when (tag) {
@@ -44,6 +65,7 @@ object EnvDoc {
         userLang: String = "en",
         envId: String = "debian",
         limitations: List<Compat.Entry> = emptyList(),
+        missing: List<String> = emptyList(),
     ): String = """
         |User language: ${languageName(userLang)} ($userLang). Everything antty prints is in English so its meaning stays stable; talk to the user in their language.
         |
@@ -52,7 +74,7 @@ object EnvDoc {
         |Debian 13 (trixie, glibc) on Android · runs under proot · the root you see is fake: processes have no real privileges
         |Environment id: `$envId` (also in `${'$'}ANTTY_ENV`); each environment has its own root filesystem and its own copy of this file
         |Packages: apt (run `apt update` first, then `apt install -y python3 nodejs git`). You are already (fake) root; sudo is not needed and not installed
-        |This is the slim image: no editor, curl or ca-certificates. Install what you need first (for example `apt install -y ca-certificates curl vim`)
+        |${basicsLine(missing)}
         |${oldHomeLine(oldHome)}
         |# Bridge
         |

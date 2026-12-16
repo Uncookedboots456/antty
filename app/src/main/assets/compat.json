@@ -6,7 +6,7 @@
       "category": "network",
       "appliesTo": { "packageManager": ["apt"] },
       "symptom": "HTTPS fails with certificate errors (curl: (60) SSL certificate problem; git: server certificate verification failed)",
-      "cause": "The slim image ships without a CA certificate bundle",
+      "cause": "No CA certificate bundle: environments created before antty bundled ca-certificates (plain Debian slim), or the package was removed",
       "fix": "apt update && apt install -y ca-certificates",
       "check": true
     },
@@ -36,6 +36,14 @@
       "cause": "Hard links are emulated with symlinks (proot --link2symlink); older antty versions could break them",
       "fix": "Ask the user to open Settings › Environments › Check and repair in the antty app",
       "check": true
+    },
+    {
+      "id": "debian-node-20",
+      "category": "package-manager",
+      "appliesTo": { "os": ["debian"] },
+      "symptom": "A tool that needs Node.js 22 or newer (for example pi) fails or refuses to start with the nodejs package from apt",
+      "cause": "Debian 13 ships Node.js 20",
+      "fix": "Use the tool's own installer (it brings its own Node.js), or install Node.js 22+ from nodejs.org or a version manager instead of apt"
     },
     {
       "id": "no-systemd",
