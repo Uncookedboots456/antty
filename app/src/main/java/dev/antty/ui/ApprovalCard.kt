@@ -49,6 +49,7 @@ class ApprovalCard(
         setPadding(dp(12), dp(10), dp(12), dp(10))
         setLineSpacing(0f, 1.25f)
         setTextIsSelectable(true)
+        isVerticalScrollBarEnabled = true
     }
     private val scope = LinearLayout(context).apply { orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
     private val deny = button(context.getString(R.string.common_deny), primary = false)
@@ -197,6 +198,11 @@ class ApprovalCard(
         remember.contentDescription = if (global) context.getString(R.string.approval_remember_global_desc) else context.getString(R.string.approval_remember_session_desc)
     }
 
+    /** 按窗口尺寸调整命令区最大高度（手机横屏等矮窗下避免长命令把按钮顶出屏幕）。 */
+    fun applyMetrics(metrics: LayoutMetrics) {
+        command.maxHeight = dp(metrics.approvalCommandMaxHeightDp)
+    }
+
     /** 键盘导航进入审批卡片时默认聚焦到「拒绝」，防止误触「允许」。 */
     fun focusSafeDefault() {
         deny.requestFocus()
@@ -259,12 +265,15 @@ class ApprovalCard(
         text = label
         isAllCaps = false
         textSize = 15f
+        maxLines = 1
+        // 窄分屏或英文文案（Allow & remember）放不下时自动微缩字号，避免折行撑破按钮高度
+        setAutoSizeTextTypeUniformWithConfiguration(11, 15, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
         minWidth = 0
         minimumWidth = 0
         minHeight = 0
         minimumHeight = 0
         stateListAnimator = null
-        setPadding(dp(4), 0, dp(4), 0)
+        setPadding(dp(6), 0, dp(6), 0)
         if (primary) {
             setTextColor(Palette.ON_PRIMARY)
             typeface = UiType.SEMIBOLD

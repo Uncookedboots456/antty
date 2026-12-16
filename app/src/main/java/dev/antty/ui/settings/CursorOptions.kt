@@ -59,49 +59,64 @@ internal fun SettingsActivity.optionCards(
     tagKey: String = description,
 ) {
     if (showLabel) body.addView(text(description, 12f, Palette.TEXT_3), lp(top = dp(top), start = dp(16)))
-    val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-    cards.forEachIndexed { i, c ->
-        // 选项块（界面 v1.0）：分组底色、圆角 12、不描边；选中 = 2dp 强调色内环 + 右上角的勾；还没做 = 预览半透明、名字变灰
-        val tile = column().apply {
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(6), dp(8), dp(6), dp(10))
-            addView(c.preview(context).apply { if (c.todo) alpha = 0.45f }, lp(MATCH, dp(52)))
-            // 一排五张时卡很窄，系统字号又大的话放不下「下划线」：放不下就缩小字号，不截断
-            addView(text(c.label, 14f, if (c.todo) Palette.TEXT_3 else Palette.TEXT, weight = 500).apply {
-                gravity = Gravity.CENTER
-                maxLines = 1
-                setAutoSizeTextTypeUniformWithConfiguration(9, 14, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
-            }, lp(top = dp(8)))
-            // 说明可以空着（预览已经说清楚的就不写）
-            if (c.caption.isNotEmpty()) addView(text(c.caption, 12f, Palette.TEXT_3).apply {
-                gravity = Gravity.CENTER
-                maxLines = 1
-            }, lp(top = dp(2)))
+    val cols = metrics.optionCardColumns(cards.size)
+    val previewH = dp(metrics.optionPreviewHeightDp(cards.size))
+    val gap = dp(dev.antty.ui.LayoutMetrics.OPTION_CARD_GAP_DP)
+    val inset = dp(dev.antty.ui.LayoutMetrics.OPTION_CARD_INSET_DP)
+    val grid = column()
+    cards.chunked(cols).forEachIndexed { r, line ->
+        val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        for (i in 0 until cols) {
+            val c = line.getOrNull(i)
+            if (c == null) {
+                bar.addView(View(this), lp(0, WRAP, 1f, start = if (i > 0) gap else 0))
+                continue
+            }
+            // 选项块（界面 v1.0）：外圆角 14dp、左/上/右统一内缩 6dp、内预览圆角 8dp（14 - 6 = 8 精确同心）；
+            // 选中勾直径 18dp（半径 9dp）边距 5dp（9 + 5 = 14 圆心重合）
+            val tile = column().apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                setPadding(inset, inset, inset, dp(10))
+                addView(c.preview(context).apply { if (c.todo) alpha = 0.45f }, lp(MATCH, previewH))
+                // 一排五张时卡较窄，系统字号大时放不下「下划线」：放不下就缩小字号，不截断
+                addView(text(c.label, 14f, if (c.todo) Palette.TEXT_3 else Palette.TEXT, weight = 500).apply {
+                    gravity = Gravity.CENTER
+                    maxLines = 1
+                    setAutoSizeTextTypeUniformWithConfiguration(9, 14, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
+                }, lp(top = dp(8)))
+                // 说明可以空着（预览已经说清楚的就不写）
+                if (c.caption.isNotEmpty()) addView(text(c.caption, 12f, Palette.TEXT_3).apply {
+                    gravity = Gravity.CENTER
+                    maxLines = 1
+                    setAutoSizeTextTypeUniformWithConfiguration(9, 12, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
+                }, lp(top = dp(2)))
+            }
+            val card = FrameLayout(this).apply {
+                tag = "opt:$tagKey:${c.id}"
+                isFocusable = true
+                isClickable = true
+                isSelected = c.selected
+                background = pressable(
+                    if (c.selected) rounded(Palette.RAISED, 14f, Palette.ACCENT, strokeDp = 2f) else rounded(Palette.RAISED, 14f),
+                    14f,
+                )
+                contentDescription = getString(R.string.appearance_opt_cd, description, c.label) +
+                    (if (c.caption.isNotEmpty()) getString(R.string.appearance_opt_cd_caption, c.caption) else "") +
+                    if (c.selected) getString(R.string.appearance_opt_cd_selected) else ""
+                addView(tile, FrameLayout.LayoutParams(MATCH, WRAP))
+                if (c.selected) addView(ImageView(context).apply {
+                    setImageDrawable(Icon(Icon.Kind.CHECK, Palette.ON_PRIMARY, dp(12), strokeWidth = 3f))
+                    scaleType = ImageView.ScaleType.CENTER
+                    background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Palette.ACCENT) }
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                }, FrameLayout.LayoutParams(dp(18), dp(18), Gravity.TOP or Gravity.END).apply { topMargin = dp(5); marginEnd = dp(5) })
+                setOnClickListener { if (c.todo) notYet(c.label) else if (!c.selected) c.onClick() }
+            }
+            bar.addView(card, lp(0, WRAP, 1f, start = if (i > 0) gap else 0))
         }
-        val card = FrameLayout(this).apply {
-            tag = "opt:$tagKey:${c.id}"
-            isFocusable = true
-            isClickable = true
-            isSelected = c.selected
-            background = pressable(
-                if (c.selected) rounded(Palette.RAISED, 12f, Palette.ACCENT, strokeDp = 2f) else rounded(Palette.RAISED, 12f),
-                12f,
-            )
-            contentDescription = getString(R.string.appearance_opt_cd, description, c.label) +
-                (if (c.caption.isNotEmpty()) getString(R.string.appearance_opt_cd_caption, c.caption) else "") +
-                if (c.selected) getString(R.string.appearance_opt_cd_selected) else ""
-            addView(tile, FrameLayout.LayoutParams(MATCH, WRAP))
-            if (c.selected) addView(ImageView(context).apply {
-                setImageDrawable(Icon(Icon.Kind.CHECK, Palette.ON_PRIMARY, dp(12), strokeWidth = 3f))
-                scaleType = ImageView.ScaleType.CENTER
-                background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Palette.ACCENT) }
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }, FrameLayout.LayoutParams(dp(18), dp(18), Gravity.TOP or Gravity.END).apply { topMargin = dp(3); marginEnd = dp(3) })
-            setOnClickListener { if (c.todo) notYet(c.label) else if (!c.selected) c.onClick() }
-        }
-        bar.addView(card, lp(0, WRAP, 1f, start = if (i > 0) dp(8) else 0))
+        grid.addView(bar, lp(top = if (r > 0) gap else 0))
     }
-    body.addView(bar, lp(top = dp(if (showLabel) 6 else top)))
+    body.addView(grid, lp(top = dp(if (showLabel) 6 else top)))
 }
 
 /**
@@ -266,9 +281,11 @@ internal class MiniPreview(context: Context, private val look: Look) : View(cont
             is Look.Accent -> {
                 fill.color = Palette.TERMINAL_BG
                 canvas.drawRoundRect(r, 8 * d, 8 * d, fill)
+                val span = minOf(w, h * 2.4f)
+                val ox = (w - span) / 2f
                 // 主按钮
                 val bh = 14 * d
-                r.set(w * 0.12f, (h - bh) / 2, w * 0.52f, (h + bh) / 2)
+                r.set(ox + span * 0.12f, (h - bh) / 2, ox + span * 0.52f, (h + bh) / 2)
                 fill.color = l.color
                 canvas.drawRoundRect(r, bh / 2, bh / 2, fill)
                 fill.color = Themes.blend(l.color, Palette.ON_PRIMARY, 0.75f)
@@ -276,7 +293,7 @@ internal class MiniPreview(context: Context, private val look: Look) : View(cont
                 // 开着的开关
                 val sw = 22 * d
                 val sh = 12 * d
-                r.set(w * 0.88f - sw, (h - sh) / 2, w * 0.88f, (h + sh) / 2)
+                r.set(ox + span * 0.88f - sw, (h - sh) / 2, ox + span * 0.88f, (h + sh) / 2)
                 fill.color = l.color
                 canvas.drawRoundRect(r, sh / 2, sh / 2, fill)
                 fill.color = Palette.ON_PRIMARY
@@ -327,24 +344,28 @@ internal class MiniPreview(context: Context, private val look: Look) : View(cont
                         canvas.drawRoundRect(r, 8 * d, 8 * d, fill)
                     }
                 }
-                // 一行提示符，表示这是终端
+                // 一行提示符，表示这是终端（宽卡里按比例居中，不拉成极长的横杠）
+                val span = minOf(w, h * 2.6f)
+                val ox = (w - span) / 2f
                 fill.color = Palette.TERMINAL_FG
                 val ty = h / 2
-                canvas.drawRoundRect(w * 0.12f, ty - 1.5f * d, w * 0.2f, ty + 1.5f * d, d, d, fill)
+                canvas.drawRoundRect(ox + span * 0.12f, ty - 1.5f * d, ox + span * 0.2f, ty + 1.5f * d, d, d, fill)
                 fill.color = Themes.blend(Palette.TERMINAL_BG, Palette.TERMINAL_FG, 0.6f)
-                canvas.drawRoundRect(w * 0.26f, ty - 1.5f * d, w * 0.58f, ty + 1.5f * d, d, d, fill)
+                canvas.drawRoundRect(ox + span * 0.26f, ty - 1.5f * d, ox + span * 0.58f, ty + 1.5f * d, d, d, fill)
                 fill.color = Palette.CURSOR
-                canvas.drawRect(w * 0.62f, ty - 5 * d, w * 0.62f + 4 * d, ty + 5 * d, fill)
+                canvas.drawRect(ox + span * 0.62f, ty - 5 * d, ox + span * 0.62f + 4 * d, ty + 5 * d, fill)
             }
             is Look.Keyboard -> {
                 fill.color = Palette.KEYBOARD_PANEL
                 canvas.drawRoundRect(r, 8 * d, 8 * d, fill)
                 val pad = 4 * d
                 val gap = 1.5f * d
+                val innerW = minOf(w - 2 * pad, h * 2.5f)
+                val leftX = (w - innerW) / 2f
                 fun rowOf(top: Float, height: Float, weights: List<Float>, colors: List<Int>) {
                     val total = weights.sum()
-                    var x = pad
-                    val avail = w - 2 * pad - gap * (weights.size - 1)
+                    var x = leftX
+                    val avail = innerW - gap * (weights.size - 1)
                     weights.forEachIndexed { i, wt ->
                         val kw = avail * wt / total
                         fill.color = colors[i]
@@ -373,10 +394,10 @@ internal class MiniPreview(context: Context, private val look: Look) : View(cont
                         rowOf(y, kh, listOf(1.4f, 4f, 1.4f), listOf(Palette.KEY_MOD, cap, fn))
                     }
                     Kb.PHYSICAL -> {
-                        // 一把实体键盘的轮廓，加一条连线
+                        // 一把实体键盘的轮廓，加一条连线（限制最大宽免得宽卡里拉扁）
                         stroke.color = Palette.TEXT_DIM
                         stroke.strokeWidth = 1.5f * d
-                        val kw = w * 0.56f
+                        val kw = minOf(w * 0.56f, h * 1.45f)
                         val kh = h * 0.5f
                         r.set((w - kw) / 2, h * 0.38f, (w + kw) / 2, h * 0.38f + kh)
                         canvas.drawRoundRect(r, 3 * d, 3 * d, stroke)

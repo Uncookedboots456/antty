@@ -198,9 +198,10 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
             applyLayoutMode()
         }
 
-    private val rowViews = mutableListOf<View>()
+    private val rowViews = mutableListOf<LinearLayout>()
     private var toggleFullView: KeyView? = null
     private val modViews = mutableMapOf<Mod, MutableList<KeyView>>()
+    private var currentSpec = LayoutMetrics(412, 892).keyboardSpec()
     private val state = KeyState { mod -> modViews[mod]?.forEach { it.refresh() } }
     private val preview = KeyPreview(context)
 
@@ -213,16 +214,48 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
         // 整块键盘和终端同底色（设计稿 #16161E）；内边距上 4、左右 6、下 10。
         // 键帽下面 2dp 的阴影算在键的高度里（CSS 里 box-shadow 不占位置），所以行距 6 和下边距 10 各减掉 2，看上去和设计稿一样。
         setBackgroundColor(Palette.KEYBOARD_PANEL)
-        setPadding(dp(6), dp(4), dp(6), dp(10) - dp(SHADOW_DP))
+        applyPadding()
         var prevShadow = 0
         ROWS.forEachIndexed { i, r ->
             val rv = row(r, isToolRow = i == 0)
             rowViews += rv
             addView(rv, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                if (i > 0) topMargin = dp(6) - prevShadow
+                if (i > 0) topMargin = (dp(currentSpec.rowGapDp) - prevShadow).coerceAtLeast(0)
             })
             prevShadow = if (r.keys.first().look == Look.TOOL) 0 else dp(SHADOW_DP)
         }
+    }
+
+    /** 按窗口高度自适应行高与行距（横向保持全宽；手机横屏等矮窗下压缩，保证终端区可见）。 */
+    fun applyMetrics(metrics: LayoutMetrics) {
+        val spec = metrics.keyboardSpec()
+        if (spec == currentSpec) return
+        currentSpec = spec
+        applyPadding()
+        var prevShadow = 0
+        ROWS.forEachIndexed { i, r ->
+            val rv = rowViews[i]
+            val lp = rv.layoutParams as LayoutParams
+            lp.topMargin = if (i > 0) (dp(spec.rowGapDp) - prevShadow).coerceAtLeast(0) else 0
+            rv.layoutParams = lp
+            val rowH = dp(spec.rowHeightDp(r.height))
+            for (j in 0 until rv.childCount) {
+                val kv = rv.getChildAt(j) as? KeyView ?: continue
+                val shadow = if (kv.key.look == Look.TOOL) 0 else dp(SHADOW_DP)
+                val klp = kv.layoutParams as LayoutParams
+                klp.height = rowH + shadow
+                kv.layoutParams = klp
+                kv.applyScale(spec.textScale, spec.iconScale)
+            }
+            prevShadow = if (r.keys.first().look == Look.TOOL) 0 else dp(SHADOW_DP)
+        }
+        requestLayout()
+    }
+
+    private fun applyPadding() {
+        val top = dp(currentSpec.topPadDp)
+        val bottom = if (barOnly) top else (dp(currentSpec.bottomPadDp) - dp(SHADOW_DP)).coerceAtLeast(0)
+        setPadding(dp(6), top, dp(6), bottom)
     }
 
     private fun applyLayoutMode() {
@@ -230,7 +263,7 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
         for (i in 1 until rowViews.size) {
             rowViews[i].visibility = if (barOnly) GONE else VISIBLE
         }
-        setPadding(dp(6), dp(4), dp(6), if (barOnly) dp(4) else dp(10) - dp(SHADOW_DP))
+        applyPadding()
         toggleFullView?.refresh()
     }
 
@@ -303,6 +336,8 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
         /** 键帽下沿阴影的高度；工具行没有阴影。 */
         private val shadow = if (key.look == Look.TOOL) 0 else dp(SHADOW_DP)
         private val cjk = key.labelIn(context).any { it.code > 0x2FFF }
+        private val baseTextPx = (if (cjk) 13f else textDp) * context.resources.displayMetrics.density
+        private var iconScale = currentSpec.iconScale
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             textAlign = Paint.Align.CENTER
             typeface = when {
@@ -310,7 +345,7 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
                 key.hint -> cjkRegular
                 else -> cjkBold
             }
-            textSize = (if (cjk) 13f else textDp) * context.resources.displayMetrics.density
+            textSize = baseTextPx * currentSpec.textScale
         }
         private val glyph: Drawable? = when {
             (key.does as? Does.Modifier)?.mod == Mod.SHIFT -> ShiftGlyph(context.dp(22f), 2.2f)
@@ -429,13 +464,19 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
             invalidate()
         }
 
+        fun applyScale(textScale: Float, glyphScale: Float) {
+            paint.textSize = baseTextPx * textScale
+            iconScale = glyphScale
+            invalidate()
+        }
+
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
             val cx = width / 2f
             val cy = (height - shadow) / 2f
             val g = glyph
             if (g != null) {
-                val s = g.intrinsicWidth
+                val s = (g.intrinsicWidth * iconScale).toInt().coerceAtLeast(dp(12))
                 g.setBounds((cx - s / 2f).toInt(), (cy - s / 2f).toInt(), (cx + s / 2f).toInt(), (cy + s / 2f).toInt())
                 g.draw(canvas)
                 return

@@ -102,7 +102,8 @@ internal fun SettingsActivity.terminalPreview(body: LinearLayout, badge: String?
         body.addView(FrameLayout(this).apply {
             addView(view, FrameLayout.LayoutParams(MATCH, WRAP))
             addView(tag(badge), FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP or Gravity.END).apply {
-                topMargin = dp(10); marginEnd = dp(10)
+                // 外框圆角 14dp、角标圆角 6dp，边距 8dp 同心（14 - 8 = 6）
+                topMargin = dp(8); marginEnd = dp(8)
             })
         }, lp(top = dp(4)))
     }
@@ -251,36 +252,41 @@ internal fun SettingsActivity.buildAppearance(body: LinearLayout) {
     }
 }
 
-/** 主题缩略图：三列，每格是主题自己的终端底色上画三行字（提示符、正文、几种颜色），下面是名字。 */
+/** 主题缩略图：按内容宽度自适应 2 / 3 / 4 列，高度随格宽维持约 1.8:1 的比例。 */
 private fun SettingsActivity.themeGrid(body: LinearLayout, themes: List<Theme>, current: Theme) {
+    val cols = metrics.themeColumns
+    val shotH = dp(metrics.themeShotHeightDp)
+    val gap = dp(dev.antty.ui.LayoutMetrics.THEME_GRID_GAP_DP)
     val grid = column()
-    themes.chunked(3).forEachIndexed { r, line ->
+    themes.chunked(cols).forEachIndexed { r, line ->
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        for (col in 0 until 3) {
+        for (col in 0 until cols) {
             val t = line.getOrNull(col)
-            if (t == null) { row.addView(View(this), lp(0, WRAP, 1f, start = if (col > 0) dp(10) else 0)); continue }
+            if (t == null) { row.addView(View(this), lp(0, WRAP, 1f, start = if (col > 0) gap else 0)); continue }
             val on = t == current
             row.addView(column().apply {
                 tag = "theme:${t.id}"
                 isFocusable = true
                 isClickable = true
                 isSelected = on
-                background = pressable(null, 12f)
+                // 水波纹圆角与内部 14dp 选中外环一致，按下时不裁出更尖的角
+                background = pressable(null, 14f)
                 contentDescription = getString(if (on) R.string.appearance_theme_cd_current else R.string.appearance_theme_cd, t.name)
-                // 选中：缩略图外面隔 2dp 一圈 2dp 强调色
+                // 选中：缩略图外面隔 2dp 一圈 2dp 强调色（10 + 2 + 2 = 14 同心）
+                // 注意：background 含 InsetDrawable 会覆写 padding，必须先设 background 再设 setPadding(4dp)
                 addView(FrameLayout(context).apply {
-                    setPadding(dp(4), dp(4), dp(4), dp(4))
                     if (on) background = LayerDrawable(arrayOf(rounded(Palette.ACCENT_FG, 14f), InsetDrawable(rounded(Palette.SCREEN, 12f), dp(2))))
-                    addView(ThemeShot(context, t), FrameLayout.LayoutParams(MATCH, dp(64)))
+                    setPadding(dp(4), dp(4), dp(4), dp(4))
+                    addView(ThemeShot(context, t), FrameLayout.LayoutParams(MATCH, shotH))
                 }, lp())
                 addView(text(t.name.removePrefix("Tokyo Night ").ifEmpty { t.name }, 13f, if (on) Palette.TEXT else Palette.TEXT_DIM, weight = 500).apply {
                     maxLines = 1
                     ellipsize = android.text.TextUtils.TruncateAt.END
                 }, lp(top = dp(2), start = dp(6), end = dp(4)))
                 setOnClickListener { if (!on) updateSettings { it.copy(appearance = it.appearance.copy(theme = t.id)) } }
-            }, lp(0, WRAP, 1f, start = if (col > 0) dp(10) else 0))
+            }, lp(0, WRAP, 1f, start = if (col > 0) gap else 0))
         }
-        grid.addView(row, lp(top = if (r > 0) dp(10) else 0))
+        grid.addView(row, lp(top = if (r > 0) gap else 0))
     }
     body.addView(grid, lp(top = dp(10), start = -dp(4), end = -dp(4)))
 }
@@ -349,9 +355,12 @@ private fun currentColor(key: String): Int = when (key) {
     else -> Palette.ANSI[key.removePrefix("color").toInt()]
 }
 
-/** 16 色：两行八格（常规一行、高亮一行），改过的右上角一个小白点。点了改十六进制。 */
+/** 16 色：两行八格（常规一行、高亮一行），高度随格宽维持近似方格，改过的右上角一个小白点。点了改十六进制。 */
 private fun SettingsActivity.ansiGrid(overrides: Map<String, String>): View = column().apply {
-    setPadding(dp(16), dp(14), dp(16), dp(14))
+    val hPad = dp(metrics.ansiPaddingDp)
+    val gap = dp(metrics.ansiGapDp)
+    val cellH = dp(metrics.ansiCellHeightDp)
+    setPadding(hPad, dp(14), hPad, dp(14))
     for (r in 0..1) {
         val line = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
         for (col in 0..7) {
@@ -371,9 +380,9 @@ private fun SettingsActivity.ansiGrid(overrides: Map<String, String>): View = co
                     }
                 }, FrameLayout.LayoutParams(dp(7), dp(7), Gravity.TOP or Gravity.END).apply { topMargin = dp(4); marginEnd = dp(4) })
                 setOnClickListener { editColor(key) }
-            }, lp(0, dp(36), 1f, start = if (col > 0) dp(6) else 0))
+            }, lp(0, cellH, 1f, start = if (col > 0) gap else 0))
         }
-        addView(line, lp(top = if (r > 0) dp(6) else 0))
+        addView(line, lp(top = if (r > 0) gap else 0))
     }
 }
 
@@ -462,7 +471,7 @@ private fun SettingsActivity.openAccentPicker() {
 
     // 方块和色相条的画布四周多留了一圈给滑块，用负外边距抵掉，看得见的部分和面板内容对齐
     val svInset = dp(SvSquare.INSET_DP)
-    sheet.content.addView(sv, lp(height = dp(168) + 2 * svInset, top = dp(14) - svInset, bottom = -svInset, start = -svInset, end = -svInset))
+    sheet.content.addView(sv, lp(height = dp(metrics.colorPickerSvHeightDp) + 2 * svInset, top = dp(14) - svInset, bottom = -svInset, start = -svInset, end = -svInset))
     val hueInset = (dp(HueBar.HEIGHT_DP) - dp(14)) / 2
     val thumbInset = dp(11)
     sheet.content.addView(hue, lp(height = dp(HueBar.HEIGHT_DP), top = dp(16) - hueInset, bottom = -hueInset, start = -thumbInset, end = -thumbInset))
@@ -526,27 +535,37 @@ private fun SettingsActivity.openAccentPicker() {
     }, lp(top = dp(16)))
     sheet.content.addView(error, lp(top = dp(6)))
 
-    // 最近用过：32dp 圆点，点了只是换到这个颜色（还要点「应用」）
+    // 最近用过：32dp 圆点，左右两端与上方色块/下方按钮齐平，中间均匀留空
     val history = s.appearance.accentHistory.mapNotNull { h -> Settings.parseHexColor(h) }
     if (history.isNotEmpty()) {
         sheet.content.addView(text(getString(R.string.appearance_recent), 13f, Palette.TEXT_DIM, weight = 500), lp(top = dp(16)))
-        val line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        history.forEach { c ->
-            line.addView(FrameLayout(this).apply {
-                tag = "accent:" + Settings.formatHexColor(c)
-                addView(View(context).apply { background = rounded(c, 16f, edge, strokeDp = 1f) },
-                    FrameLayout.LayoutParams(dp(32), dp(32), Gravity.CENTER))
-                background = pressable(null, 22f)
-                contentDescription = getString(if (c == saved) R.string.appearance_recent_cd_current else R.string.appearance_recent_cd, hexUpper(c))
-                setOnClickListener {
-                    Color.colorToHSV(c, hsv.values)
-                    show(c, false)
-                    sv.refresh(); hue.refresh()
-                }
-            }, lp(0, dp(44), 1f))
+        val line = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
-        repeat(Settings.ACCENT_HISTORY_MAX - history.size) { line.addView(View(this), lp(0, dp(44), 1f)) }
-        sheet.content.addView(line, lp(top = dp(4), start = -dp(4), end = -dp(4)))
+        val slotW = dp(38)
+        for (i in 0 until Settings.ACCENT_HISTORY_MAX) {
+            if (i > 0) line.addView(View(this), lp(0, 0, 1f))
+            val c = history.getOrNull(i)
+            if (c != null) {
+                line.addView(FrameLayout(this).apply {
+                    tag = "accent:" + Settings.formatHexColor(c)
+                    addView(View(context).apply { background = rounded(c, 16f, edge, strokeDp = 1f) },
+                        FrameLayout.LayoutParams(dp(32), dp(32), Gravity.CENTER))
+                    background = pressable(null, 19f)
+                    contentDescription = getString(if (c == saved) R.string.appearance_recent_cd_current else R.string.appearance_recent_cd, hexUpper(c))
+                    setOnClickListener {
+                        Color.colorToHSV(c, hsv.values)
+                        show(c, false)
+                        sv.refresh(); hue.refresh()
+                    }
+                }, lp(slotW, dp(44)))
+            } else {
+                line.addView(View(this), lp(slotW, dp(44)))
+            }
+        }
+        // 首尾格比圆点宽 6dp（单侧 3dp），用 -3dp 抵掉让首尾圆点外沿和上方色块/下方按钮严格对齐
+        sheet.content.addView(line, lp(top = dp(4), start = -dp(3), end = -dp(3)))
     }
     sheet.buttons(
         Triple(getString(R.string.common_cancel), BtnStyle.TONAL) {},

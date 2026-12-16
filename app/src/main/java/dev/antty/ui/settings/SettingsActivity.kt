@@ -3,6 +3,7 @@ package dev.antty.ui.settings
 import android.app.Activity
 import android.app.Dialog
 import android.content.Intent
+import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -33,6 +34,7 @@ import dev.antty.settings.ConfigError
 import dev.antty.settings.Settings
 import dev.antty.settings.SettingsStore
 import dev.antty.ui.Icon
+import dev.antty.ui.LayoutMetrics
 import dev.antty.ui.Palette
 import dev.antty.ui.Themes
 import dev.antty.ui.dp
@@ -81,15 +83,24 @@ class SettingsActivity : Activity() {
     internal val screen: Screen get() = stack.last()
 
     private lateinit var titleView: TextView
+    private lateinit var topBarInner: LinearLayout
     private lateinit var header: LinearLayout
     private lateinit var banner: FrameLayout
     private lateinit var search: EditText
     private lateinit var scroll: ScrollView
     private lateinit var body: LinearLayout
     /** 固定在页面底部的操作区，见 [pinFooter]。 */
-    private lateinit var footer: FrameLayout
+    private lateinit var footer: LinearLayout
+    private lateinit var footerContent: FrameLayout
     /** 整页的根视图：刚进来时由它拿焦点，搜索框不会自动聚焦、不弹输入法。 */
     private lateinit var pageRoot: View
+    /** 当前窗口的自适应布局尺寸（随旋转、折叠展开、分屏拖拽实时更新）。 */
+    internal var metrics: LayoutMetrics = LayoutMetrics(412, 892)
+        private set
+    private var sysInsetLeft = 0
+    private var sysInsetTop = 0
+    private var sysInsetRight = 0
+    private var sysInsetBottom = 0
     private var builtVersion = -1
     private var renderQueued = false
 
@@ -111,6 +122,7 @@ class SettingsActivity : Activity() {
         private set
 
     private val dialogs = mutableSetOf<Dialog>()
+    private val sheets = mutableSetOf<Sheet>()
 
     /** 环境检查与修复页：用户取消勾选的修复项（默认全选）。 */
     internal val repairUnchecked = mutableSetOf<dev.antty.sandbox.EnvDoctor.Fix>()
@@ -132,6 +144,7 @@ class SettingsActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         manager = SessionManager.get(this)
+        metrics = LayoutMetrics.from(this)
         localeTag = dev.antty.ui.AppLocale.effectiveTag(this)
         val saved = savedInstanceState?.getStringArrayList(KEY_STACK)?.mapNotNull { n -> Screen.entries.firstOrNull { it.name == n } }
         stack += saved?.takeIf { it.isNotEmpty() && it.first() == Screen.HOME } ?: listOf(Screen.HOME)
@@ -176,10 +189,16 @@ class SettingsActivity : Activity() {
         super.onPause()
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        refreshMetrics(LayoutMetrics.from(this))
+    }
+
     override fun onDestroy() {
         ui.cancel()
         handler.removeCallbacksAndMessages(null)
         dialogs.toList().forEach { runCatching { it.dismiss() } }
+        sheets.clear()
         super.onDestroy()
     }
 
@@ -201,31 +220,59 @@ class SettingsActivity : Activity() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 val b = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
                 val ime = insets.getInsets(WindowInsets.Type.ime())
+                sysInsetLeft = b.left; sysInsetTop = b.top; sysInsetRight = b.right; sysInsetBottom = b.bottom
                 v.setPadding(b.left, b.top, b.right, maxOf(b.bottom, ime.bottom))
             } else {
                 @Suppress("DEPRECATION")
-                v.setPadding(insets.systemWindowInsetLeft, insets.systemWindowInsetTop, insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
+                val l = insets.systemWindowInsetLeft
+                @Suppress("DEPRECATION")
+                val t = insets.systemWindowInsetTop
+                @Suppress("DEPRECATION")
+                val r = insets.systemWindowInsetRight
+                @Suppress("DEPRECATION")
+                val bt = insets.systemWindowInsetBottom
+                sysInsetLeft = l; sysInsetTop = t; sysInsetRight = r; sysInsetBottom = bt
+                v.setPadding(l, t, r, bt)
             }
             insets
         }
-        // 界面 v1.0：顶栏和页面同一个底色，不画分隔线
-        root.addView(topBar(), lp(height = dp(56)))
+        // 分屏拖拽、旋转、折叠屏展开时按实际可用宽高度刷新单栏宽与网格列数（忽略输入法弹出导致的高度变化）
+        root.addOnLayoutChangeListener { v, left, top, right, bottom, _, _, _, _ ->
+            val usableW = (right - left) - sysInsetLeft - sysInsetRight
+            val usableH = (bottom - top) - sysInsetTop - sysInsetBottom
+            if (usableW > 0 && usableH > 0) {
+                val next = LayoutMetrics.from(this, usableW, usableH)
+                if (kotlin.math.abs(next.widthDp - metrics.widthDp) >= 2 || kotlin.math.abs(next.heightDp - metrics.heightDp) >= 2) {
+                    v.post { if (!isDestroyed) refreshMetrics(next) }
+                }
+            }
+        }
+        val colW = settingsColumnLayoutWidth()
+        val hPad = dp(metrics.settingsHorizontalPaddingDp)
+        // 界面 v1.0：顶栏和页面同一个底色，不画分隔线；宽屏下内容居中对齐到统一单栏宽
+        root.addView(topBar(colW), lp(height = dp(56)))
 
-        header = column().apply { setPadding(dp(16), 0, dp(16), 0) }
+        header = column().apply { setPadding(hPad, 0, hPad, 0) }
         banner = FrameLayout(this)
         header.addView(banner, lp())
         search = searchField()
         header.addView(search, lp(height = dp(44), top = dp(12)))
-        root.addView(header, lp())
+        root.addView(header, lp(width = colW).apply { gravity = Gravity.CENTER_HORIZONTAL })
 
-        body = column().apply { setPadding(dp(16), dp(4), dp(16), dp(24)) }
+        body = column().apply { setPadding(hPad, dp(4), hPad, dp(24)) }
         scroll = ScrollView(this).apply {
             isFillViewport = true
-            addView(body)
+            addView(body, FrameLayout.LayoutParams(colW, WRAP, Gravity.CENTER_HORIZONTAL))
         }
         root.addView(scroll, lp(height = 0, weight = 1f))
-        // 固定在底部的操作区（比如修复页的「修复所选」）：页面用 pinFooter 填，换页时清空
-        footer = FrameLayout(this).apply { visibility = View.GONE }
+        // 固定在底部的操作区（比如修复页的「修复所选」）：顶部细线通栏，内容居中限宽
+        footerContent = FrameLayout(this)
+        footer = column().apply {
+            visibility = View.GONE
+            setBackgroundColor(Palette.SCREEN)
+            addView(View(context).apply { setBackgroundColor(Palette.FILL) }, lp(height = dp(1)))
+            addView(footerContent, lp(width = colW).apply { gravity = Gravity.CENTER_HORIZONTAL })
+        }
         root.addView(footer, lp())
 
         // 一进来先让根视图拿焦点，搜索框不自动聚焦、不弹输入法
@@ -242,20 +289,59 @@ class SettingsActivity : Activity() {
         render(oldY, focus)
     }
 
-    private fun topBar(): View = LinearLayout(this).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
+    /** 宽屏居中限宽 680dp，手机/窄屏直接铺满不留 1px 舍入缝。 */
+    private fun settingsColumnLayoutWidth(): Int =
+        if (metrics.widthDp > LayoutMetrics.SETTINGS_MAX_WIDTH_DP) dp(LayoutMetrics.SETTINGS_MAX_WIDTH_DP) else MATCH
+
+    /** 窗口尺寸变化时更新单栏容器宽度、内边距与已打开的面板，再按需重画网格/选项。 */
+    private fun refreshMetrics(next: LayoutMetrics) {
+        if (kotlin.math.abs(next.widthDp - metrics.widthDp) < 2 && kotlin.math.abs(next.heightDp - metrics.heightDp) < 2) return
+        val prev = metrics
+        metrics = next
+        if (::body.isInitialized) {
+            val colW = settingsColumnLayoutWidth()
+            val hPad = dp(metrics.settingsHorizontalPaddingDp)
+            val topPad = if (metrics.widthClass == LayoutMetrics.WidthClass.NARROW) dp(4) else dp(8)
+            (topBarInner.layoutParams as FrameLayout.LayoutParams).width = colW
+            topBarInner.setPadding(topPad, 0, topPad, 0)
+            topBarInner.requestLayout()
+
+            (header.layoutParams as LinearLayout.LayoutParams).width = colW
+            header.setPadding(hPad, 0, hPad, 0)
+            header.requestLayout()
+
+            (body.layoutParams as FrameLayout.LayoutParams).width = colW
+            body.setPadding(hPad, dp(4), hPad, dp(24))
+            body.requestLayout()
+
+            (footerContent.layoutParams as LinearLayout.LayoutParams).width = colW
+            footerContent.requestLayout()
+        }
+        sheets.toList().forEach { it.updateLayout() }
+        // 内容区宽度或高度档位变化时重画当前页（刷新主题列数、选项卡片换行、预览高、行数值最大宽）
+        if (prev.settingsContentWidthDp != next.settingsContentWidthDp || prev.isShort != next.isShort) {
+            requestRender()
+        }
+    }
+
+    private fun topBar(colW: Int): View = FrameLayout(this).apply {
         setBackgroundColor(Palette.SCREEN)
-        setPadding(dp(8), 0, dp(8), 0)
-        addView(ImageButton(context).apply {
-            setImageDrawable(Icon(Icon.Kind.BACK, Palette.TEXT, dp(24)))
-            scaleType = ImageView.ScaleType.CENTER
-            contentDescription = getString(R.string.common_back)
-            background = pressable(null, 12f)
-            setOnClickListener { back() }
-        }, lp(dp(44), dp(44)))
-        titleView = text(null, 20f, Palette.TEXT, weight = 600).apply { isAccessibilityHeading = true; maxLines = 1 }
-        addView(titleView, lp(0, WRAP, 1f, start = dp(4)))
+        val sidePad = if (metrics.widthClass == LayoutMetrics.WidthClass.NARROW) dp(4) else dp(8)
+        topBarInner = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(sidePad, 0, sidePad, 0)
+            addView(ImageButton(context).apply {
+                setImageDrawable(Icon(Icon.Kind.BACK, Palette.TEXT, dp(24)))
+                scaleType = ImageView.ScaleType.CENTER
+                contentDescription = getString(R.string.common_back)
+                background = pressable(null, 12f)
+                setOnClickListener { back() }
+            }, lp(dp(44), dp(44)))
+            titleView = text(null, 20f, Palette.TEXT, weight = 600).apply { isAccessibilityHeading = true; maxLines = 1 }
+            addView(titleView, lp(0, WRAP, 1f, start = dp(4)))
+        }
+        addView(topBarInner, FrameLayout.LayoutParams(colW, MATCH, Gravity.CENTER_HORIZONTAL))
     }
 
     private fun searchField(): EditText = EditText(this).apply {
@@ -361,7 +447,7 @@ class SettingsActivity : Activity() {
         holdRender = null
         renderDeferred = false
         body.removeAllViews()
-        footer.removeAllViews()
+        footerContent.removeAllViews()
         footer.visibility = View.GONE
         when (screen) {
             Screen.HOME -> buildHome(body)
@@ -439,11 +525,10 @@ class SettingsActivity : Activity() {
         if (list.childCount > 0) banner.addView(list, FrameLayout.LayoutParams(MATCH, WRAP))
     }
 
-    /** 把 [view] 固定在页面底部（滚动区下面），换页或重画时自动清掉。 */
+    /** 把 [view] 固定在页面底部（滚动区下面，居中限宽与正文对齐），换页或重画时自动清掉。 */
     internal fun pinFooter(view: View) {
-        footer.removeAllViews()
-        footer.setBackgroundColor(Palette.SCREEN)
-        footer.addView(view, FrameLayout.LayoutParams(MATCH, WRAP))
+        footerContent.removeAllViews()
+        footerContent.addView(view, FrameLayout.LayoutParams(MATCH, WRAP))
         footer.visibility = View.VISIBLE
     }
 
@@ -545,6 +630,8 @@ class SettingsActivity : Activity() {
 
     internal fun dialogOpened(d: Dialog) { dialogs += d }
     internal fun dialogClosed(d: Dialog) { dialogs -= d }
+    internal fun sheetOpened(s: Sheet) { sheets += s }
+    internal fun sheetClosed(s: Sheet) { sheets -= s }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)

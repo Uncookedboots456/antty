@@ -38,6 +38,8 @@ internal fun SettingsActivity.buildKeyboard(body: LinearLayout) {
                 typeface = Fonts.keyboard(context)
                 letterSpacing = 0.03f
                 gravity = Gravity.CENTER
+                maxLines = 1
+                setAutoSizeTextTypeUniformWithConfiguration(8, 11, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }, lp(0, dp(40), 1f))
         }

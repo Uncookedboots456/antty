@@ -55,6 +55,7 @@ import dev.antty.ui.AnttyKeyboard
 import dev.antty.ui.Fonts
 import dev.antty.ui.ApprovalCard
 import dev.antty.ui.Icon
+import dev.antty.ui.LayoutMetrics
 import dev.antty.ui.Palette
 import dev.antty.ui.PlusMenu
 import dev.antty.ui.SessionTab
@@ -110,6 +111,13 @@ class MainActivity : Activity() {
     private lateinit var compose: EditText
     private lateinit var keyboard: AnttyKeyboard
     private lateinit var card: ApprovalCard
+    /** 当前窗口自适应尺寸（随旋转、折叠展开、分屏拖拽更新）。 */
+    private var metrics = LayoutMetrics(412, 892)
+    private var sysInsetLeft = 0
+    private var sysInsetTop = 0
+    private var sysInsetRight = 0
+    private var sysInsetBottom = 0
+    private var closeDialog: android.app.Dialog? = null
     private val sessionClient = SessionClient()
     private var current: SessionManager.Entry? = null
     private var fontPx = 0
@@ -167,6 +175,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         manager = SessionManager.get(this)
+        metrics = LayoutMetrics.from(this)
         val settings = manager.settings.settings.value
         // SessionManager 在后台协程里更新配色，这里先按最新的设置同步一次（相同时什么也不做）
         Palette.apply(settings.appearance)
@@ -242,6 +251,7 @@ class MainActivity : Activity() {
         root.setOnApplyWindowInsetsListener { v, insets ->
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 val b = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                sysInsetLeft = b.left; sysInsetTop = b.top; sysInsetRight = b.right; sysInsetBottom = b.bottom
                 // 「插一句」用系统输入法时，底部让出输入法的高度；动画过程中不改行列数，动画结束再统一改
                 if (!imeAnimating) {
                     val ime = insets.getInsets(WindowInsets.Type.ime())
@@ -251,9 +261,28 @@ class MainActivity : Activity() {
                 }
             } else {
                 @Suppress("DEPRECATION")
-                v.setPadding(insets.systemWindowInsetLeft, insets.systemWindowInsetTop, insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
+                val l = insets.systemWindowInsetLeft
+                @Suppress("DEPRECATION")
+                val t = insets.systemWindowInsetTop
+                @Suppress("DEPRECATION")
+                val r = insets.systemWindowInsetRight
+                @Suppress("DEPRECATION")
+                val bt = insets.systemWindowInsetBottom
+                sysInsetLeft = l; sysInsetTop = t; sysInsetRight = r; sysInsetBottom = bt
+                v.setPadding(l, t, r, bt)
             }
             insets
+        }
+        // 分屏拖拽、旋转、折叠屏展开时刷新批准卡片限宽与矮屏键盘高度（忽略系统输入法弹起造成的高度变化）
+        root.addOnLayoutChangeListener { v, left, top, right, bottom, _, _, _, _ ->
+            val usableW = (right - left) - sysInsetLeft - sysInsetRight
+            val usableH = (bottom - top) - sysInsetTop - sysInsetBottom
+            if (usableW > 0 && usableH > 0) {
+                val next = LayoutMetrics.from(this, usableW, usableH)
+                if (kotlin.math.abs(next.widthDp - metrics.widthDp) >= 2 || kotlin.math.abs(next.heightDp - metrics.heightDp) >= 2) {
+                    v.post { if (!isDestroyed) applyWindowMetrics(next) }
+                }
+            }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             root.setWindowInsetsAnimationCallback(object : WindowInsetsAnimation.Callback(DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
@@ -284,7 +313,10 @@ class MainActivity : Activity() {
         column.addView(bottomBar, LinearLayout.LayoutParams(MATCH, WRAP))
         composeBar = composeBar().apply { visibility = View.GONE }
         column.addView(composeBar, LinearLayout.LayoutParams(MATCH, WRAP))
-        keyboard = AnttyKeyboard(this, KeyboardListener()).apply { visibility = View.GONE }
+        keyboard = AnttyKeyboard(this, KeyboardListener()).apply {
+            visibility = View.GONE
+            applyMetrics(metrics)
+        }
         column.addView(keyboard, LinearLayout.LayoutParams(MATCH, WRAP))
         root.addView(column, FrameLayout.LayoutParams(MATCH, MATCH))
 
@@ -390,8 +422,11 @@ class MainActivity : Activity() {
         }.apply {
             visibility = View.GONE
             onDismissFocus = { restoreTerminalFocus() }
+            applyMetrics(metrics)
         }
-        addView(card, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM).apply { setMargins(dp(12), 0, dp(12), dp(12)) })
+        addView(card, FrameLayout.LayoutParams(approvalCardLayoutWidth(), WRAP, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+            setMargins(dp(12), 0, dp(12), dp(12))
+        })
     }
 
     /** 键盘收起时的底栏：插一句 / 展开键盘（界面 v1.0：分组底色的输入框，键盘按钮是次要按钮，不用强调色）。 */
@@ -858,13 +893,43 @@ class MainActivity : Activity() {
             addView(content)
         })
         dialog.setCanceledOnTouchOutside(true)
-        dialog.setOnDismissListener { restoreTerminalFocus() }
+        dialog.setOnDismissListener {
+            if (closeDialog === dialog) closeDialog = null
+            restoreTerminalFocus()
+        }
         dialog.window?.apply {
             setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
             setDimAmount(0.6f)
         }
+        closeDialog = dialog
         dialog.show()
-        dialog.window?.setLayout(minOf(resources.displayMetrics.widthPixels, dp(440)), WRAP)
+        updateCloseDialogWidth(dialog)
+    }
+
+    private fun approvalCardLayoutWidth(): Int =
+        if (metrics.widthDp > LayoutMetrics.APPROVAL_CARD_MAX_WIDTH_DP + 24) dp(LayoutMetrics.APPROVAL_CARD_MAX_WIDTH_DP) else MATCH
+
+    private fun updateCloseDialogWidth(dialog: android.app.Dialog) {
+        val maxDp = LayoutMetrics.SHEET_CENTER_MAX_WIDTH_DP
+        dialog.window?.setLayout(if (metrics.widthDp > maxDp) dp(maxDp) else MATCH, WRAP)
+    }
+
+    private fun applyWindowMetrics(next: LayoutMetrics) {
+        if (kotlin.math.abs(next.widthDp - metrics.widthDp) < 2 && kotlin.math.abs(next.heightDp - metrics.heightDp) < 2) return
+        metrics = next
+        if (::card.isInitialized) {
+            val lp = card.layoutParams as FrameLayout.LayoutParams
+            val w = approvalCardLayoutWidth()
+            if (lp.width != w) {
+                lp.width = w
+                card.layoutParams = lp
+            }
+            card.applyMetrics(next)
+        }
+        if (::keyboard.isInitialized) {
+            keyboard.applyMetrics(next)
+        }
+        closeDialog?.let { updateCloseDialogWidth(it) }
     }
 
     /** 结束会话的进程；结束后切到下一个会话（没有了就退出主屏）。 */
@@ -1047,6 +1112,7 @@ class MainActivity : Activity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        applyWindowMetrics(LayoutMetrics.from(this))
         syncPhysicalKeyboardMode(fromAttachChange = true)
     }
 

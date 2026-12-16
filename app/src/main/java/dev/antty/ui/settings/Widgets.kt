@@ -224,11 +224,11 @@ internal fun SettingsActivity.row(
     texts.addView(text(title, if (titleMono) 14f else 16f, if (todo) Palette.TEXT_3 else Palette.TEXT, mono = titleMono, weight = titleWeight))
     if (subtitle != null) texts.addView(text(subtitle, 13f, Palette.TEXT_DIM).apply { setLineSpacing(0f, 1.15f) }, lp(top = dp(2)))
     addView(texts, lp(0, WRAP, 1f))
-    // 数值最多占屏宽的四成，放不下就在中间省略
+    // 数值最多占内容列宽的四成多（随单栏限宽同步），放不下就在中间省略
     if (value != null && !todo) addView(text(value, if (valueMono) 13f else 15f, Palette.TEXT_DIM, mono = valueMono).apply {
         maxLines = 1
         ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
-        maxWidth = resources.displayMetrics.widthPixels * 2 / 5
+        maxWidth = dp(metrics.rowValueMaxWidthDp)
         fontFeatureSettings = "tnum"
     }, lp(WRAP, WRAP, start = dp(12)))
     when {
@@ -488,13 +488,9 @@ internal class Sheet(private val activity: SettingsActivity, bottom: Boolean) {
     /** 贴底（选项、取色）还是居中（确认、输入）。在 apply 里写 bottom 会变成 View.getBottom()，所以另起名字。 */
     private val docked = bottom
     val dialog = Dialog(activity, android.R.style.Theme_DeviceDefault_Dialog_NoActionBar)
+    private var frameView: ScrollView? = null
     val content: LinearLayout = activity.column().apply {
         if (docked) {
-            val r = activity.dp(20).toFloat()
-            background = GradientDrawable().apply {
-                setColor(Palette.OVERLAY)
-                cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
-            }
             setPadding(activity.dp(16), activity.dp(8), activity.dp(16), activity.dp(20))
             addView(View(activity).apply {
                 background = activity.rounded(Palette.STROKE, 2f)
@@ -539,14 +535,14 @@ internal class Sheet(private val activity: SettingsActivity, bottom: Boolean) {
         val frame = ScrollView(activity).apply {
             isFillViewport = false
             addView(content)
-            val pad = if (docked) 0 else activity.dp(24)
-            setPadding(pad, pad, pad, pad)
             clipToPadding = false
         }
+        frameView = frame
         dialog.setContentView(frame)
         dialog.setCanceledOnTouchOutside(true)
         dialog.setOnDismissListener {
             if (!decided) onCancel?.invoke()
+            activity.sheetClosed(this)
             activity.dialogClosed(dialog)
         }
         dialog.window?.apply {
@@ -555,13 +551,32 @@ internal class Sheet(private val activity: SettingsActivity, bottom: Boolean) {
             setDimAmount(0.6f)
         }
         activity.dialogOpened(dialog)
+        activity.sheetOpened(this)
         dialog.show()
-        dialog.window?.apply {
-            val maxWidth = activity.dp(if (docked) 560 else 440)
-            val screen = activity.resources.displayMetrics.widthPixels
-            setLayout(minOf(screen, maxWidth), WRAP)
-        }
+        updateLayout()
         return this
+    }
+
+    /** 按当前窗口实时宽度更新面板宽度与圆角形态（宽屏底部面板四周圆角 20 悬浮，手机铺满贴底仅顶两角圆）。 */
+    fun updateLayout() {
+        val maxDp = if (docked) dev.antty.ui.LayoutMetrics.SHEET_BOTTOM_MAX_WIDTH_DP else dev.antty.ui.LayoutMetrics.SHEET_CENTER_MAX_WIDTH_DP
+        val floatingDocked = docked && activity.metrics.widthDp > maxDp
+        if (docked) {
+            val r = activity.dp(20).toFloat()
+            content.background = GradientDrawable().apply {
+                setColor(Palette.OVERLAY)
+                cornerRadii = if (floatingDocked) floatArrayOf(r, r, r, r, r, r, r, r)
+                else floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+            }
+            content.setPadding(activity.dp(16), activity.dp(8), activity.dp(16), activity.dp(20))
+            val bPad = if (floatingDocked) activity.dp(16) else 0
+            frameView?.setPadding(0, 0, 0, bPad)
+        } else {
+            val pad = activity.dp(24)
+            frameView?.setPadding(pad, pad, pad, pad)
+        }
+        val w = if (activity.metrics.widthDp > maxDp) activity.dp(maxDp) else MATCH
+        dialog.window?.setLayout(w, WRAP)
     }
 
     fun dismiss() { decided = true; dialog.dismiss() }
@@ -579,7 +594,8 @@ internal fun SettingsActivity.choose(title: String, note: String?, options: List
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = dp(52)
-            setPadding(dp(12), 0, dp(12), 0)
+            // 外面板圆角 20dp，列表净内缩 8dp，选中项圆角 12dp（20 - 8 = 12 同心），文字仍对齐标题 16dp
+            setPadding(dp(8), 0, dp(8), 0)
             addView(text(label, 16f, Palette.TEXT, weight = if (current) 500 else 400), lp(0, WRAP, 1f))
             if (current) addView(ImageView(context).apply {
                 setImageDrawable(Icon(Icon.Kind.CHECK, Palette.ACCENT_FG, dp(20), strokeWidth = 2.4f))
@@ -594,7 +610,7 @@ internal fun SettingsActivity.choose(title: String, note: String?, options: List
             }
         }, lp())
     }
-    sheet.content.addView(list, lp(top = dp(12), start = -dp(4), end = -dp(4)))
+    sheet.content.addView(list, lp(top = dp(12), start = -dp(8), end = -dp(8)))
     sheet.show()
 }
 

@@ -23,8 +23,8 @@ import android.view.ViewGroup
  */
 internal class KeyPreview(context: Context) : Drawable() {
 
-    private val density = context.resources.displayMetrics.density
-    private fun px(dp: Float) = dp * density
+    private val resources = context.resources
+    private fun px(dp: Float) = dp * resources.displayMetrics.density
 
     private var host: ViewGroup? = null
     /** 当前显示的预览属于哪个键（多指同时按时，先松开的那个键不能把别人的预览收掉）。 */

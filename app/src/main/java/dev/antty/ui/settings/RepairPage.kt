@@ -159,10 +159,8 @@ internal fun SettingsActivity.buildRepair(body: LinearLayout) {
     val chosen = fixes.filter { it !in repairUnchecked }
     val enabled = chosen.isNotEmpty() && !repairing && !report.busy
     pinFooter(column().apply {
-        // 顶上一条 1dp 细线，和滚动的内容分开
-        addView(View(context).apply { setBackgroundColor(Palette.FILL) }, lp(height = dp(1)))
-        addView(column().apply {
-        setPadding(dp(16), dp(12), dp(16), dp(16))
+        val hPad = dp(metrics.settingsHorizontalPaddingDp)
+        setPadding(hPad, dp(12), hPad, dp(16))
         addView(button(if (repairing) getString(R.string.repair_button_working) else resources.getQuantityString(R.plurals.repair_button_fix, chosen.size, chosen.size), BtnStyle.PRIMARY) {
             if (enabled) confirmRepair(report, chosen.toSet())
         }.apply {
@@ -174,7 +172,6 @@ internal fun SettingsActivity.buildRepair(body: LinearLayout) {
             gravity = Gravity.CENTER
             setLineSpacing(0f, 1.3f)
         }, lp(top = dp(8)))
-        }, lp())
     })
 }
 

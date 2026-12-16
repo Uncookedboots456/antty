@@ -59,7 +59,7 @@ class PlusMenu(
     private val items = LinearLayout(context)
     private val firstItem: View
 
-    private val boxW = dp(BOX_W)
+    private var boxW = dp(BOX_W)
     private val boxH = dp(BOX_PAD + ITEM_H * 2)
     private val small = dp(PLUS)
     /** 按下的底：0 = 没有，1 = 完全出来。 */
@@ -103,11 +103,16 @@ class PlusMenu(
         firstItem = item(Icon.Kind.TERMINAL, defaultLabel, todo = false) {
             collapse(); onNew()
         }
-        items.addView(firstItem, LinearLayout.LayoutParams(dp(BOX_W), dp(ITEM_H)))
+        items.addView(firstItem, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(ITEM_H)))
         items.addView(item(Icon.Kind.KEY, context.getString(R.string.main_ssh_host), todo = true) {
             collapse(); onSsh()
-        }, LinearLayout.LayoutParams(dp(BOX_W), dp(ITEM_H)))
-        box.addView(items, LayoutParams(dp(BOX_W), LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply { topMargin = dp(48) })
+        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(ITEM_H)))
+        // 选单外圆角 16dp，选项左右与底部统一内缩 6dp，水波纹圆角 10dp（16 - 6 = 10 精确同心）
+        box.addView(items, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.TOP).apply {
+            topMargin = dp(48)
+            marginStart = dp(ITEM_INSET)
+            marginEnd = dp(ITEM_INSET)
+        })
         addView(box, LayoutParams(boxW, boxH, Gravity.TOP or Gravity.END).apply { topMargin = dp(TOP); marginEnd = dp(END) })
 
         plus.apply {
@@ -277,15 +282,27 @@ class PlusMenu(
 
     // ---------- 选项 ----------
 
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        // 极窄小窗下收缩选单宽度，避免左缘顶出窗口
+        val nextW = dp(BOX_W).coerceAtMost((w - dp(END + 12)).coerceAtLeast(dp(180)))
+        if (nextW != boxW && w > 0) {
+            boxW = nextW
+            box.layoutParams = (box.layoutParams as LayoutParams).apply { width = boxW }
+            box.pivotX = boxW - small / 2f
+            box.invalidateOutline()
+        }
+    }
+
     /** 一项：32dp 图标格（默认环境是强调色淡底）和名字，一行；还没做的整项变灰，右边「还没做」。 */
     private fun item(kind: Icon.Kind, text: String, todo: Boolean, onClick: () -> Unit): View =
         LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10), 0, dp(14), 0)
+            setPadding(dp(8), 0, dp(10), 0)
             background = RippleDrawable(
                 ColorStateList.valueOf(Palette.RIPPLE), null,
-                GradientDrawable().apply { setColor(Color.WHITE); cornerRadius = dp(12).toFloat() },
+                GradientDrawable().apply { setColor(Color.WHITE); cornerRadius = dp(10).toFloat() },
             )
             isFocusable = true
             contentDescription = if (todo) context.getString(R.string.main_item_not_yet_desc, text) else text
@@ -333,8 +350,10 @@ class PlusMenu(
         const val TOP = 4
         const val END = 50
         const val BOX_W = 240
-        /** 选单高 = 48（顶部让出加号）+ 每项 52 + 底 8。 */
-        const val BOX_PAD = 56
+        /** 选项行与选单边框的同心内缩（外圆角 16 - 内缩 6 = 10）。 */
+        const val ITEM_INSET = 6
+        /** 选单高 = 48（顶部让出加号）+ 每项 52 + 底 6（与左右同心内缩一致）。 */
+        const val BOX_PAD = 54
         const val ITEM_H = 52
         const val LONG_PRESS_MS = 350L
         /** 弹簧的固有频率（见 [UiSpring]）：按下的底约 130 ms 到九成；展开约 160 ms、收起约 130 ms 到九成。 */
