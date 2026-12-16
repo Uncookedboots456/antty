@@ -619,8 +619,11 @@ class EnvDoctor(
         private const val DPKG_TMP = ".dpkg-tmp"
         /** 新版 PRoot（补丁 0015）把一组假硬链接的链接数记在 `.l2s.名字NNNN.nlink`（符号链接，目标是数字）。 */
         private const val NLINK_SUFFIX = ".nlink"
-        /** PRoot 更新链接时的临时文件：`.l2s.<名字>NNNN.tmp<pid>`、`.l2s.<名字>NNNN.nlink.tmp<pid>`。 */
-        private val TEMP_NAME = Regex("""\.l2s\..+\d{4}(\.nlink)?\.tmp\d+""")
+        /**
+         * PRoot 更新链接时的临时文件：`.l2s.<名字>NNNN.tmp<pid>`、`.l2s.<名字>NNNN.nlink.tmp<pid>`，
+         * 存放处里（补丁 0016）是 `.l2s.i<inode>[-n].tmp<pid>`、`.l2s.i<inode>[-n].nlink.tmp<pid>`。
+         */
+        private val TEMP_NAME = Regex("""\.l2s\.(.+\d{4}|i\d+(-\d+)?)(\.nlink)?\.tmp\d+""")
         /** 临时文件年轻于这个时间当作 PRoot 正在用，不报；更老的是被杀留下的。 */
         private const val INFLIGHT_MS = 10 * 60_000L
         /** .l2s.* 和假硬链接修改时间年轻于这个时间当作 PRoot 正在更新，不报断链和孤儿。 */

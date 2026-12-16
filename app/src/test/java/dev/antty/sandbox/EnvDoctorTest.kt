@@ -154,6 +154,45 @@ class EnvDoctorTest {
     }
 
     @Test
+    fun storeLayoutIsHealthyAndLeftoversAreOrphans() {
+        // 补丁 0016：新建的组放在存放处 /.l2s、/root/.l2s，名字叫 .l2s.i<inode>
+        file("/var/lib/dpkg/status", "Package: a\nStatus: install ok installed\n")
+        file("/.l2s/.l2s.i42.data", "s")
+        link("/.l2s/.l2s.i42", "$hostRoot/.l2s/.l2s.i42.data")
+        link("/.l2s/.l2s.i42.nlink", "2")
+        link("/tmp/a", "$hostRoot/.l2s/.l2s.i42")
+        link("/opt/b", "$hostRoot/.l2s/.l2s.i42")
+        file("/root/.l2s/.l2s.i7.data", "r")
+        link("/root/.l2s/.l2s.i7", "$hostRoot/root/.l2s/.l2s.i7.data")
+        link("/root/.l2s/.l2s.i7.nlink", "2")
+        link("/root/x", "$hostRoot/root/.l2s/.l2s.i7")
+        link("/root/y/z", "$hostRoot/root/.l2s/.l2s.i7")
+        assertTrue(doctor().scan().toString(), doctor().scan().ok)
+        // 名字都没了（比如被 PRoot 外的东西删掉）：存放处里那一组是孤儿
+        Files.delete(root.resolve("root/x"))
+        Files.delete(root.resolve("root/y/z"))
+        val r = doctor().scan()
+        assertEquals(listOf("/root/.l2s/.l2s.i7", "/root/.l2s/.l2s.i7.data", "/root/.l2s/.l2s.i7.nlink"), r.orphans)
+        assertTrue(r.brokenLinks.isEmpty())
+    }
+
+    @Test
+    fun storeTempFilesAreInFlightThenOrphans() {
+        file("/var/lib/dpkg/status", "Package: a\nStatus: install ok installed\n")
+        file("/.l2s/.l2s.i42.data", "s")
+        link("/.l2s/.l2s.i42", "$hostRoot/.l2s/.l2s.i42.data")
+        link("/.l2s/.l2s.i42.nlink", "2")
+        link("/tmp/a", "$hostRoot/.l2s/.l2s.i42")
+        link("/tmp/b", "$hostRoot/.l2s/.l2s.i42")
+        link("/.l2s/.l2s.i42.tmp77", "$hostRoot/.l2s/.l2s.i42")
+        link("/.l2s/.l2s.i9-2.nlink.tmp77", "3")
+        // 刚建的：PRoot 可能正在用，不报
+        assertTrue(doctor(later(5 * 60_000L)).scan().toString(), doctor(later(5 * 60_000L)).scan().ok)
+        // 留了很久：被杀留下的
+        assertEquals(listOf("/.l2s/.l2s.i42.tmp77", "/.l2s/.l2s.i9-2.nlink.tmp77"), doctor().scan().orphans)
+    }
+
+    @Test
     fun healthyRootfsIsOk() {
         file("/var/lib/dpkg/status", "Package: a\nStatus: install ok installed\n")
         file("/x/.l2s.a0001.0002", "a")

@@ -1,0 +1,636 @@
+antty：link2symlink 新建的组放进集中存放处，getdents 看不到中间链接和内容文件（2026-12-16）
+
+补丁 0015 之后中间链接 .l2s.<名>NNNN 和内容文件 .data 还留在第一个名字所在的目录，getdents 能看到它们：
+
+1. bun 按目录内容逐个建硬链接（缓存 → node_modules），把这两个内部文件也当普通文件「硬链接」了一份，
+   node_modules 里多出一批名字像 .l2s.*、实际是同一组的又一个名字的文件；git clone --local 后 git fsck
+   把对象目录里的内部文件报成 bad sha1 file。
+2. 整个目录 rm -rf（比如删掉 bun 的缓存）会直接删掉内部文件，别处的名字全部断掉；只是在 getdents 里藏起来
+   又会让目录里的名字删光后 rmdir 报 ENOTEMPTY。
+
+现在第一次建链接时，中间链接、内容文件和 .nlink 都放进存放处：/root 下的原路径用 <根>/root/.l2s，其余用
+<根>/.l2s（重置环境只保留 /root，内容要和名字一起留下，和旧布局里「内容在原路径的目录」效果相同）。
+名字是 .l2s.i<inode>（组活着时 inode 不会被别的文件占用，不撞名，也不受原文件名长度限制）。getdents 只藏
+存放处这个目录本身（只在列根和 /root 时），按路径仍能访问。普通目录里不再有内部文件：rmdir、目录改名、
+删除整个目录都不影响别处的名字。
+
+原路径不在根文件系统里（-b 绑进来的宿主目录，如 ~/.config/antty）、存放处建不起来、或者 rename 报
+EXDEV（不在同一个文件系统）时，照旧放在原目录。已有的旧布局的组不动，照常加链接、删名字。原路径本身是普通符号链接时也留在原目录：符号链接的「内容」是
+目标文字，相对目标要从它自己的目录解析，搬进存放处就断了。
+
+另外两处：
+
+- 同一个根文件系统上可能同时跑着几个 PRoot（几个会话）。改链接数（读、加减、写回）和第一次建链接的转换
+  不是原子的，两个会话同时操作同一组会丢计数、建出两组。进入 link / unlink / rename 时拿根目录的 flock
+  把它们串起来（一个 PRoot 自己是单线程处理系统调用的）。
+- getdents 一批里全是要藏的项时不能返回 0（程序会以为目录读完了）。原来留下最后一个 .nlink，现在留一项、
+  名字换成 "."：遍历目录的程序都会跳过它，藏起来的东西也不会露出来（缓冲区很小时才会遇到）。
+
+--- a/src/extension/link2symlink/link2symlink.c	2026-12-16 06:06:43.491614240 -0600
++++ b/src/extension/link2symlink/link2symlink.c	2026-12-16 07:59:40.466191186 -0600
+@@ -11,6 +11,8 @@
+ #include <stdint.h>    /* uint32_t, */
+ #include <ctype.h>     /* isdigit, */
+ #include <dirent.h>    /* DT_*, */
++#include <inttypes.h>  /* PRIu64, */
++#include <sys/file.h>  /* flock(2), */
+ 
+ #include "extension/extension.h"
+ #include "tracee/tracee.h"
+@@ -18,6 +20,7 @@
+ #include "syscall/syscall.h"
+ #include "syscall/sysnum.h"
+ #include "path/path.h"
++#include "path/binding.h"
+ #include "arch.h"
+ #include "attribute.h"
+ 
+@@ -39,6 +42,24 @@
+ #define NLINK_SUFFIX ".nlink"
+ #define FINAL_SUFFIX_LEN 5
+ 
++/* antty：集中存放处（2026-12-16 起，新建的组）
++ *
++ *     原路径               -> <存放处>/.l2s.i<inode>
++ *     .l2s.i<inode>        -> <存放处>/.l2s.i<inode>.data
++ *     .l2s.i<inode>.nlink  -> "3"
++ *
++ * 中间链接、内容文件、计数都放进存放处，不再留在第一个名字所在的目录：getdents 里看不到它们
++ * （bun 按目录内容逐个建硬链接时不会把它们也复制一份），目录里的名字删光后 rmdir 照常成功，
++ * 整个目录删掉、改名也不影响别处的名字（旧布局下 rm -rf 缓存目录会把 node_modules 里的名字全弄断）。
++ * 存放处只在 getdents 里藏起来，按路径仍能访问。
++ *
++ * 存放处跟着原路径走：/root 下的用 <根>/root/.l2s，其余用 <根>/.l2s——重置环境只保留 /root，
++ * 内容要和名字一起留下（旧布局里内容在原路径的目录，效果相同）。原路径不在根文件系统里
++ * （-b 绑进来的宿主目录，如 ~/.config/antty）、存放处建不起来或不在同一个文件系统时，照旧放在原目录。
++ * 名字用内容文件的 inode：组活着时 inode 不会被别的文件占用，不会撞名，也不受文件名长度限制。 */
++#define STORE_NAME ".l2s"
++#define STORE_PREFIX "i"
++
+ /**
+  * Copy the contents of the @symlink into @value (nul terminated).
+  * This function returns -errno if an error occured, otherwise 0.
+@@ -237,6 +258,93 @@
+ }
+ 
+ /**
++ * @path（宿主路径）在根文件系统 @root 里时返回它在环境里的路径（指向 @path 内部），否则返回 NULL。
++ */
++static const char *guest_part(const char *root, const char *path)
++{
++	size_t len = strlen(root);
++
++	while (len > 1 && root[len - 1] == '/')
++		len--;
++	if (len <= 1)
++		return NULL; /* 根就是宿主的 /：不是 antty 的用法，不用存放处。  */
++	if (strncmp(path, root, len) != 0 || path[len] != '/')
++		return NULL;
++	return path + len;
++}
++
++/* @guest（环境里的路径）对应的存放处在环境里的位置。  */
++static const char *store_guest_dir(const char *guest)
++{
++	return strncmp(guest, "/root/", 6) == 0 ? "/root/" STORE_NAME : "/" STORE_NAME;
++}
++
++/**
++ * 给原路径 @original 找存放处，建好后把宿主路径写进 @store 并返回 0；不该用或用不了时返回 -1。
++ */
++static int store_dir_for(const Tracee *tracee, const char original[PATH_MAX], char store[PATH_MAX])
++{
++	char real_root[PATH_MAX];
++	const char *root = get_root(tracee);
++	const char *guest;
++	struct stat statl;
++	int status;
++	size_t len;
++
++	if (root == NULL)
++		return -1;
++	guest = guest_part(root, original);
++	if (guest == NULL) {
++		/* 原路径已经是规范路径，根可能还带着符号链接（/data/user/0 -> /data/data）。  */
++		if (realpath(root, real_root) == NULL)
++			return -1;
++		root = real_root;
++		guest = guest_part(root, original);
++		if (guest == NULL)
++			return -1;
++	}
++	len = guest - original;
++
++	status = snprintf(store, PATH_MAX, "%.*s%s", (int) len, original, store_guest_dir(guest));
++	if (status < 0 || status >= PATH_MAX)
++		return -1;
++	if (mkdir(store, 0755) < 0 && errno != EEXIST)
++		return -1;
++	/* 不能是环境里的人换上的符号链接之类。  */
++	if (lstat(store, &statl) < 0 || !S_ISDIR(statl.st_mode))
++		return -1;
++	return 0;
++}
++
++/* @dir（宿主路径）是不是根 @root 本身或根里的 /root。  */
++static bool dir_is_store_parent(const char *root, const char *dir)
++{
++	size_t len = strlen(root);
++	const char *rest;
++
++	while (len > 1 && root[len - 1] == '/')
++		len--;
++	if (len <= 1 || strncmp(dir, root, len) != 0)
++		return false;
++	rest = dir + len;
++	return strcmp(rest, "") == 0 || strcmp(rest, "/") == 0
++		|| strcmp(rest, "/root") == 0 || strcmp(rest, "/root/") == 0;
++}
++
++/* @dir（宿主路径）是不是存放处所在的目录（根或 /root）。  */
++static bool is_store_parent(const Tracee *tracee, const char *dir)
++{
++	char real_root[PATH_MAX];
++	const char *root = get_root(tracee);
++
++	if (root == NULL)
++		return false;
++	if (dir_is_store_parent(root, dir))
++		return true;
++	return realpath(root, real_root) != NULL && dir_is_store_parent(real_root, dir);
++}
++
++/**
+  * Move the path pointed to by @tracee's @sysarg to a new location,
+  * symlink the original path to this new one, make @tracee's @sysarg
+  * point to the new location.  This function returns -errno if an
+@@ -300,18 +408,32 @@
+ 		if (status < 0)
+ 			return status;
+ 	} else {
+-		/* 第一次：内容挪到 .l2s.<名>NNNN.data，原路径换成指向中间链接的符号链接。  */
++		/* 第一次：内容挪到存放处的 .l2s.i<inode>.data（用不了存放处时挪到原目录的 .l2s.<名>NNNN.data），
++		 * 原路径换成指向中间链接的符号链接。  */
++		char store[PATH_MAX];
++		bool in_store;
++
+ 		name = strrchr(original, '/');
+ 		if (name == NULL)
+ 			return -EINVAL;
+ 		name++;
+ 		dir_len = name - original;
++		/* 普通符号链接的「内容」是它的目标文字，相对目标要从它自己的目录解析：留在原目录。  */
++		in_store = !S_ISLNK(statl.st_mode) && store_dir_for(tracee, original, store) == 0;
+ 
++	retry:
+ 		for (suffix = 1; suffix < 10000; suffix++) {
+ 			struct stat unused;
+ 
+-			status = snprintf(intermediate, PATH_MAX, "%.*s%s%s%04d",
+-					(int) dir_len, original, PREFIX, name, suffix);
++			if (in_store && suffix == 1)
++				status = snprintf(intermediate, PATH_MAX, "%s/%s%s%" PRIu64,
++						store, PREFIX, STORE_PREFIX, (uint64_t) statl.st_ino);
++			else if (in_store)
++				status = snprintf(intermediate, PATH_MAX, "%s/%s%s%" PRIu64 "-%d",
++						store, PREFIX, STORE_PREFIX, (uint64_t) statl.st_ino, suffix);
++			else
++				status = snprintf(intermediate, PATH_MAX, "%.*s%s%s%04d",
++						(int) dir_len, original, PREFIX, name, suffix);
+ 			if (status < 0 || status + strlen(NLINK_SUFFIX) + 16 >= PATH_MAX)
+ 				return -ENAMETOOLONG;
+ 			if (lstat(intermediate, &unused) == 0)
+@@ -347,6 +469,14 @@
+ 		if (rename(original, final) < 0) {
+ 			status = -errno;
+ 			(void) unlink(tmp);
++			/* 存放处和原路径不在同一个文件系统：撤掉这次的，改用原目录。  */
++			if (status == -EXDEV && in_store) {
++				(void) unlink(intermediate);
++				nlink_path(intermediate, tmp);
++				(void) unlink(tmp);
++				in_store = false;
++				goto retry;
++			}
+ 			goto undo_intermediate;
+ 		}
+ 
+@@ -567,6 +697,8 @@
+ 	char *entries;
+ 	size_t offset;
+ 	bool has_link = false;
++	bool has_store = false;
++	bool store_parent = false;
+ 	bool changed = false;
+ 	size_t total = 0, kept = 0, hidden_offset = 0, hidden_len = 0;
+ 	int dir_fd;
+@@ -589,9 +721,13 @@
+ 			break;
+ 		if (entry->d_type == DT_LNK)
+ 			has_link = true;
++		else if (entry->d_type == DT_DIR && entry->d_reclen > offsetof(struct l2s_dirent64, d_name)
++			 && strncmp(entry->d_name, STORE_NAME,
++				    entry->d_reclen - offsetof(struct l2s_dirent64, d_name)) == 0)
++			has_store = true;
+ 		offset += entry->d_reclen;
+ 	}
+-	if (!has_link)
++	if (!has_link && !has_store)
+ 		goto end;
+ 	total = offset;
+ 
+@@ -602,6 +738,13 @@
+ 	if (dir_fd < 0)
+ 		goto end;
+ 
++	/* 列的是根或 /root 时，存放处不给看。  */
++	if (has_store) {
++		char dir[PATH_MAX];
++		if (my_readlink(proc_fd, dir) == 0)
++			store_parent = is_store_parent(tracee, dir);
++	}
++
+ 	/* 逐项处理，留下的项往前挪（kept 是写到哪儿了）。  */
+ 	for (offset = 0; offset < total; ) {
+ 		struct l2s_dirent64 *entry = (struct l2s_dirent64 *) (entries + offset);
+@@ -612,6 +755,14 @@
+ 			break;
+ 		max_name = reclen - offsetof(struct l2s_dirent64, d_name);
+ 		name_len = strnlen(entry->d_name, max_name);
++		if (store_parent && entry->d_type == DT_DIR && name_len == strlen(STORE_NAME)
++		    && memcmp(entry->d_name, STORE_NAME, name_len) == 0) {
++			hidden_offset = offset;
++			hidden_len = reclen;
++			changed = true;
++			offset += reclen;
++			continue;
++		}
+ 		if (entry->d_type == DT_LNK && name_len < max_name) {
+ 			if (is_nlink_name(entry->d_name, name_len)) {
+ 				hidden_offset = offset;
+@@ -635,9 +786,16 @@
+ 	if (!changed || offset != total)
+ 		goto end;
+ 
+-	/* 全被藏掉时返回 0 会让程序以为读完了：这种少见的情况就把最后一个 .nlink 留着。  */
++	/* 全被藏掉时返回 0 会让程序以为读完了：这种少见的情况（缓冲区很小）留一项，名字换成 "."，
++	 * 遍历目录的程序都会跳过它，藏起来的东西也不会露出来。  */
+ 	if (kept == 0) {
++		struct l2s_dirent64 *entry;
++
+ 		memmove(entries, entries + hidden_offset, hidden_len);
++		entry = (struct l2s_dirent64 *) entries;
++		entry->d_name[0] = '.';
++		entry->d_name[1] = '\0';
++		entry->d_type = DT_DIR;
+ 		kept = hidden_len;
+ 	}
+ 
+@@ -855,6 +1013,38 @@
+ }
+ 
+ /**
++ * 同一个根文件系统上可能同时跑着几个 PRoot（几个会话）。改链接数（读、加减、写回）和第一次建链接的转换
++ * 不是原子的，两个会话同时操作同一组会丢计数、建出两组。这里拿根目录的 flock 把它们串起来
++ * （一个 PRoot 自己是单线程处理系统调用的，不会自己等自己）。拿不到锁时照旧做，不卡住系统调用。
++ */
++static int l2s_lock(const Tracee *tracee)
++{
++	const char *root = get_root(tracee);
++	int fd;
++
++	if (root == NULL)
++		return -1;
++	fd = open(root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
++	if (fd < 0)
++		return -1;
++	while (flock(fd, LOCK_EX) < 0) {
++		if (errno != EINTR) {
++			close(fd);
++			return -1;
++		}
++	}
++	return fd;
++}
++
++static void l2s_unlock(int fd)
++{
++	if (fd >= 0)
++		close(fd); /* 关掉就放开了锁。  */
++}
++
++static int handle_syscall_enter(Tracee *tracee);
++
++/**
+  * Handler for this @extension.  It is triggered each time an @event
+  * occurred.  See ExtensionEvent for the meaning of @data1 and @data2.
+  */
+@@ -892,149 +1082,23 @@
+ 
+ 	case SYSCALL_ENTER_END: {
+ 		Tracee *tracee = TRACEE(extension);
++		int lock;
+ 
+ 		switch (get_sysnum(tracee, ORIGINAL)) {
+ 		case PR_rename:
+-			/*int rename(const char *oldpath, const char *newpath);
+-			 *If newpath is a psuedo hard link decrement the link count.
+-			 */
+-
+-			if (!path_exists(tracee, SYSARG_1))
+-				break;
+-
+-			status = decrement_link_count(tracee, SYSARG_2);
+-			if (status < 0)
+-				return status;
+-
+-			break;
+-
+ 		case PR_renameat:
+-			/*int renameat(int olddirfd, const char *oldpath, int newdirfd, const char *newpath);
+-			 *If newpath is a psuedo hard link decrement the link count.
+-			 */
+-
+-			if (!path_exists(tracee, SYSARG_2))
+-				break;
+-
+-			status = decrement_link_count(tracee, SYSARG_4);
+-			if (status < 0)
+-				return status;
+-
+-			break;
+-
+ 		case PR_renameat2:
+-			/* Same as renameat(2).  With RENAME_NOREPLACE the
+-			 * target is never replaced, and RENAME_EXCHANGE
+-			 * removes nothing: link counts don't change.  */
+-			if (peek_reg(tracee, ORIGINAL, SYSARG_5) != 0
+-			    || !path_exists(tracee, SYSARG_2))
+-				break;
+-
+-			status = decrement_link_count(tracee, SYSARG_4);
+-			if (status < 0)
+-				return status;
+-
+-			break;
+-
+ 		case PR_unlink:
+-			/* If path points a file that is an symlink to a file that begins
+-			 *   with PREFIX, let the file be deleted, but also decrement the
+-			 *   hard link count, if it is greater than 1, otherwise delete
+-			 *   the original file and intermediate file too.
+-			 */
+-
+-			status = decrement_link_count(tracee, SYSARG_1);
+-			if (status < 0)
+-				return status;
+-
+-			break;
+-
+ 		case PR_unlinkat:
+-			/* If path points a file that is a symlink to a file that begins
+-			 *   with PREFIX, let the file be deleted, but also delete the
+-			 *   symlink that was created and decremnt the count that is tacked
+-			 *   to end of original file.
+-			 *
+-			 * rmdir(2) is unlinkat(AT_REMOVEDIR) on arm64: it
+-			 * fails on a fake link (ENOTDIR), nothing is removed.
+-			 */
+-			if ((peek_reg(tracee, ORIGINAL, SYSARG_3) & AT_REMOVEDIR) != 0)
+-				break;
+-
+-			status = decrement_link_count(tracee, SYSARG_2);
+-			if (status < 0)
+-				return status;
+-
+-			break;
+-
+ 		case PR_link:
+-			/* Convert:
+-			 *
+-			 *     int link(const char *oldpath, const char *newpath);
+-			 *
+-			 * into:
+-			 *
+-			 *     int symlink(const char *oldpath, const char *newpath);
+-			 */
+-
+-			status = check_new_path(tracee, SYSARG_2);
+-			if (status < 0)
+-				return status;
+-
+-			status = move_and_symlink_path(tracee, SYSARG_1);
+-			if (status < 0)
+-				return status;
+-
+-			if (detranslate_sysnum(get_abi(tracee), PR_symlink) == SYSCALL_AVOIDER) {
+-				poke_reg(tracee, SYSARG_3, peek_reg(tracee, CURRENT, SYSARG_2));
+-				poke_reg(tracee, SYSARG_2, (word_t) AT_FDCWD);
+-				set_sysnum(tracee, PR_symlinkat);
+-			} else {
+-				set_sysnum(tracee, PR_symlink);
+-			}
+-			break;
+-
+ 		case PR_linkat:
+-			/* Convert:
+-			 *
+-			 *     int linkat(int olddirfd, const char *oldpath,
+-			 *                int newdirfd, const char *newpath, int flags);
+-			 *
+-			 * into:
+-			 *
+-			 *     int symlink(const char *oldpath, const char *newpath);
+-			 *
+-			 * Note: PRoot has already canonicalized
+-			 * linkat() paths this way:
+-			 *
+-			 *   olddirfd + oldpath -> oldpath
+-			 *   newdirfd + newpath -> newpath
+-			 */
+-
+-			status = check_new_path(tracee, SYSARG_4);
+-			if (status < 0)
+-				return status;
+-
+-			status = move_and_symlink_path(tracee, SYSARG_2);
+-			if (status < 0)
+-				return status;
+-
+-			if (detranslate_sysnum(get_abi(tracee), PR_symlink) == SYSCALL_AVOIDER) {
+-				poke_reg(tracee, SYSARG_1, peek_reg(tracee, CURRENT, SYSARG_2));
+-				poke_reg(tracee, SYSARG_2, (word_t) AT_FDCWD);
+-				poke_reg(tracee, SYSARG_3, peek_reg(tracee, CURRENT, SYSARG_4));
+-				set_sysnum(tracee, PR_symlinkat);
+-			} else {
+-				poke_reg(tracee, SYSARG_1, peek_reg(tracee, CURRENT, SYSARG_2));
+-				poke_reg(tracee, SYSARG_2, peek_reg(tracee, CURRENT, SYSARG_4));
+-				set_sysnum(tracee, PR_symlink);
+-			}
+-			break;
+-
++			lock = l2s_lock(tracee);
++			status = handle_syscall_enter(tracee);
++			l2s_unlock(lock);
++			return status;
+ 		default:
+-			break;
++			return 0;
+ 		}
+-		return 0;
+ 	}
+ 
+ 	case SYSCALL_EXIT_END: {
+@@ -1068,3 +1132,152 @@
+ 		return 0;
+ 	}
+ }
++
++/* 进入 link / unlink / rename 时的处理（拿着 l2s_lock）。  */
++static int handle_syscall_enter(Tracee *tracee)
++{
++	int status;
++
++	switch (get_sysnum(tracee, ORIGINAL)) {
++	case PR_rename:
++		/*int rename(const char *oldpath, const char *newpath);
++		 *If newpath is a psuedo hard link decrement the link count.
++		 */
++
++		if (!path_exists(tracee, SYSARG_1))
++			break;
++
++		status = decrement_link_count(tracee, SYSARG_2);
++		if (status < 0)
++			return status;
++
++		break;
++
++	case PR_renameat:
++		/*int renameat(int olddirfd, const char *oldpath, int newdirfd, const char *newpath);
++		 *If newpath is a psuedo hard link decrement the link count.
++		 */
++
++		if (!path_exists(tracee, SYSARG_2))
++			break;
++
++		status = decrement_link_count(tracee, SYSARG_4);
++		if (status < 0)
++			return status;
++
++		break;
++
++	case PR_renameat2:
++		/* Same as renameat(2).  With RENAME_NOREPLACE the
++		 * target is never replaced, and RENAME_EXCHANGE
++		 * removes nothing: link counts don't change.  */
++		if (peek_reg(tracee, ORIGINAL, SYSARG_5) != 0
++		    || !path_exists(tracee, SYSARG_2))
++			break;
++
++		status = decrement_link_count(tracee, SYSARG_4);
++		if (status < 0)
++			return status;
++
++		break;
++
++	case PR_unlink:
++		/* If path points a file that is an symlink to a file that begins
++		 *   with PREFIX, let the file be deleted, but also decrement the
++		 *   hard link count, if it is greater than 1, otherwise delete
++		 *   the original file and intermediate file too.
++		 */
++
++		status = decrement_link_count(tracee, SYSARG_1);
++		if (status < 0)
++			return status;
++
++		break;
++
++	case PR_unlinkat:
++		/* If path points a file that is a symlink to a file that begins
++		 *   with PREFIX, let the file be deleted, but also delete the
++		 *   symlink that was created and decremnt the count that is tacked
++		 *   to end of original file.
++		 *
++		 * rmdir(2) is unlinkat(AT_REMOVEDIR) on arm64: it
++		 * fails on a fake link (ENOTDIR), nothing is removed.
++		 */
++		if ((peek_reg(tracee, ORIGINAL, SYSARG_3) & AT_REMOVEDIR) != 0)
++			break;
++
++		status = decrement_link_count(tracee, SYSARG_2);
++		if (status < 0)
++			return status;
++
++		break;
++
++	case PR_link:
++		/* Convert:
++		 *
++		 *     int link(const char *oldpath, const char *newpath);
++		 *
++		 * into:
++		 *
++		 *     int symlink(const char *oldpath, const char *newpath);
++		 */
++
++		status = check_new_path(tracee, SYSARG_2);
++		if (status < 0)
++			return status;
++
++		status = move_and_symlink_path(tracee, SYSARG_1);
++		if (status < 0)
++			return status;
++
++		if (detranslate_sysnum(get_abi(tracee), PR_symlink) == SYSCALL_AVOIDER) {
++			poke_reg(tracee, SYSARG_3, peek_reg(tracee, CURRENT, SYSARG_2));
++			poke_reg(tracee, SYSARG_2, (word_t) AT_FDCWD);
++			set_sysnum(tracee, PR_symlinkat);
++		} else {
++			set_sysnum(tracee, PR_symlink);
++		}
++		break;
++
++	case PR_linkat:
++		/* Convert:
++		 *
++		 *     int linkat(int olddirfd, const char *oldpath,
++		 *                int newdirfd, const char *newpath, int flags);
++		 *
++		 * into:
++		 *
++		 *     int symlink(const char *oldpath, const char *newpath);
++		 *
++		 * Note: PRoot has already canonicalized
++		 * linkat() paths this way:
++		 *
++		 *   olddirfd + oldpath -> oldpath
++		 *   newdirfd + newpath -> newpath
++		 */
++
++		status = check_new_path(tracee, SYSARG_4);
++		if (status < 0)
++			return status;
++
++		status = move_and_symlink_path(tracee, SYSARG_2);
++		if (status < 0)
++			return status;
++
++		if (detranslate_sysnum(get_abi(tracee), PR_symlink) == SYSCALL_AVOIDER) {
++			poke_reg(tracee, SYSARG_1, peek_reg(tracee, CURRENT, SYSARG_2));
++			poke_reg(tracee, SYSARG_2, (word_t) AT_FDCWD);
++			poke_reg(tracee, SYSARG_3, peek_reg(tracee, CURRENT, SYSARG_4));
++			set_sysnum(tracee, PR_symlinkat);
++		} else {
++			poke_reg(tracee, SYSARG_1, peek_reg(tracee, CURRENT, SYSARG_2));
++			poke_reg(tracee, SYSARG_2, peek_reg(tracee, CURRENT, SYSARG_4));
++			set_sysnum(tracee, PR_symlink);
++		}
++		break;
++
++	default:
++		break;
++	}
++	return 0;
++}

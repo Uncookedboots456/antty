@@ -88,7 +88,7 @@
 > - **补丁 `0015` 前发现**：npm（Debian 的 9.2 / Node 20）偶发 `ENOENT: rename … _cacache`，根因是 link2symlink 每次 link / unlink 都给内容文件改名，和别的线程的 `chmod` 撞上；`bun install` 默认后端全部 `EINVAL`，根因是假硬链接在 `getdents` 里是 `DT_LNK`、`lstat` 却是普通文件；环境 `umask` 是 `0077`；Claude Code、agy 装在 `~/.local/bin`，不在 PATH。
 > - **补丁 `0015` 后复测通过**：`AGT-13`（并发 link + unlink + chmod 5 轮 × 400 次 0 失败；`npm install -g` 清缓存连装两次成功）、`AGT-14`（`bun install` 默认后端装 67 个包、重装 3 次成功；`find -type f` 列出硬链接）、`AGT-15`（`umask` 为 `0022`；三个官方安装器装完后 `claude` / `agy` / `pi` 直接能用，TUI 正常；agy 在 39 位虚拟地址的内核上能跑）、`FS-08`、`PKG-04`（`dpkg --audit` 干净，新旧两种假硬链接布局并存）。
 > - **`AGT-10` 通过**（pi 1.10.0，独立 Node 22）：read `~/AGENTS.md` → write / edit `/tmp/antty-pi-test.txt` → bash；`su -c id` 得 `75` 后 pi 自己执行 `antty wait`，批准后得 `0`；`adb shell getprop …` 拒绝后得 `77`，pi 按提示不重试。pi 能覆盖 Agent 侧的验收，Claude Code、agy 只验到安装和启动。
-> - **仍然存在**：`git fsck` 把对象目录里假硬链接的内部文件报成 `bad sha1 file`；`linkat(fd, "", AT_EMPTY_PATH)` 是 `ENOENT`（6.10 之前的内核上普通用户本来如此）；Debian trixie 的 Node 是 20，pi 等要求 Node 22 的工具要用它们自己的安装器。
+> - **仍然存在**：`git fsck` 把对象目录里假硬链接的内部文件报成 `bad sha1 file`（**0016 修了新建的组**，见 0.6）；`linkat(fd, "", AT_EMPTY_PATH)` 是 `ENOENT`（6.10 之前的内核上普通用户本来如此）；Debian trixie 的 Node 是 20，pi 等要求 Node 22 的工具要用它们自己的安装器。
 
 ### 0.6 2026-12-16 推荐版 rootfs 与「环境检查与修复」误报排查（一加平板 OPD2413 / Android 16）
 
@@ -100,7 +100,11 @@
 >   实际是同一组的又一个名字的假硬链接；EnvDoctor 只看名字，把 7460 个报成「没人用的 .l2s 文件」，修复会在宿主上直接删掉它们（`.nlink` 计数从此偏大）。
 >   现在按链接目标区分 PRoot 自己的文件和复制出来的名字，同一个环境复查「没有发现问题」。另外这一轮还修了：符号链接 / FIFO 的硬链接被当成断链、目录搬家后删掉还能找回的内容、
 >   dpkg 在跑时 `antty doctor` 报 FAIL、旧报告让修复覆盖已经好了的 `status`、重装失败仍打印「Repair complete」、期望删除的包被重装、`/var/lib/dpkg/updates` 里中断的日志没报。
-> - **仍然存在**：PRoot 的 `getdents` 只藏了 `.nlink`，中间链接和内容文件仍然可见，所以 bun 这类程序会把它们也复制一份（无害，只多出几个名字）；有大量 node_modules 时检查要半分钟左右。
+> - **补丁 `0016`（同日）**：新建的硬链接组把中间链接、内容文件和 `.nlink` 放进集中存放处（`/root` 下的用 `/root/.l2s`，其余 `/.l2s`，名字 `.l2s.i<inode>`），
+>   getdents 只藏存放处本身。平板上：`/`、`/root`、node_modules、bun 缓存、git 对象目录里都看不到内部文件；`rm -rf` 掉 bun 缓存后 node_modules 照常可用、链接数从 2 降到 1；
+>   `git clone --local` 后 `git fsck` 干净；对相对符号链接建硬链接两个名字都能读；竞态 0 失败；`dpkg --audit` 干净；修复页「没有发现问题」。
+>   桌面临时根里另测了三个会话同时建链接（加了根目录的 `flock`，0 错误）和 24 / 32 字节的 getdents 缓冲区（不露出 `.l2s`）。
+> - **仍然存在**：0016 之前建的组（旧布局）不动，内部文件仍在原目录里可见；绑进来的外部目录（`~/.config/antty`）照旧用原目录；有大量 node_modules 时检查要半分钟左右。
 
 ---
 
