@@ -48,6 +48,18 @@ interface PrivilegeSource {
      */
     suspend fun connect(interactive: Boolean = true): IPrivHelper
 
+    /**
+     * 给人看的来源名（产品名，不翻译）：`Shizuku`、`KernelSU`、`Magisk`……认不出具体是哪家时返回 null，界面用自己的叫法。
+     * 批准卡片的身份行用它（「root · KernelSU」）。
+     */
+    fun label(): String? = null
+
+    /**
+     * 连上以后 helper 会是什么 uid（0 或 2000）；还不知道时返回 null。批准卡片在执行之前用它预告「经 root 降权」。
+     * 默认只在已连上时知道。
+     */
+    fun expectedUid(): Int? = (status.value as? SourceStatus.Ready)?.uid
+
     /** 来源用不了时给 Agent 看的英文（[code] 是这个来源 [status] 里的机器码）。 */
     fun unavailableMessage(code: String, identity: Identity): String = HostRouter.unavailableMessage(code, identity)
 

@@ -63,6 +63,28 @@ object RiskRules {
         return table(words) ?: scan(command)
     }
 
+    /** 只读的命令（不分子命令，整条都是读）。 */
+    private val READ_COMMANDS = setOf(
+        "getprop", "dumpsys", "ls", "cat", "id", "df", "whoami", "uname", "pwd", "ps", "date", "stat", "du",
+        "head", "tail", "wc", "grep", "echo", "which", "uptime", "free", "readlink", "realpath", "getenforce",
+        "md5sum", "sha1sum", "sha256sum", "file", "lsof", "netstat", "printenv", "true", "false",
+        "screencap", "test", "[", "basename", "dirname", "sleep",
+    )
+
+    /**
+     * 有子命令的命令要几段才算「到了子命令」（和下面 [table] 的分支一一对应：pm 看第 2 段、cmd 看第 3 段…）。
+     * 前缀规则至少要这么长；[READ_COMMANDS] 和 logcat 没有子命令，1 段就够。不在这两处的命令不能记成前缀。
+     */
+    private val SUBCOMMAND_DEPTH = mapOf(
+        "pm" to 2, "cmd" to 3, "settings" to 2, "appops" to 2, "am" to 2, "wm" to 2,
+    )
+
+    /** 命令 [cmd] 的前缀规则最少要几段；不能记成前缀时返回 null。 */
+    fun prefixDepth(cmd: String): Int? = when {
+        cmd in WRAPPERS || cmd == "toybox" || cmd == "busybox" -> null
+        else -> SUBCOMMAND_DEPTH[cmd] ?: if (cmd in READ_COMMANDS || cmd == "logcat") 1 else null
+    }
+
     /**
      * 会去执行别的命令的「外壳」：后面跟的才是真正要跑的东西，查表看不出来，交给全文找词。
      * toybox / busybox 后面跟的是子命令，去掉它再查。
@@ -79,10 +101,7 @@ object RiskRules {
         val sub = w.getOrNull(1)
         if (cmd in WRAPPERS) return null
         return when (cmd) {
-            "getprop", "dumpsys", "ls", "cat", "id", "df", "whoami", "uname", "pwd", "ps", "date", "stat", "du",
-            "head", "tail", "wc", "grep", "echo", "which", "uptime", "free", "readlink", "realpath", "getenforce",
-            "md5sum", "sha1sum", "sha256sum", "file", "lsof", "netstat", "printenv", "true", "false",
-            "screencap", "test", "[", "basename", "dirname", "sleep", -> READ
+            in READ_COMMANDS -> READ
             "logcat" -> logcat(w.drop(1))
             "pm" -> pm(sub)
             "cmd" -> cmd(sub, w.getOrNull(2))

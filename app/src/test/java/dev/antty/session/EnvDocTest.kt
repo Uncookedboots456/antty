@@ -113,6 +113,22 @@ class EnvDocTest {
         assertTrue(doc, "(300 s)" in doc)
     }
 
+    @Test fun listsPrefixRulesAndRoutes() {
+        val rule = dev.antty.bridge.PrefixRule("adb shell pm list packages", readOnly = true)
+        val doc = EnvDoc.render(
+            300,
+            ApprovalCenter.Remembered(
+                sessionPrefixes = mapOf("ab12cd34" to setOf(rule)),
+                globalPrefixes = setOf(dev.antty.bridge.PrefixRule("adb shell dumpsys battery", readOnly = false)),
+            ),
+            routes = EnvDoc.Routes(su = "runs as root (uid 0) via KernelSU", adb = "runs as the shell user (uid 2000) via Shizuku"),
+        )
+        assertTrue(doc, "- [session ab12cd34] [prefix] `adb shell pm list packages …` (read-only)" in doc)
+        assertTrue(doc, "- [global] [prefix] `adb shell dumpsys battery …`" in doc)
+        assertTrue(doc, "Right now: su runs as root (uid 0) via KernelSU; adb runs as the shell user (uid 2000) via Shizuku." in doc)
+        assertTrue(doc, "even when they start with a remembered prefix" in doc)
+    }
+
     @Test fun statesUserLanguage() {
         assertTrue(EnvDoc.render(300, ApprovalCenter.Remembered()).startsWith("User language: English (en)."))
         val hant = EnvDoc.render(300, ApprovalCenter.Remembered(), userLang = "zh-Hant")

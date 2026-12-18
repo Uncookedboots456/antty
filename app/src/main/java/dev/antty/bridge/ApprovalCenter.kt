@@ -18,9 +18,11 @@ import java.util.concurrent.atomic.AtomicInteger
  * - 「允许并记住」默认只记在当前会话里，会话结束就作废。
  * - 记住为「全局」是危险项，[allowGlobal] 默认关闭，只能在设置里手动打开。
  * - 等待超时一律拒绝，并把原因告诉调用方（画布 06 屏）。
- * - 按**完整命令**记住，不做通配：批准一条只放行这一条，不会批准一个、放行一类。
- *   「完整命令」是解析后的 [Operation.display]：`adb shell a b` 和 `adb shell "a b"` 是同一条。
- *   高风险操作（su、卸载等）永远不能记住，每次都问。前缀规则以后加（architecture.md 2.7）。
+ * - 默认按**完整命令**记住：批准一条只放行这一条。「完整命令」是解析后的 [Operation.display]：
+ *   `adb shell a b` 和 `adb shell "a b"` 是同一条。
+ * - 前缀规则（[PrefixRule]，architecture.md 2.7）：只限简单的 adb shell 命令、普通或只读风险、前缀至少到子命令；
+ *   卡片上满足条件时才出现「所有 … 」。
+ * - 高风险操作（su、卸载等）永远不能记住，每次都问；记过的规则也不放行高风险命令。
  *
  * 一个请求从发出到执行：[check] 发出 → 界面 [decide] → 调用方 [claim] 领取结果。
  * 批准后的命令只能被领取一次（「允许一次」就是一次），也只能由发出它的会话领取。
@@ -40,8 +42,9 @@ class ApprovalCenter(
         @Synchronized get
         @Synchronized set(value) {
             field = value
-            if (!value && globalGrants.isNotEmpty()) {
+            if (!value && (globalGrants.isNotEmpty() || globalPrefixes.isNotEmpty())) {
                 globalGrants.clear()
+                globalPrefixes.clear()
                 publishRemembered()
             }
         }
@@ -72,6 +75,10 @@ class ApprovalCenter(
         val assessment: Assessment,
         val createdAt: Long,
         val timeoutSec: Int,
+        /** 卡片上能提供的前缀规则；null 表示只能精确记住（或者根本不能记住）。 */
+        val prefix: PrefixRule? = null,
+        /** install / push 交来的本地文件大小（字节），卡片的操作摘要用。 */
+        val fileSize: Long? = null,
     ) {
         val risk: Risk get() = assessment.risk
         val target: String get() = op.target
@@ -102,6 +109,8 @@ class ApprovalCenter(
 
     private val sessionGrants = mutableMapOf<String, MutableSet<String>>()
     private val globalGrants = mutableSetOf<String>()
+    private val sessionPrefixes = mutableMapOf<String, MutableSet<PrefixRule>>()
+    private val globalPrefixes = mutableSetOf<PrefixRule>()
 
     private val _pending = MutableStateFlow<List<Pending>>(emptyList())
     /** 界面订阅它来显示批准卡片（画布 01 屏）。 */
@@ -111,21 +120,27 @@ class ApprovalCenter(
     /** 已记住的授权。变化时重写 ~/AGENTS.md，设置页的撤销列表也用它。 */
     val remembered: StateFlow<Remembered> = _remembered.asStateFlow()
 
-    /** 已记住的授权快照：会话编号 → 命令；[global] 是全局记住的命令。 */
+    /**
+     * 已记住的授权快照：会话编号 → 命令；[global] 是全局记住的命令。
+     * 前缀规则单独两份（[sessionPrefixes]、[globalPrefixes]），和精确的分开存，不会把一条精确命令误读成前缀。
+     */
     data class Remembered(
         val sessions: Map<String, Set<String>> = emptyMap(),
         val global: Set<String> = emptySet(),
+        val sessionPrefixes: Map<String, Set<PrefixRule>> = emptyMap(),
+        val globalPrefixes: Set<PrefixRule> = emptySet(),
     )
 
     /** 已经记住的授权直接放行（返回 null）；否则发出一个新请求，返回它（还没有结果）。 */
     @Synchronized
-    fun check(sessionId: String, op: Operation): Pending? {
+    fun check(sessionId: String, op: Operation, fileSize: Long? = null): Pending? {
         val assessment = RiskRules.classify(op)
-        val key = grantKey(op)
         // 高风险永远不查记住的授权：就算以前记过（比如规则变严之前），也要重新问
-        val global = allowGlobal && key in globalGrants
-        if (assessment.rememberable && (global || sessionGrants[sessionId]?.contains(key) == true)) return null
-        val p = Pending(nextId.getAndIncrement(), sessionId, op, assessment, now(), timeoutSec)
+        if (assessment.rememberable && isRemembered(sessionId, op, assessment)) return null
+        val p = Pending(
+            nextId.getAndIncrement(), sessionId, op, assessment, now(), timeoutSec,
+            prefix = PrefixRule.offer(op, assessment), fileSize = fileSize,
+        )
         waiters[p.id] = CompletableDeferred()
         unclaimed[p.id] = p
         _pending.update { it + p }
@@ -163,33 +178,54 @@ class ApprovalCenter(
         }
     }
 
-    /** 界面上点了按钮。 */
+    private fun isRemembered(sessionId: String, op: Operation, assessment: Assessment): Boolean {
+        val key = grantKey(op)
+        if (allowGlobal && key in globalGrants) return true
+        if (sessionGrants[sessionId]?.contains(key) == true) return true
+        val prefixes = sessionPrefixes[sessionId].orEmpty() + if (allowGlobal) globalPrefixes else emptySet()
+        return prefixes.any { it.matches(op, assessment.risk) }
+    }
+
+    /**
+     * 界面上点了按钮。[prefix] 为 true 时记住卡片上提供的前缀规则（[Pending.prefix]）；
+     * 这个请求没有提供前缀时按精确命令记住，不会自己造一条前缀。
+     */
     @Synchronized
-    fun decide(id: Int, decision: Decision) {
+    fun decide(id: Int, decision: Decision, prefix: Boolean = false) {
         val p = _pending.value.firstOrNull { it.id == id } ?: return
         if (decision == Decision.DENY) {
             resolve(id, Outcome.Denied("user_denied"))
             return
         }
         // 高风险只能允许一次，界面不给「记住」按钮；这里再兜一次底
-        if (p.assessment.rememberable) {
-            val key = grantKey(p.op)
-            when (decision) {
-                Decision.ALLOW_SESSION -> sessionGrants.getOrPut(p.sessionId) { mutableSetOf() } += key
-                // 设置里没打开全局时，按「仅本会话」处理，不会悄悄变成全局
-                Decision.ALLOW_GLOBAL ->
-                    if (allowGlobal) globalGrants += key else sessionGrants.getOrPut(p.sessionId) { mutableSetOf() } += key
-                else -> Unit
+        if (p.assessment.rememberable && decision != Decision.ALLOW_ONCE) {
+            // 设置里没打开全局时，按「仅本会话」处理，不会悄悄变成全局
+            val global = decision == Decision.ALLOW_GLOBAL && allowGlobal
+            val rule = p.prefix?.takeIf { prefix }
+            when {
+                rule != null && global -> addRule(globalPrefixes, rule)
+                rule != null -> addRule(sessionPrefixes.getOrPut(p.sessionId) { mutableSetOf() }, rule)
+                global -> globalGrants += grantKey(p.op)
+                else -> sessionGrants.getOrPut(p.sessionId) { mutableSetOf() } += grantKey(p.op)
             }
             publishRemembered()
         }
         resolve(id, Outcome.Allowed)
     }
 
+    /** 同一个前缀只留一条：已有不限只读的就不再加只读的，加不限只读的时换掉只读的。 */
+    private fun addRule(set: MutableSet<PrefixRule>, rule: PrefixRule) {
+        val same = set.filter { it.key == rule.key }
+        if (same.any { !it.readOnly }) return
+        set -= same.toSet()
+        set += rule
+    }
+
     /** 会话结束：它记住的授权一起作废，它还在等的请求按拒绝处理，没领取的结果丢掉。 */
     @Synchronized
     fun endSession(sessionId: String) {
         sessionGrants.remove(sessionId)
+        sessionPrefixes.remove(sessionId)
         publishRemembered()
         _pending.value.filter { it.sessionId == sessionId }.forEach { resolve(it.id, Outcome.Denied("session_ended")) }
         unclaimed.values.removeAll { it.sessionId == sessionId }
@@ -197,9 +233,10 @@ class ApprovalCenter(
 
     /** App 启动时恢复落盘的全局授权（[dev.antty.settings.BridgeConfig.globalGrants]）。没开全局时什么也不做。 */
     @Synchronized
-    fun restoreGlobal(keys: Collection<String>) {
+    fun restoreGlobal(keys: Collection<String>, prefixes: Collection<PrefixRule> = emptyList()) {
         if (!allowGlobal) return
         globalGrants += keys
+        prefixes.forEach { addRule(globalPrefixes, it) }
         publishRemembered()
     }
 
@@ -209,10 +246,19 @@ class ApprovalCenter(
         publishRemembered()
     }
 
+    /** 撤销一条前缀规则（[sessionId] 为 null 是全局的）。 */
+    @Synchronized
+    fun revokePrefix(sessionId: String?, rule: PrefixRule) {
+        if (sessionId == null) globalPrefixes.removeAll { it.key == rule.key } else sessionPrefixes[sessionId]?.removeAll { it.key == rule.key }
+        publishRemembered()
+    }
+
     private fun publishRemembered() {
         _remembered.value = Remembered(
             sessions = sessionGrants.filterValues { it.isNotEmpty() }.mapValues { it.value.toSet() },
             global = globalGrants.toSet(),
+            sessionPrefixes = sessionPrefixes.filterValues { it.isNotEmpty() }.mapValues { it.value.toSet() },
+            globalPrefixes = globalPrefixes.toSet(),
         )
     }
 

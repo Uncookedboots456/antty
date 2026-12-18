@@ -137,4 +137,51 @@ class HostRouterTest {
         assertTrue(env.contains("ANDROID_DATA=/data") && env.contains("HOME=/") && env.contains("USER=shell"))
         assertFalse(PrivHelper.childEnv(asShell = false, base = emptyMap()).any { it.startsWith("USER=") })
     }
+
+    // ---- 「优先使用」和预告（D6） ----
+
+    @Test fun preferredSourceGoesFirst() {
+        val shizuku = FakeSource("shizuku", setOf(Identity.SHELL), SourceStatus.Available, helperUid = 2000)
+        val root = FakeSource("root", setOf(Identity.ROOT, Identity.SHELL), SourceStatus.Available, helperUid = 0)
+        val router = HostRouter(listOf(shizuku, root))
+        assertSame(shizuku, open(router, Identity.SHELL).source)
+        // 改了下一条就按新的挑，已连上的 Shizuku 也让位
+        router.preference = "root"
+        val r = open(router, Identity.SHELL)
+        assertSame(root, r.source)
+        assertTrue(r.asShell)
+        router.preference = HostRouter.AUTO
+        assertSame(shizuku, open(router, Identity.SHELL).source)
+    }
+
+    @Test fun preferredButUnavailableFallsBack() {
+        val shizuku = FakeSource("shizuku", setOf(Identity.SHELL), SourceStatus.Unavailable("shizuku_not_running"))
+        val root = FakeSource("root", setOf(Identity.ROOT, Identity.SHELL), SourceStatus.Available)
+        val router = HostRouter(listOf(shizuku, root)).apply { preference = "shizuku" }
+        assertSame(root, open(router, Identity.SHELL).source)
+    }
+
+    @Test fun offMeansNothingRuns() {
+        val root = FakeSource("root", setOf(Identity.ROOT, Identity.SHELL), SourceStatus.Ready(0))
+        val router = HostRouter(listOf(root)).apply { preference = HostRouter.OFF }
+        assertEquals("sources_off", expectFailure(router, Identity.ROOT).code)
+        assertEquals(0, root.connects)
+        assertEquals(null, router.preview(Identity.SHELL))
+        assertTrue("turned off" in router.describe())
+    }
+
+    @Test fun previewTellsDowngrade() {
+        val root = FakeSource("root", setOf(Identity.ROOT, Identity.SHELL), SourceStatus.Ready(0))
+        val router = HostRouter(listOf(root))
+        assertEquals(true, router.preview(Identity.SHELL)?.downgraded)
+        assertEquals(false, router.preview(Identity.ROOT)?.downgraded)
+        val shell = FakeSource("shizuku", setOf(Identity.SHELL), SourceStatus.Ready(2000))
+        assertEquals(false, HostRouter(listOf(shell)).preview(Identity.SHELL)?.downgraded)
+        // 没连上、来源也说不准 uid：不知道
+        val unknown = FakeSource("x", setOf(Identity.SHELL), SourceStatus.Available)
+        assertEquals(null, HostRouter(listOf(unknown)).preview(Identity.SHELL)?.downgraded)
+        assertEquals(null, HostRouter(listOf(unknown)).preview(Identity.ROOT))
+        assertTrue(HostRouter(listOf(unknown)).describeRoute(Identity.ROOT).startsWith("unavailable"))
+        assertTrue("dropped from root" in router.describeRoute(Identity.SHELL))
+    }
 }

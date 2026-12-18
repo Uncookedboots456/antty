@@ -61,7 +61,7 @@ internal fun SettingsActivity.buildHome(body: LinearLayout) {
 
     section(body, getString(R.string.home_sec_system))
     group(body).let { g ->
-        addRow(g, r(R.string.home_row_bridge, Icon.Kind.SHIELD, "su") { push(Screen.BRIDGE) })
+        addRow(g, r(R.string.home_row_bridge, Icon.Kind.SHIELD, "su · adb") { push(Screen.BRIDGE) })
         addRow(g, r(R.string.home_row_repair, Icon.Kind.PULSE, trailing = repairStatusTag()) { push(Screen.REPAIR) })
         addRow(g, r(R.string.home_row_config, Icon.Kind.FILE) { openConfig() })
     }
@@ -210,7 +210,7 @@ private val ENTRIES = listOf(
 
     Entry(R.string.home_row_bridge, intArrayOf(R.string.home_sec_system), "su adb root 桥接 橋接 审批 批准 权限 權限", action = go(Screen.BRIDGE)),
     Entry(R.string.home_e_root_bridge, intArrayOf(R.string.home_sec_system, R.string.home_row_bridge), "su root", action = go(Screen.BRIDGE)),
-    Entry(R.string.home_e_adb_bridge, intArrayOf(R.string.home_sec_system, R.string.home_row_bridge), "adb 无线调试", todo = true),
+    Entry(R.string.home_e_adb_bridge, intArrayOf(R.string.home_sec_system, R.string.home_row_bridge), "adb shizuku 特权来源 特權來源 privilege source 前缀 前綴 prefix", action = go(Screen.BRIDGE)),
     Entry(R.string.home_e_grants, intArrayOf(R.string.home_sec_system, R.string.home_row_bridge), "撤销 撤銷 记住 記住 授权 授權 grant", action = go(Screen.BRIDGE)),
     Entry(R.string.home_e_timeout, intArrayOf(R.string.home_sec_system, R.string.home_row_bridge), "超时 逾時 timeout 审批", action = go(Screen.BRIDGE)),
     Entry(R.string.home_e_allow_global, intArrayOf(R.string.home_sec_system, R.string.home_row_bridge), "全局 全域 global 危险", action = go(Screen.BRIDGE)),

@@ -63,4 +63,13 @@
     <string name="bridge_source_root_denied">su 管理器拒絕了</string>
     <string name="bridge_source_root_timeout">逾時</string>
     <string name="bridge_source_root_failed">helper 沒有啟動</string>
+    <string name="bridge_prefer">優先使用</string>
+    <string name="bridge_prefer_title">特權來源</string>
+    <string name="bridge_prefer_auto">自動</string>
+    <string name="bridge_prefer_off">關閉</string>
+    <string name="bridge_prefer_note">關閉後 su 和 adb 都無法使用</string>
+    <string name="bridge_source_ids">%1$s · %2$s</string>
+    <string name="bridge_sources_note">這裡給 antty 的授權，環境裡經批准都能用到；環境被攻破就等於拿到這些授權。</string>
+    <string name="bridge_tag_prefix">前綴</string>
+    <string name="bridge_tag_read_only">唯讀</string>
 </resources>

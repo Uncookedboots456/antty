@@ -15,6 +15,9 @@ import android.widget.TextView
 import dev.antty.bridge.ApprovalCenter
 import dev.antty.R
 import dev.antty.bridge.ApprovalCenter.Decision
+import dev.antty.bridge.Operation
+import dev.antty.priv.HostRouter
+import dev.antty.priv.Identity
 
 /**
  * 批准卡片（界面 v1.0，画布 01 / 01e）：浮在终端上，拒绝 / 允许并记住 / 允许一次。
@@ -24,6 +27,10 @@ import dev.antty.bridge.ApprovalCenter.Decision
  * - 记住范围默认「仅本会话」。「全局」是危险项：设置里没打开时是灰字、点不了；
  *   打开后可以选，选中时分段和「允许并记住」都变成危险色。每个新请求都重新从「仅本会话」开始。
  * - 高风险操作不能记住：不出现「允许并记住」，图标格是危险色，写明「每次都要批准，不能记住」。
+ *   只读的图标格用中性色（强调色只做信号）。
+ * - 命令下面是操作摘要（「安装 app-debug.apk · 12.3 MB」）和身份行（「shell · Shizuku」「shell · KernelSU · 经 root 降权」），
+ *   身份按 [HostRouter.preview] 预告的真实来源写。
+ * - 能记成前缀规则时（[ApprovalCenter.Pending.prefix]），点「允许并记住」先展开两项：「只这一条」和「所有 pm list packages …」。
  * - 底部倒计时（分:秒），超时由 [ApprovalCenter] 自动拒绝，卡片随之消失。
  */
 @SuppressLint("ViewConstructor", "SetTextI18n")
@@ -33,7 +40,10 @@ class ApprovalCard(
     private val allowGlobal: () -> Boolean,
     /** 会话 id → 标签上的名字（「Debian 2」）；找不到返回 null。 */
     private val sessionName: (String) -> String? = { null },
-    private val onDecide: (Int, Decision) -> Unit,
+    /** 现在执行这个身份的命令会走哪个特权来源（不连、不弹授权）。 */
+    private val route: (Identity) -> HostRouter.Preview? = { null },
+    /** 第三个参数：记成前缀规则（只在请求提供了前缀时为 true）。 */
+    private val onDecide: (Int, Decision, Boolean) -> Unit,
 ) : LinearLayout(context) {
 
     private val iconTile = ImageView(context)
@@ -51,9 +61,27 @@ class ApprovalCard(
         setTextIsSelectable(true)
         isVerticalScrollBarEnabled = true
     }
+    private val summary = text(14f, Palette.TEXT, 500)
+    private val identity = text(13f, Palette.TEXT_DIM)
     private val scope = LinearLayout(context).apply { orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+    /** 「允许并记住」展开的两项：只这一条 / 所有 … */
+    private val rememberPanel = LinearLayout(context).apply { orientation = VERTICAL; visibility = View.GONE }
+    private val rememberExact = button(context.getString(R.string.approval_remember_exact), primary = false)
+    private val rememberPrefix = button("", primary = false).apply {
+        typeface = Fonts.mono(context)
+        // 前缀可能很长：小一号、可以两行，不缩到看不清
+        setAutoSizeTextTypeWithDefaults(android.widget.TextView.AUTO_SIZE_TEXT_TYPE_NONE)
+        textSize = 13f
+        maxLines = 2
+        ellipsize = android.text.TextUtils.TruncateAt.END
+        setPadding(dp(12), 0, dp(12), 0)
+    }
     private val deny = button(context.getString(R.string.common_deny), primary = false)
-    private val remember = button(context.getString(R.string.approval_remember), primary = false)
+    // 窄屏上英文「Allow & remember」缩到 11sp 一行也放不下（一加 12 上只剩「Allow &」）：有空格的文案允许在空格处折成两行；
+    // 中文没有空格，仍然一行、自动缩字号（允许两行时自动缩字号会挑大字号折行，「允许并记住」会被拆成「允许并记 / 住」）
+    private val remember = button(context.getString(R.string.approval_remember), primary = false).apply {
+        if (' ' in text) maxLines = 2
+    }
     private val once = button(context.getString(R.string.approval_allow_once), primary = true)
     private val footer = text(12f, Palette.TEXT_3).apply { gravity = Gravity.CENTER }
 
@@ -90,20 +118,41 @@ class ApprovalCard(
             addView(queue, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply { marginStart = dp(8) })
         })
         addView(command, gap(14))
+        addView(summary, gap(10))
+        addView(identity, gap(4))
         addView(scope, gap(10))
         addView(LinearLayout(context).apply {
             orientation = HORIZONTAL
+            // 不按文字基线对齐：自动缩字号的按钮基线不同，会被推下去半截（真机上「允许并记住」掉出了按钮行）
+            isBaselineAligned = false
             addView(deny, LayoutParams(0, dp(44), 1f))
             addView(remember, LayoutParams(0, dp(44), 1f).apply { marginStart = dp(8) })
             addView(once, LayoutParams(0, dp(44), 1f).apply { marginStart = dp(8) })
         }, gap(10))
+        rememberPanel.addView(rememberExact, LayoutParams(LayoutParams.MATCH_PARENT, dp(44)))
+        rememberPanel.addView(rememberPrefix, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+        rememberPrefix.minHeight = dp(44)
+        rememberPrefix.minimumHeight = dp(44)
+        addView(rememberPanel, gap(8))
         addView(footer, gap(10))
 
         deny.setOnClickListener { decide(Decision.DENY) }
         remember.setOnClickListener {
-            decide(if (scopeGlobal && allowGlobal()) Decision.ALLOW_GLOBAL else Decision.ALLOW_SESSION)
+            // 能记成前缀时先展开两项，再点一下收起；不能时直接按精确命令记住
+            if (current?.prefix != null) setExpanded(rememberPanel.visibility != View.VISIBLE)
+            else decide(rememberDecision())
         }
+        rememberExact.setOnClickListener { decide(rememberDecision()) }
+        rememberPrefix.setOnClickListener { decide(rememberDecision(), prefix = true) }
         once.setOnClickListener { decide(Decision.ALLOW_ONCE) }
+    }
+
+    private fun rememberDecision() = if (scopeGlobal && allowGlobal()) Decision.ALLOW_GLOBAL else Decision.ALLOW_SESSION
+
+    private fun setExpanded(on: Boolean) {
+        rememberPanel.visibility = if (on) View.VISIBLE else View.GONE
+        remember.isSelected = on
+        if (on) rememberExact.requestFocus()
     }
 
     /** 显示 [p]，它是 [total] 个待批准请求里的第一个。 */
@@ -126,11 +175,34 @@ class ApprovalCard(
             "adb" -> Icon.Kind.PHONE
             else -> Icon.Kind.TERMINAL
         }
-        iconTile.setImageDrawable(Icon(kind, if (risky) Palette.DANGER else Palette.ACCENT_FG, dp(22), 1.75f))
-        iconTile.background = context.rounded(if (risky) Palette.dangerTint(Palette.OVERLAY) else Palette.accentTint(Palette.OVERLAY), 12f)
+        // 只读用中性色：强调色只做信号，高风险是危险色
+        val readOnly = p.risk == ApprovalCenter.Risk.READ
+        iconTile.setImageDrawable(Icon(kind, when {
+            risky -> Palette.DANGER
+            readOnly -> Palette.TEXT_DIM
+            else -> Palette.ACCENT_FG
+        }, dp(22), 1.75f))
+        iconTile.background = context.rounded(when {
+            risky -> Palette.dangerTint(Palette.OVERLAY)
+            readOnly -> Palette.FILL
+            else -> Palette.accentTint(Palette.OVERLAY)
+        }, 12f)
         command.text = SpannableString("$ " + p.display).apply {
             setSpan(ForegroundColorSpan(Palette.TEXT_3), 0, 2, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
+        if (changed) {
+            val sum = summaryOf(context, p)
+            summary.text = sum
+            summary.visibility = if (sum == null) View.GONE else View.VISIBLE
+            setExpanded(false)
+            p.prefix?.let {
+                val words = it.words.joinToString(" ") + " …"
+                rememberPrefix.text = context.getString(R.string.approval_remember_prefix, words)
+                rememberPrefix.contentDescription = context.getString(R.string.approval_remember_prefix_desc, words)
+            }
+        }
+        // 身份行每次都重算：来源可能刚连上、断开或在设置里换了
+        identity.text = identityOf(context, route(p.op.identity))
         val global = allowGlobal()
         if (changed) scopeGlobal = false
         if (changed || global != shownAllowGlobal) {
@@ -191,10 +263,12 @@ class ApprovalCard(
         }
     }
 
-    /** 选了全局时，「允许并记住」也变成危险色淡底，按下去之前再提醒一次。 */
+    /** 选了全局时，「允许并记住」和展开的两项也变成危险色淡底，按下去之前再提醒一次。 */
     private fun styleRemember(global: Boolean) {
-        remember.background = context.rounded(if (global) Palette.dangerTint(Palette.OVERLAY) else Palette.FILL_2, 12f)
-        remember.setTextColor(if (global) Palette.DANGER else Palette.TEXT)
+        for (b in listOf(remember, rememberExact, rememberPrefix)) {
+            b.background = context.rounded(if (global) Palette.dangerTint(Palette.OVERLAY) else Palette.FILL_2, 12f)
+            b.setTextColor(if (global) Palette.DANGER else Palette.TEXT)
+        }
         remember.contentDescription = if (global) context.getString(R.string.approval_remember_global_desc) else context.getString(R.string.approval_remember_session_desc)
     }
 
@@ -218,10 +292,11 @@ class ApprovalCard(
         return super.dispatchKeyEvent(event)
     }
 
-    private fun decide(d: Decision) {
+    private fun decide(d: Decision, prefix: Boolean = false) {
         val p = current ?: return
         current = null
-        onDecide(p.id, d)
+        setExpanded(false)
+        onDecide(p.id, d, prefix)
     }
 
     /** 记住范围的一格：选中、可选、选中「全局」（危险色）、不可用（灰字）。 */
@@ -266,7 +341,8 @@ class ApprovalCard(
         isAllCaps = false
         textSize = 15f
         maxLines = 1
-        // 窄分屏或英文文案（Allow & remember）放不下时自动微缩字号，避免折行撑破按钮高度
+        setLineSpacing(0f, 0.9f)
+        // 窄分屏或英文文案放不下时自动微缩字号，避免折行撑破按钮高度
         setAutoSizeTextTypeUniformWithConfiguration(11, 15, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
         minWidth = 0
         minimumWidth = 0
@@ -292,6 +368,38 @@ class ApprovalCard(
     }
 
     companion object {
+        /** 操作摘要：install / uninstall / push / pull / logcat / reboot 一句话；shell 命令卡片上已经有了，返回 null。 */
+        fun summaryOf(context: Context, p: ApprovalCenter.Pending): String? {
+            val op = p.op
+            val size = p.fileSize?.let { android.text.format.Formatter.formatShortFileSize(context, it) }
+            fun withSize(s: String) = if (size == null) s else context.getString(R.string.approval_sum_with_size, s, size)
+            return when (op.kind) {
+                Operation.Kind.INSTALL -> withSize(context.getString(R.string.approval_sum_install, op.label.orEmpty().substringAfterLast('/')))
+                Operation.Kind.UNINSTALL -> context.getString(R.string.approval_sum_uninstall, op.hostArgv.lastOrNull().orEmpty())
+                Operation.Kind.PUSH -> withSize(context.getString(R.string.approval_sum_push, op.remote.orEmpty()))
+                Operation.Kind.PULL -> context.getString(R.string.approval_sum_pull, op.remote.orEmpty())
+                Operation.Kind.LOGCAT -> context.getString(R.string.approval_sum_logcat)
+                Operation.Kind.REBOOT -> op.hostArgv.getOrNull(3)?.let { context.getString(R.string.approval_sum_reboot_to, it) }
+                    ?: context.getString(R.string.approval_sum_reboot)
+                else -> null
+            }
+        }
+
+        /** 身份行：「shell · Shizuku」「root · KernelSU」「shell · KernelSU · 经 root 降权」；没有能用的来源时说明一句。 */
+        fun identityOf(context: Context, r: HostRouter.Preview?): String {
+            if (r == null) return context.getString(R.string.approval_identity_none)
+            val who = if (r.identity == Identity.ROOT) "root" else "shell"
+            val name = r.source.label() ?: sourceName(context, r.source.id)
+            return context.getString(if (r.downgraded == true) R.string.approval_identity_downgraded else R.string.approval_identity, who, name)
+        }
+
+        /** 来源的界面名（来源自己认不出具体哪家时用）。 */
+        fun sourceName(context: Context, id: String): String = when (id) {
+            "shizuku" -> context.getString(R.string.bridge_source_shizuku)
+            "root" -> context.getString(R.string.bridge_source_root)
+            else -> id
+        }
+
         /** 风险原因：按 code 查 approval_risk_<code>，没有就退回 reason（英文）。 */
         fun riskReason(context: Context, a: ApprovalCenter.Assessment): String? {
             val code = a.code

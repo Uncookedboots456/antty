@@ -23,13 +23,19 @@ object EnvDoc {
      * 生成 AGENTS.md 的全文。它写在 [dev.antty.sandbox.AnttyOverlay] 里、绑到环境的 ~/AGENTS.md，不写进根文件系统。
      * [userLang] 是用户界面语言的 BCP 47 标签（en / zh-Hans / zh-Hant）。
      */
-    fun text(env: EnvDirs, approvals: ApprovalCenter, userLang: String = "en", limitations: List<Compat.Entry> = emptyList()): String {
+    /** 现在 su / adb 由哪个特权来源、以什么身份执行（英文一句，[dev.antty.priv.HostRouter.describeRoute] 生成）。 */
+    data class Routes(val su: String, val adb: String)
+
+    fun text(
+        env: EnvDirs, approvals: ApprovalCenter, userLang: String = "en", limitations: List<Compat.Entry> = emptyList(),
+        routes: Routes? = null,
+    ): String {
         val home = runCatching { RootPath.resolve(env.rootfs.toPath(), ProotCommand.HOME) }.getOrNull()
         val oldHome = OLD_HOME.takeIf { home != null && Files.isDirectory(home.resolve(it), NOFOLLOW_LINKS) }?.let { "~/$it" }
         val missing = BASICS.filter { (_, path) ->
             !runCatching { Files.isRegularFile(RootPath.resolve(env.rootfs.toPath(), path)) }.getOrDefault(false)
         }.map { it.first }
-        return render(approvals.timeoutSec, approvals.remembered.value, oldHome, userLang, envId = env.id, limitations = limitations, missing = missing)
+        return render(approvals.timeoutSec, approvals.remembered.value, oldHome, userLang, envId = env.id, limitations = limitations, missing = missing, routes = routes)
     }
 
     /**
@@ -66,6 +72,7 @@ object EnvDoc {
         envId: String = "debian",
         limitations: List<Compat.Entry> = emptyList(),
         missing: List<String> = emptyList(),
+        routes: Routes? = null,
     ): String = """
         |User language: ${languageName(userLang)} ($userLang). Everything antty prints is in English so its meaning stays stable; talk to the user in their language.
         |
@@ -78,8 +85,8 @@ object EnvDoc {
         |${oldHomeLine(oldHome)}
         |# Bridge
         |
-        |- su   runs the command as root on the host (`sh -c`, through antty's root helper). High risk: the user must approve every time and it cannot be remembered. Needs a rooted device (Magisk / KernelSU / APatch); the su manager asks once when antty first needs root
-        |- adb  is a facade, not a real adb: there is one device (this phone, serial `antty`) and commands run on it as the shell user (uid 2000; on a rooted device antty's root helper drops to that user). Each one needs approval except `devices`, `get-state`, `get-serialno` and `version`, which antty answers itself
+        |- su   runs the command as root on the host (`sh -c`, in antty's privileged helper). High risk: the user must approve every time and it cannot be remembered. Needs a rooted device (Magisk / KernelSU / APatch, whose su manager asks once when antty first needs root) or Shizuku started as root
+        |- adb  is a facade, not a real adb: there is one device (this phone, serial `antty`) and commands run on it as the shell user (uid 2000): through Shizuku, or on a rooted device through antty's root helper, which drops to that user first. Each one needs approval except `devices`, `get-state`, `get-serialno` and `version`, which antty answers itself
         |  - `adb shell <command...>` and `adb exec-out <command...>` (binary-safe: `adb exec-out screencap -p > s.png`); options -n, -T, -x
         |  - `adb install [-r] [-d] [-t] [-g] file.apk` and `adb uninstall [-k] package` (high risk: asked every time)
         |  - `adb push <local file> <device path>` and `adb pull <device file> [local path]`: single files; a pulled file appears only when the pull succeeds (until then it is a hidden `.<name>.antty-pull-<pid>` next to it)
@@ -87,6 +94,7 @@ object EnvDoc {
         |  - `adb reboot [bootloader|recovery]` (high risk)
         |  - not supported (exit 64 with the reason): interactive `adb shell`, `adb shell -t`, root, remount, sideload, tcpip, connect, pair, forward, reverse (not needed: localhost is the phone), install-multiple, directories in push and pull (use `tar c dir | adb shell tar x -C /sdcard`)
         |
+        |${routeLines(routes)}
         |Just run `su -c 'command'` or `adb ...` and it goes through the bridge; `antty su <command>` works too. `su` and `adb` resolve to `/.antty/bin`, which is first on PATH. `antty info` shows which privilege sources are available.
         |Risk labels: `read` (recognised read-only commands such as `pm list`, `settings get`, `getprop`), `normal`, `high`. They are only labels: every command still needs approval, and high-risk ones cannot be remembered.
         |Do not call `/usr/bin/su` directly: it may be the distribution's own su, which only switches between fake users inside proot and gives no Android privileges.
@@ -121,8 +129,9 @@ object EnvDoc {
         |
         |# Remembered grants
         |
-        |What is remembered is the full command; only an identical command is allowed without asking. Entries marked [session <id>] apply to that session only (your session id is in `${'$'}ANTTY_SESSION`); entries marked [global] apply to every session.
-        |High-risk operations (su, uninstall, delete and so on) cannot be remembered and need approval every time.
+        |Usually what is remembered is the full command: only an identical command is allowed without asking. Entries marked [session <id>] apply to that session only (your session id is in `${'$'}ANTTY_SESSION`); entries marked [global] apply to every session.
+        |Entries marked [prefix] cover every `adb shell` (or `adb exec-out`) command that starts with those words and is a simple command: words separated by single spaces, only letters, digits and `_ . / = : @ % + , -`, nothing like `;`, `|`, `${'$'}`, quotes or redirections. A prefix marked (read-only) only covers commands antty also classifies as read-only. Add arguments after the prefix words, never before them.
+        |High-risk operations (su, install, uninstall, delete and so on) cannot be remembered and need approval every time, even when they start with a remembered prefix.
         |
         |${grantLines(remembered)}
         |""".trimMargin()
@@ -138,9 +147,18 @@ object EnvDoc {
             "- `${e.id}`$auto: ${e.symptom}. Cause: ${e.cause}. Fix: ${e.fix}."
         }
 
+    /** 「su / adb 现在由谁执行」；还不知道（单元测试、来源还没登记）时不写。 */
+    private fun routeLines(r: Routes?): String =
+        if (r == null) "" else "Right now: su ${r.su}; adb ${r.adb}. `antty info` shows every privilege source and its state."
+
+    private fun prefixLine(scope: String, p: dev.antty.bridge.PrefixRule) =
+        "- [$scope] [prefix] `${p.display}`" + if (p.readOnly) " (read-only)" else ""
+
     private fun grantLines(r: ApprovalCenter.Remembered): String {
         val lines = r.global.sorted().map { "- [global] `$it`" } +
-            r.sessions.toSortedMap().flatMap { (session, keys) -> keys.sorted().map { "- [session $session] `$it`" } }
+            r.globalPrefixes.sortedBy { it.key }.map { prefixLine("global", it) } +
+            r.sessions.toSortedMap().flatMap { (session, keys) -> keys.sorted().map { "- [session $session] `$it`" } } +
+            r.sessionPrefixes.toSortedMap().flatMap { (session, rules) -> rules.sortedBy { it.key }.map { prefixLine("session $session", it) } }
         return if (lines.isEmpty()) "(none)" else lines.joinToString("\n")
     }
 }

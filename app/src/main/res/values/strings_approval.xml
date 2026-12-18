@@ -52,4 +52,18 @@
     <string name="approval_risk_simulate_input">Sends taps and key presses</string>
     <string name="approval_risk_control_system_service">Controls a system service</string>
     <string name="approval_risk_clear_logs">Clears or resizes system logs</string>
+    <string name="approval_remember_exact">Only this command</string>
+    <string name="approval_remember_prefix">All %1$s</string>
+    <string name="approval_remember_prefix_desc">Allow and remember every command starting with %1$s</string>
+    <string name="approval_identity">%1$s · %2$s</string>
+    <string name="approval_identity_downgraded">%1$s · %2$s · via root</string>
+    <string name="approval_identity_none">No privilege source available</string>
+    <string name="approval_sum_with_size">%1$s · %2$s</string>
+    <string name="approval_sum_install">Install %1$s</string>
+    <string name="approval_sum_uninstall">Uninstall %1$s</string>
+    <string name="approval_sum_push">Push 1 file to %1$s</string>
+    <string name="approval_sum_pull">Pull 1 file from %1$s</string>
+    <string name="approval_sum_logcat">Read system logs · may contain private data</string>
+    <string name="approval_sum_reboot">Reboot the device</string>
+    <string name="approval_sum_reboot_to">Reboot to %1$s</string>
 </resources>

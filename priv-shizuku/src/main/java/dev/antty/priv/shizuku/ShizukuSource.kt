@@ -89,6 +89,11 @@ class ShizukuSource(private val context: Context) : PrivilegeSource {
         probe()
     }
 
+    override fun label() = "Shizuku"
+
+    /** 已连上时是 helper 的 uid；没连上但服务端在跑时就是服务端的 uid（helper 和它同一个身份）。 */
+    override fun expectedUid(): Int? = if (helper != null) helperUid else serverUid().takeIf { it >= 0 }
+
     override fun identities(): Set<Identity> =
         ShizukuState.identities(if (helper != null) helperUid else serverUid())
 

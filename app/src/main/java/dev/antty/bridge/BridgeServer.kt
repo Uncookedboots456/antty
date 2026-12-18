@@ -137,13 +137,19 @@ class BridgeServer(
         val expected = listOfNotNull(op.file?.let { it.arg to it.mode })
         if (req.files.map { it.arg to it.mode } != expected || stdio.files.size != expected.size) return Replies.error("file_mismatch")
         val pull = req.files.firstOrNull()?.takeIf { op.kind == Operation.Kind.PULL }?.let { PullFiles(it.temp, it.dest) }
-        val pending = approvals.check(sessionId, op) ?: return execute(op, stdio).withPull(pull)
+        // install / push 的文件大小给卡片的操作摘要用（「安装 app.apk · 12.3 MB」）
+        val size = if (op.file?.mode == "r") stdio.files.firstOrNull()?.let { fileSize(it) } else null
+        val pending = approvals.check(sessionId, op, size) ?: return execute(op, stdio).withPull(pull)
         // 本地文件替调用方留一份：Agent 不等（75），或者等到一半被打断，之后 antty wait 批准了就用它们执行
         if (op.file != null) park(pending.id, stdio, pull)
         if (!req.wait) return Replies.pending(pending)
         progress(Replies.waiting(pending))
         return finish(pending.id, approvals.claim(pending.id, sessionId), stdio, pull)
     }
+
+    private fun fileSize(pfd: ParcelFileDescriptor): Long? = runCatching {
+        android.system.Os.fstat(pfd.fileDescriptor).takeIf { android.system.OsConstants.S_ISREG(it.st_mode) }?.st_size
+    }.getOrNull()
 
     /** `adb pull` 的临时文件和目标（环境里的路径），原样放回最后的回复，由 antty 收尾。 */
     private data class PullFiles(val temp: String?, val dest: String?)

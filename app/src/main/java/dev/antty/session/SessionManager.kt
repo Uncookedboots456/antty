@@ -57,6 +57,9 @@ class SessionManager private constructor(context: Context) {
         sources = { router.sources.forEach { it.probe() }; router.describe() },
     )
 
+    /** 重写 AGENTS.md 的锁（[rewriteEnvDoc]）。要在 init 之前建好：init 里起的协程马上就会用。 */
+    private val docLock = Any()
+
     /** 主屏是否在前台（MainActivity 的 onStart / onStop 设置）。不在前台时审批请求改发通知。 */
     val visible = MutableStateFlow(false)
 
@@ -67,7 +70,13 @@ class SessionManager private constructor(context: Context) {
     init {
         // 配色要在任何界面建起来之前就位
         Palette.apply(settings.settings.value.appearance)
-        approvals.restoreGlobal(settings.bridge.value.globalGrants.keys)
+        settings.bridge.value.let { c ->
+            router.preference = c.preferredSource
+            approvals.restoreGlobal(
+                c.globalGrants.keys,
+                c.globalPrefixes.mapNotNull { (key, g) -> dev.antty.bridge.PrefixRule.parse(key, g.readOnly) },
+            )
+        }
         ApprovalNotifier(appContext, approvals, visible, scope)
 
         scope.launch { settings.settings.map { it.appearance }.distinctUntilChanged().collect { Palette.apply(it) } }
@@ -84,6 +93,7 @@ class SessionManager private constructor(context: Context) {
             settings.bridge.collect {
                 approvals.timeoutSec = it.timeoutSec
                 approvals.allowGlobal = it.allowGlobal
+                router.preference = it.preferredSource
                 rewriteEnvDoc()
             }
         }
@@ -92,10 +102,19 @@ class SessionManager private constructor(context: Context) {
             approvals.remembered.collect { r ->
                 settings.updateBridge { c ->
                     val now = System.currentTimeMillis()
-                    c.copy(globalGrants = r.global.associateWith { c.globalGrants[it] ?: now })
+                    c.copy(
+                        globalGrants = r.global.associateWith { c.globalGrants[it] ?: now },
+                        globalPrefixes = r.globalPrefixes.associate {
+                            it.key to dev.antty.settings.BridgeConfig.PrefixGrant(c.globalPrefixes[it.key]?.at ?: now, it.readOnly)
+                        },
+                    )
                 }
                 rewriteEnvDoc()
             }
+        }
+        // 特权来源的状态变了（连上、断开、Shizuku 停了）：AGENTS.md 里「su / adb 现在由谁执行」跟着改
+        router.sources.forEach { src ->
+            scope.launch { src.status.collect { rewriteEnvDoc() } }
         }
     }
 
@@ -266,11 +285,19 @@ class SessionManager private constructor(context: Context) {
     )
 
     /** 重写每个环境的 AGENTS.md。环境还没装好时跳过，开会话时会再写。 */
-    private fun rewriteEnvDoc() {
+    private fun rewriteEnvDoc() = synchronized(docLock) {
+        // 几个协程（设置、授权、来源状态）可能同时触发，串起来写：同一个临时文件名不能两个人一起用
         for (env in envs.list()) runCatching { overlay(env.dirs).writeAgentsMd(envDoc(env.dirs)) }
     }
 
-    private fun envDoc(env: EnvDirs): String = EnvDoc.text(env, approvals, userLang(), compatFor(env))
+
+    private fun envDoc(env: EnvDirs): String = EnvDoc.text(
+        env, approvals, userLang(), compatFor(env),
+        routes = EnvDoc.Routes(
+            su = router.describeRoute(dev.antty.priv.Identity.ROOT),
+            adb = router.describeRoute(dev.antty.priv.Identity.SHELL),
+        ),
+    )
 
     /** 绑到环境 /.antty 的目录。 */
     private fun overlay(env: EnvDirs) = AnttyOverlay(env.overlay)

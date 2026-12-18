@@ -53,6 +53,21 @@ class BridgeConfigTest {
         assertEquals(mapOf("adb devices" to 1700000000000L), parsed.globalGrants)
     }
 
+    @Test fun prefixesAndPreferredSource() {
+        val on = BridgeConfig.parse(
+            """{"allowGlobal": true, "globalPrefixes": {"adb shell pm list packages": {"at": 5, "readOnly": true}}, "preferredSource": "root"}""",
+        )
+        assertEquals(mapOf("adb shell pm list packages" to BridgeConfig.PrefixGrant(5, true)), on.globalPrefixes)
+        assertEquals("root", on.preferredSource)
+        assertEquals(on, BridgeConfig.parse(BridgeConfig.encode(on)))
+        // 没开全局：前缀规则一样丢掉
+        assertTrue(BridgeConfig.parse("""{"globalPrefixes": {"adb shell pm list packages": {"at": 5}}}""").globalPrefixes.isEmpty())
+        // 认不出的来源名回到自动
+        assertEquals(BridgeConfig.AUTO, BridgeConfig.parse("""{"preferredSource": "../x"}""").preferredSource)
+        assertEquals(BridgeConfig.AUTO, BridgeConfig().preferredSource)
+        assertEquals(BridgeConfig.OFF, BridgeConfig.parse("""{"preferredSource": "off"}""").preferredSource)
+    }
+
     @Test fun badTextFallsBackToDefaults() {
         // 读坏了宁可多问：回到默认，全局关闭
         for (text in listOf(
