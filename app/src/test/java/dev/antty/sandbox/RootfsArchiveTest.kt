@@ -77,4 +77,41 @@ class RootfsArchiveTest {
         assertEquals(ArchCheck.Result.NoShell, ArchCheck.check(root))
         assertTrue(ArchCheck.machineOf(TestTars.elf(40), 64) is ArchCheck.Result.WrongArch)
     }
+
+    /** 把 .xz 第一个块头里 LZMA2 的字典大小改成 [dictByte]（40 = 4 GiB），重算块头的 CRC32。 */
+    private fun withDict(xz: ByteArray, dictByte: Int): ByteArray {
+        val b = xz.copyOf()
+        val start = 12 // 流头
+        val size = ((b[start].toInt() and 0xFF) + 1) * 4
+        // 块头：大小、标志、[未压缩/压缩大小…]、过滤器 ID 0x21、属性长度 1、属性
+        var p = start + 2
+        while (!(b[p].toInt() == 0x21 && b[p + 1].toInt() == 1)) p++
+        b[p + 2] = dictByte.toByte()
+        val crc = java.util.zip.CRC32().apply { update(b, start, size - 4) }.value
+        for (k in 0 until 4) b[start + size - 4 + k] = (crc ushr (8 * k)).toByte()
+        return b
+    }
+
+    @Test fun xzWithHugeDictionaryIsRefused() {
+        // 审查发现：XZ 解压没有内存上限，不可信的包能声明几 GiB 的字典让 App OOM
+        val xz = withDict(TestTars.xz(TestTars.miniRootfs()), 36)
+        try {
+            inspect(xz)
+            fail("huge dictionary should be refused")
+        } catch (e: org.apache.commons.compress.MemoryLimitException) {
+            assertEquals("corrupt", dev.antty.session.EnvJobs.failureCode(e))
+        }
+    }
+
+    @Test fun copyAndHashDoesNotParse() {
+        // 目录安装先只复制、算摘要，核对过才解析：不是 tar 的内容这里不报格式错误
+        val junk = "not an archive at all".toByteArray()
+        val copy = tmp.newFile().toPath()
+        val c = RootfsArchive.copyAndHash(junk.inputStream(), copy)
+        assertEquals(TestTars.sha256(junk), c.sha256)
+        assertEquals(junk.size.toLong(), c.size)
+        assertTrue(Files.readAllBytes(copy).contentEquals(junk))
+        val info = RootfsArchive.scan(copy, RootfsArchive.copyAndHash(TestTars.miniRootfs().inputStream(), copy))
+        assertEquals(RootfsArchive.Compression.NONE, info.compression)
+    }
 }

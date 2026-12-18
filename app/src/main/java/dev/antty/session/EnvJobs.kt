@@ -243,13 +243,15 @@ class EnvJobs(
             cacheDir.mkdirs()
             val ctx = coroutineContext
             val label = "${entry.name} ${entry.version}"
-            val info = UrlHttp().get(entry.url, emptyMap()).use { r ->
+            val copied = UrlHttp().get(entry.url, emptyMap()).use { r ->
                 if (r.code != 200) throw Oci.Failure(Oci.HTTP, "HTTP ${r.code}")
-                RootfsArchive.inspect(Catalog.bounded(entry, r.body), copy.toPath(),
+                RootfsArchive.copyAndHash(Catalog.bounded(entry, r.body), copy.toPath(),
                     onBytes = { n -> progress(State.Running(Kind.CATALOG, "fetch", n, entry.size, label = label)) },
                     checkCancel = { ctx.ensureActive() })
             }
-            Catalog.verify(entry, info)
+            // 先核对签名钉住的大小和 SHA-256，再解析（不解析没验证过的字节）
+            Catalog.verify(entry, copied)
+            val info = RootfsArchive.scan(copy.toPath(), copied, checkCancel = { ctx.ensureActive() })
             RootfsArchive.extract(copy.toPath(), File(staging, "rootfs").toPath(), entry.strip) { n ->
                 if (n % 200 == 0) {
                     progress(State.Running(Kind.CATALOG, "extract", n.toLong(), info.entries.toLong(), label = label))
@@ -317,7 +319,7 @@ class EnvJobs(
                 ArchCheck.Result.NotElf -> "arch"
                 else -> "no_shell"
             }
-            is java.util.zip.ZipException, is java.io.EOFException -> "corrupt"
+            is java.util.zip.ZipException, is java.io.EOFException, is org.apache.commons.compress.MemoryLimitException -> "corrupt"
             is java.net.UnknownHostException, is java.net.ConnectException, is java.net.SocketTimeoutException -> "network"
             is java.nio.file.FileSystemException -> if ((e.reason ?: "").contains("space", true)) "no_space" else "io"
             else -> if ((e.message ?: "").contains("ENOSPC") || (e.message ?: "").contains("No space", true)) "no_space" else "io"

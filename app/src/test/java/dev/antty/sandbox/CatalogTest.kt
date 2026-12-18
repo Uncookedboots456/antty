@@ -93,6 +93,14 @@ class CatalogTest {
         assertEquals(Catalog.BAD_SIZE, assertThrows(Catalog.Failure::class.java) { Catalog.verify(e, info.copy(size = 101)) }.code)
     }
 
+    @Test fun verifyRunsOnTheCopyBeforeParsing() {
+        val e = Catalog.parseSigned(doc(1), sigFor(doc(1)), verifier).first.distros.single()
+        // 内容被换掉（哪怕不是 tar）：报摘要不对，而不是格式错误
+        val forged = RootfsArchive.Copied("b".repeat(64), 100)
+        assertEquals(Catalog.DIGEST_MISMATCH, assertThrows(Catalog.Failure::class.java) { Catalog.verify(e, forged) }.code)
+        Catalog.verify(e, RootfsArchive.Copied("A".repeat(64), 100))
+    }
+
     @Test fun boundedStopsAtDeclaredSize() {
         val e = Catalog.parseSigned(doc(1), sigFor(doc(1)), verifier).first.distros.single()
         Catalog.bounded(e, ByteArrayInputStream(ByteArray(100))).readBytes()

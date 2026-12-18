@@ -141,8 +141,11 @@ object Catalog {
     }
 
     /** 装之前核对：[info] 是 [RootfsArchive.inspect] 对下载副本的结果。 */
-    fun verify(e: Entry, info: RootfsArchive.Info) {
-        if (info.size != e.size) throw Failure(BAD_SIZE, "${info.size} != ${e.size}")
-        if (!info.sha256.equals(e.sha256, ignoreCase = true)) throw Failure(DIGEST_MISMATCH, info.sha256)
+    fun verify(e: Entry, info: RootfsArchive.Info) = verify(e, RootfsArchive.Copied(info.sha256, info.size))
+
+    /** 下载完、解析之前核对（[RootfsArchive.copyAndHash] 的结果）：先验后解析。 */
+    fun verify(e: Entry, copied: RootfsArchive.Copied) {
+        if (copied.size != e.size) throw Failure(BAD_SIZE, "${copied.size} != ${e.size}")
+        if (!copied.sha256.equals(e.sha256, ignoreCase = true)) throw Failure(DIGEST_MISMATCH, copied.sha256)
     }
 }

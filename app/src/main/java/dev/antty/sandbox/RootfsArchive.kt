@@ -60,14 +60,28 @@ object RootfsArchive {
     fun decompress(raw: InputStream, c: Compression): InputStream = when (c) {
         Compression.NONE -> raw
         Compression.GZIP -> GZIPInputStream(raw, 1 shl 16)
-        Compression.XZ -> XZCompressorInputStream(raw)
+        // 不可信的 .xz 可以在头里声明几 GiB 的字典让我们 OOM：限住解压内存（xz -9 只要 65 MiB）
+        Compression.XZ -> XZCompressorInputStream(raw, false, XZ_MEMORY_LIMIT_KIB)
     }
+
+    /** XZ 解压的内存上限（KiB）。超过时抛 MemoryLimitException（IOException）。 */
+    const val XZ_MEMORY_LIMIT_KIB = 128 * 1024
+
+    /** [copyAndHash] 的结果：副本的 SHA-256（小写十六进制）和大小。 */
+    data class Copied(val sha256: String, val size: Long)
 
     /**
      * 把 [source] 复制到 [copy]（同时算 SHA-256），再把副本过一遍：认格式、数条目、看要不要剥掉顶层目录。
      * [onBytes] 收到已复制的字节数；[checkCancel] 每一块之后调一次（取消时抛出）。
      */
-    fun inspect(source: InputStream, copy: Path, onBytes: (Long) -> Unit = {}, checkCancel: () -> Unit = {}): Info {
+    fun inspect(source: InputStream, copy: Path, onBytes: (Long) -> Unit = {}, checkCancel: () -> Unit = {}): Info =
+        scan(copy, copyAndHash(source, copy, onBytes, checkCancel), checkCancel)
+
+    /**
+     * 只把 [source] 复制到 [copy] 并算 SHA-256 和大小，不解析内容。
+     * 从发行版目录下载时先用它，签名钉住的摘要核对过（[Catalog.verify]）之后才 [scan]：不解析没验证过的字节。
+     */
+    fun copyAndHash(source: InputStream, copy: Path, onBytes: (Long) -> Unit = {}, checkCancel: () -> Unit = {}): Copied {
         val md = MessageDigest.getInstance("SHA-256")
         var size = 0L
         Files.newOutputStream(copy).use { out ->
@@ -82,7 +96,11 @@ object RootfsArchive {
                 checkCancel()
             }
         }
-        val sha = hex(md.digest())
+        return Copied(hex(md.digest()), size)
+    }
+
+    /** 解析已经复制好的 [copy]：认格式、数条目、看要不要剥掉顶层目录。 */
+    fun scan(copy: Path, copied: Copied, checkCancel: () -> Unit = {}): Info {
         val head = ByteArray(512)
         val n = Files.newInputStream(copy).use { readFully(it, head) }
         val compression = detect(head, n)
@@ -96,7 +114,7 @@ object RootfsArchive {
             }
         }
         if (entries == 0) throw UnsupportedFormat("unknown")
-        return Info(sha, size, compression, probe.strip, entries)
+        return Info(copied.sha256, copied.size, compression, probe.strip, entries)
     }
 
     /** 解 [file] 到 [into]（一个空目录）。 */
