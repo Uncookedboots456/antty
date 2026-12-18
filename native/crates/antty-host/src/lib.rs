@@ -224,3 +224,39 @@ pub extern "system" fn Java_dev_antty_bridge_HostProcess_hostGetDumpable(
             .unwrap_or(EIO)
     }
 }
+
+/// # Safety
+/// env 是当前线程的，arr 是 byte[] 或 null
+unsafe fn from_byte_array(env: *mut JNIEnv, arr: jni_sys::jbyteArray) -> Vec<u8> {
+    if arr.is_null() {
+        return Vec::new();
+    }
+    unsafe {
+        let n = ((**env).v1_1.GetArrayLength)(env, arr);
+        let mut v = vec![0i8; n as usize];
+        ((**env).v1_1.GetByteArrayRegion)(env, arr, 0, n, v.as_mut_ptr());
+        v.into_iter().map(|b| b as u8).collect()
+    }
+}
+
+/// `dev.antty.sandbox.Minisign.nativeVerify(publicKey, data, signature): String`：验 minisign 签名（发行版目录用，逻辑在 antty-sign）。
+/// 成功返回 "ok:" + 可信注释；失败返回 "err:" + 机器码。
+///
+/// # Safety
+/// 只由 JVM 调用；参数类型照 Minisign.kt 的声明。
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_dev_antty_sandbox_Minisign_nativeVerify(
+    env: *mut JNIEnv,
+    _class: jobject,
+    public_key: jstring,
+    data: jni_sys::jbyteArray,
+    signature: jstring,
+) -> jstring {
+    let (key, bytes, sig) = unsafe { (from_jstring(env, public_key), from_byte_array(env, data), from_jstring(env, signature)) };
+    let text = match antty_sign::verify(&key, &bytes, &sig) {
+        Ok(trusted) => format!("ok:{trusted}"),
+        Err(e) => format!("err:{}", e.code()),
+    };
+    let utf16: Vec<u16> = text.encode_utf16().collect();
+    unsafe { ((**env).v1_1.NewString)(env, utf16.as_ptr(), utf16.len() as jni_sys::jsize) }
+}

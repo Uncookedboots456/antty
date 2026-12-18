@@ -6,7 +6,6 @@
     <string name="env_new_builtin">Built-in Debian</string>
     <string name="env_new_import">Import a file</string>
     <string name="env_new_oci">Container image</string>
-    <string name="env_new_catalog_soon">Distribution catalog · not yet</string>
     <string name="env_default">Default</string>
     <string name="env_set_default">Set as default</string>
     <string name="env_is_default">Default environment</string>
@@ -86,4 +85,28 @@
         <item quantity="one">Close its session first</item>
         <item quantity="other">Close its %1$d sessions first</item>
     </plurals>
+    <string name="env_new_catalog">Distribution catalog</string>
+    <string name="env_verified">Signature verified</string>
+    <string name="env_catalog_title">Distribution catalog</string>
+    <string name="env_catalog_loading">Loading the catalog</string>
+    <string name="env_catalog_offline">Offline copy</string>
+    <string name="env_catalog_install_title">Install %1$s?</string>
+    <string name="env_catalog_install_msg">Downloads the official archive and checks its size and SHA-256 against the signed catalog.</string>
+    <string name="env_catalog_install_action">Install</string>
+    <string name="env_job_catalog">Installing %1$s</string>
+    <string name="env_stage_fetch_of">Downloading · %1$s of %2$s</string>
+    <string name="env_report">Preflight report</string>
+    <string name="env_report_action">Report</string>
+    <string name="env_compat">Compatibility notes</string>
+    <string name="env_compat_handled">Handled</string>
+    <string name="env_compat_known">Known limitation</string>
+    <string name="env_compat_none">Nothing to note</string>
+    <string name="env_compat_cause">Cause</string>
+    <string name="env_compat_fix">Fix</string>
+    <string name="env_report_arch">Architecture</string>
+    <string name="env_error_catalog_bad_signature">The catalog signature is not valid</string>
+    <string name="env_error_catalog_bad_catalog">The catalog content is not valid</string>
+    <string name="env_error_catalog_unavailable">Could not load the catalog</string>
+    <string name="env_error_catalog_digest_mismatch">Downloaded archive does not match the catalog</string>
+    <string name="env_error_catalog_bad_size">Downloaded archive has the wrong size</string>
 </resources>

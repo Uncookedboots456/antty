@@ -6,7 +6,6 @@
     <string name="env_new_builtin">内置 Debian</string>
     <string name="env_new_import">导入文件</string>
     <string name="env_new_oci">容器镜像</string>
-    <string name="env_new_catalog_soon">发行版目录 · 还没做</string>
     <string name="env_default">默认</string>
     <string name="env_set_default">设为默认</string>
     <string name="env_is_default">默认环境</string>
@@ -85,4 +84,28 @@
     <plurals name="env_delete_busy">
         <item quantity="other">先关掉它的 %1$d 个会话</item>
     </plurals>
+    <string name="env_new_catalog">发行版目录</string>
+    <string name="env_verified">签名已验证</string>
+    <string name="env_catalog_title">发行版目录</string>
+    <string name="env_catalog_loading">正在读取目录</string>
+    <string name="env_catalog_offline">离线副本</string>
+    <string name="env_catalog_install_title">安装 %1$s？</string>
+    <string name="env_catalog_install_msg">下载官方压缩包，并按已签名的目录核对大小和 SHA-256。</string>
+    <string name="env_catalog_install_action">安装</string>
+    <string name="env_job_catalog">正在安装 %1$s</string>
+    <string name="env_stage_fetch_of">下载中 · %1$s / %2$s</string>
+    <string name="env_report">预检报告</string>
+    <string name="env_report_action">报告</string>
+    <string name="env_compat">适配说明</string>
+    <string name="env_compat_handled">已处理</string>
+    <string name="env_compat_known">已知限制</string>
+    <string name="env_compat_none">没有需要说明的</string>
+    <string name="env_compat_cause">原因</string>
+    <string name="env_compat_fix">办法</string>
+    <string name="env_report_arch">架构</string>
+    <string name="env_error_catalog_bad_signature">目录签名无效</string>
+    <string name="env_error_catalog_bad_catalog">目录内容不合规</string>
+    <string name="env_error_catalog_unavailable">读不到目录</string>
+    <string name="env_error_catalog_digest_mismatch">下载的压缩包和目录对不上</string>
+    <string name="env_error_catalog_bad_size">下载的压缩包大小不对</string>
 </resources>

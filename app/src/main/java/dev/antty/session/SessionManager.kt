@@ -10,6 +10,7 @@ import dev.antty.engine.NativeEngine
 import dev.antty.sandbox.EnvDoctor
 import dev.antty.sandbox.AnttyOverlay
 import dev.antty.sandbox.Compat
+import dev.antty.sandbox.EnvManifest
 import dev.antty.sandbox.Doctor
 import dev.antty.sandbox.Distros
 import dev.antty.sandbox.EnvDirs
@@ -236,6 +237,17 @@ class SessionManager private constructor(context: Context) {
     /** 和环境 [env] 相关的已知问题（AGENTS.md 的 Known limitations、antty doctor）。 */
     fun compatFor(env: EnvDirs): List<Compat.Entry> =
         envs.get(env.id)?.let { Compat.forEnv(compat, it.manifest) }.orEmpty()
+
+    /** 环境 [envId] 的适配说明（装完的预检报告、环境详情页「适配说明」）：条目分「已处理」和「已知限制」，加架构 / shell / 包管理器。 */
+    fun compatItems(envId: String): Pair<EnvManifest, List<Compat.Item>>? {
+        val m = envs.get(envId)?.manifest ?: return null
+        val fixIds = adapters.packageManagers.flatMap { pm -> pm.fixes.map { it.id } }.toSet()
+        return m to Compat.items(compat, m, fixIds)
+    }
+
+    /** 装完环境给的预检报告（架构、shell、包管理器、处理了几项、几项已知限制）。 */
+    fun preflight(envId: String): dev.antty.sandbox.PreflightReport? =
+        envs.get(envId)?.manifest?.let { dev.antty.sandbox.PreflightReport.of(it, compat, adapters) }
 
     /** 桥接的 `doctor` 请求：检查会话 [sessionId] 所在的环境（只读）。 */
     private suspend fun runDoctor(sessionId: String): dev.antty.bridge.Reply? {

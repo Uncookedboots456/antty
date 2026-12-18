@@ -153,6 +153,48 @@
       "symptom": "Commands behave unexpectedly or the package manager is not recognised",
       "cause": "This environment was imported from a root filesystem antty does not recognise (no readable /etc/os-release)",
       "fix": "Check what the image provides (ls /bin /usr/bin) and use its own tools; antty only binds /.antty, DNS and hosts into it"
+    },
+    {
+      "id": "syscall-enosys",
+      "category": "kernel",
+      "symptom": "A program fails with: Function not implemented (ENOSYS)",
+      "cause": "Android's seccomp filter blocks some newer system calls; antty's proot reports them as not implemented so programs can fall back to older calls",
+      "fix": "Most programs fall back by themselves. If one does not, use an older version or a build without that feature (io_uring, for example)"
+    },
+    {
+      "id": "shared-network",
+      "category": "network",
+      "symptom": "A server started in the environment can be reached by other apps on the phone, and ports may already be taken by them",
+      "cause": "The environment shares the phone's network and localhost with every other app",
+      "fix": "Add authentication to local servers, bind to 127.0.0.1, or use Unix sockets or stdio instead of TCP ports"
+    },
+    {
+      "id": "page-size-16k",
+      "category": "binaries",
+      "symptom": "A program crashes right at start on a device with 16 KB memory pages (jemalloc or a similar allocator is often named in the error)",
+      "cause": "The program was built assuming 4 KB pages",
+      "fix": "Install a newer version of the program; if it still crashes, report it so it can be added here"
+    },
+    {
+      "id": "locale",
+      "category": "environment",
+      "symptom": "Non-ASCII text shows as ?, or sorting is odd, after setting LANG or LC_ALL",
+      "cause": "Only the C.UTF-8 locale is installed; setting a locale that is not installed falls back to plain ASCII",
+      "fix": "Do not set LC_ALL, or install the locales package and generate the locale you set"
+    },
+    {
+      "id": "run-as-root",
+      "category": "environment",
+      "symptom": "Chromium refuses to start without --no-sandbox; Homebrew and some installers refuse to run as root",
+      "cause": "Inside the environment you look like root (uid 0), although this is only emulated and the process keeps the app's Android uid",
+      "fix": "Pass --no-sandbox to Chromium; for tools that refuse root, use a distribution package or a portable build instead"
+    },
+    {
+      "id": "arch-aarch64",
+      "category": "environment",
+      "symptom": "Importing a root filesystem fails with an architecture error",
+      "cause": "antty only runs aarch64 (arm64) programs; there is no emulator for other CPU architectures",
+      "fix": "Use the arm64 / aarch64 build of the image or archive"
     }
   ]
 }

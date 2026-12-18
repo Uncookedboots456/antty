@@ -7,6 +7,8 @@ import android.view.View
 import android.widget.LinearLayout
 import android.widget.TextView
 import dev.antty.R
+import dev.antty.sandbox.Catalog
+import dev.antty.sandbox.Compat
 import dev.antty.sandbox.EnvManifest
 import dev.antty.sandbox.EnvStore
 import dev.antty.sandbox.Oci
@@ -17,7 +19,7 @@ import dev.antty.ui.Palette
 import dev.antty.ui.dp
 
 /*
- * 环境与插件（architecture.md 1.4）：环境列表、新建（内置 / 导入文件 / OCI 镜像；目录还没做）、每个环境的详情页
+ * 环境与插件（architecture.md 1.4）：环境列表、新建（内置 / 导入文件 / OCI 镜像 / 签名的发行版目录）、每个环境的详情页
  * （改名、设为默认、重置、备份、克隆、删除），以及正在做的环境任务（EnvJobs）的进度和结果。
  */
 
@@ -65,21 +67,21 @@ private fun SettingsActivity.openEnv(id: String) {
     push(Screen.ENV_DETAIL)
 }
 
-/** 新建：内置 / 导入文件 / 镜像 / 目录（还没做）。 */
+/** 新建：内置 / 导入文件 / 镜像 / 目录。 */
 private fun SettingsActivity.newEnv() {
     if (manager.jobs.busy) { toast(getString(R.string.env_busy)); return }
     val options = listOf(
         getString(R.string.env_new_builtin),
         getString(R.string.env_new_import),
         getString(R.string.env_new_oci),
-        getString(R.string.env_new_catalog_soon),
+        getString(R.string.env_new_catalog),
     )
     choose(getString(R.string.env_new), null, options, -1) { i ->
         when (i) {
             0 -> manager.jobs.createBundled()
             1 -> pickRootfs()
             2 -> askOci()
-            else -> notYet(getString(R.string.env_source_catalog))
+            else -> openCatalog()
         }
     }
 }
@@ -112,6 +114,44 @@ private fun SettingsActivity.askOci() {
     ) { v -> if (!manager.jobs.pullOci(v.trim())) toast(getString(R.string.env_busy)) }
 }
 
+/**
+ * 发行版目录：后台取目录（网上那份 + 内置副本，签名验过），回主线程列出可装的发行版，点一个后确认再装。
+ * 取不到（签名不对、没网又没有内置副本）就报错。
+ */
+private fun SettingsActivity.openCatalog() {
+    if (manager.jobs.busy) { toast(getString(R.string.env_busy)); return }
+    toast(getString(R.string.env_catalog_loading))
+    manager.jobs.loadCatalog { result ->
+        runOnUiThread {
+            if (isFinishing) return@runOnUiThread
+            result.onSuccess { showCatalog(it) }.onFailure {
+                val code = EnvJobs.failureCode(it)
+                toast(getString(R.string.env_failed) + " · " + errorText(code))
+            }
+        }
+    }
+}
+
+private fun SettingsActivity.showCatalog(loaded: Catalog.Loaded) {
+    val entries = loaded.doc.distros
+    val options = entries.map { "${it.name} ${it.version} · ${formatBytes(it.size)}" }
+    val note = if (loaded.from == Catalog.From.BUNDLED) getString(R.string.env_catalog_offline) else null
+    choose(getString(R.string.env_catalog_title), note, options, -1) { i ->
+        val e = entries[i]
+        Sheet(this, bottom = false)
+            .title(getString(R.string.env_catalog_install_title, "${e.name} ${e.version}"))
+            .message(getString(R.string.env_catalog_install_msg) + "\n\nSHA-256\n" + e.sha256)
+            .apply { content.addView(tag(getString(R.string.env_verified), Tone.ACCENT), lp(WRAP, WRAP, top = dp(12))) }
+            .buttons(
+                Triple(getString(R.string.common_cancel), BtnStyle.TONAL) { },
+                Triple(getString(R.string.env_catalog_install_action), BtnStyle.PRIMARY) {
+                    if (!manager.jobs.installCatalog(e)) toast(getString(R.string.env_busy))
+                },
+            )
+            .show()
+    }
+}
+
 // ---------- 详情 ----------
 
 internal fun SettingsActivity.buildEnvDetail(body: LinearLayout) {
@@ -142,7 +182,12 @@ internal fun SettingsActivity.buildEnvDetail(body: LinearLayout) {
             else -> m.source.kind
         }
         val unverified = m.source.kind == EnvManifest.SOURCE_IMPORTED || m.source.kind == EnvManifest.SOURCE_OCI
-        addRow(g, row(getString(R.string.env_source), if (unverified) getString(R.string.env_unverified) else null,
+        val subtitle = when {
+            unverified -> getString(R.string.env_unverified)
+            m.source.kind == EnvManifest.SOURCE_CATALOG -> getString(R.string.env_verified)
+            else -> null
+        }
+        addRow(g, row(getString(R.string.env_source), subtitle,
             value = source, key = "row:env_source"))
         m.source.fileName?.let { addRow(g, row(getString(R.string.env_file), value = it, key = "row:env_file")) }
         m.source.ref?.let { addRow(g, row(getString(R.string.env_image), value = it, valueMono = true, key = "row:env_image")) }
@@ -163,6 +208,7 @@ internal fun SettingsActivity.buildEnvDetail(body: LinearLayout) {
 
     section(body, getString(R.string.env_manage))
     group(body).let { g ->
+        addRow(g, row(getString(R.string.env_compat), icon = Icon.Kind.INFO, key = "row:env_compat") { push(Screen.ENV_COMPAT) })
         if (m.source.kind == EnvManifest.SOURCE_BUNDLED) {
             val update = manager.envs.bundledUpdate(env)
             addRow(g, row(getString(R.string.session_env_reset), update?.let { getString(R.string.session_env_reset_to, it) },
@@ -264,8 +310,19 @@ private fun SettingsActivity.jobCard(body: LinearLayout) {
                 confirmImport(s)
             }
         }
-        is EnvJobs.State.Done -> body.addView(callout(Tone.NEUTRAL, doneText(s), "",
-            action = getString(R.string.common_ok) to { manager.jobs.dismiss() }), lp(top = dp(12)))
+        is EnvJobs.State.Done -> {
+            val created = s.envId != null && s.kind in listOf(EnvJobs.Kind.BUNDLED, EnvJobs.Kind.IMPORT, EnvJobs.Kind.OCI, EnvJobs.Kind.CATALOG, EnvJobs.Kind.CLONE)
+            val report = if (created) manager.preflight(s.envId!!) else null
+            if (report == null) body.addView(callout(Tone.NEUTRAL, doneText(s), "",
+                action = getString(R.string.common_ok) to { manager.jobs.dismiss() }), lp(top = dp(12)))
+            else body.addView(callout(Tone.NEUTRAL, doneText(s), reportSummary(report),
+                action = getString(R.string.env_report_action) to {
+                    // 预检报告：和「适配说明」同一页，顶上就是这份报告
+                    manager.jobs.dismiss()
+                    selectedEnv = s.envId
+                    push(Screen.ENV_COMPAT)
+                }), lp(top = dp(12)))
+        }
         is EnvJobs.State.Failed -> body.addView(callout(Tone.DANGER, getString(R.string.env_failed),
             errorText(s.code) + "\n" + s.detail,
             action = getString(R.string.common_ok) to { manager.jobs.dismiss() }), lp(top = dp(12)))
@@ -297,6 +354,7 @@ private fun SettingsActivity.jobTitle(kind: EnvJobs.Kind, label: String?): Strin
         EnvJobs.Kind.BUNDLED -> getString(R.string.env_job_create)
         EnvJobs.Kind.IMPORT -> getString(R.string.env_job_import, l)
         EnvJobs.Kind.OCI -> getString(R.string.env_job_oci, l)
+        EnvJobs.Kind.CATALOG -> getString(R.string.env_job_catalog, l)
         EnvJobs.Kind.CLONE -> getString(R.string.env_job_clone, l)
         EnvJobs.Kind.BACKUP -> getString(R.string.env_job_backup, l)
         EnvJobs.Kind.DELETE -> getString(R.string.env_job_delete, l)
@@ -310,12 +368,19 @@ private fun SettingsActivity.stageText(s: EnvJobs.State.Running): String = when 
     "extract" -> if (s.total > 0) getString(R.string.env_stage_items_of, s.done.toInt(), s.total.toInt())
         else getString(R.string.env_stage_items, s.done.toInt())
     "backup" -> getString(R.string.env_stage_items, s.done.toInt())
+    "fetch" -> getString(R.string.env_stage_fetch_of, formatBytes(s.done), formatBytes(s.total))
     Oci.STAGE_RESOLVE -> getString(R.string.env_stage_resolve)
     Oci.STAGE_DOWNLOAD -> getString(R.string.env_stage_download, s.layer, s.layers, formatBytes(s.done), formatBytes(s.total))
     Oci.STAGE_EXTRACT -> getString(R.string.env_stage_layer_extract, s.layer, s.layers)
     "install" -> getString(R.string.env_stage_install)
     else -> getString(R.string.env_stage_start)
 }
+
+/** 一行预检摘要：架构 · shell · 包管理器 · 几项已处理 · 几项已知限制。 */
+private fun SettingsActivity.reportSummary(r: dev.antty.sandbox.PreflightReport): String = listOf(
+    r.arch, r.shell, r.packageManager ?: getString(R.string.env_pm_generic),
+    "${getString(R.string.env_compat_handled)} ${r.handled.size}", "${getString(R.string.env_compat_known)} ${r.limitations.size}",
+).joinToString(" · ")
 
 private fun SettingsActivity.doneText(s: EnvJobs.State.Done): String {
     val n = s.name ?: s.envId ?: ""
@@ -329,6 +394,11 @@ private fun SettingsActivity.doneText(s: EnvJobs.State.Done): String {
 
 /** 机器码 → 文字（EnvJobs.failureCode 给的）。 */
 private fun SettingsActivity.errorText(code: String): String = getString(when (code) {
+    "catalog_" + Catalog.BAD_SIGNATURE -> R.string.env_error_catalog_bad_signature
+    "catalog_" + Catalog.BAD_CATALOG -> R.string.env_error_catalog_bad_catalog
+    "catalog_" + Catalog.UNAVAILABLE -> R.string.env_error_catalog_unavailable
+    "catalog_" + Catalog.DIGEST_MISMATCH -> R.string.env_error_catalog_digest_mismatch
+    "catalog_" + Catalog.BAD_SIZE -> R.string.env_error_catalog_bad_size
     "oci_" + Oci.BAD_REFERENCE -> R.string.env_error_oci_bad_reference
     "oci_" + Oci.NOT_FOUND -> R.string.env_error_oci_not_found
     "oci_" + Oci.UNAUTHORIZED -> R.string.env_error_oci_unauthorized
@@ -348,3 +418,46 @@ private fun SettingsActivity.errorText(code: String): String = getString(when (c
     "no_space" -> R.string.env_error_no_space
     else -> R.string.env_error_io
 })
+
+// ---------- 适配说明 ----------
+
+/** compat 条目的界面文字：按 id 查资源 compat_<id>_<part>，没有就用知识库里的英文。 */
+private fun SettingsActivity.compatText(e: Compat.Entry, part: String, fallback: String): String {
+    val id = resources.getIdentifier("compat_${e.id.replace('-', '_')}_$part", "string", packageName)
+    return if (id != 0) getString(id) else fallback
+}
+
+/**
+ * 环境的适配说明（也是装完的预检报告）：顶上是架构、shell、包管理器，下面分「已处理」和「已知限制」，
+ * 每条一个标题、一句原因、一个办法。
+ */
+internal fun SettingsActivity.buildEnvCompat(body: LinearLayout) {
+    val data = selectedEnv?.let { manager.compatItems(it) }
+    if (data == null) {
+        note(body, getString(R.string.env_missing), top = 12)
+        body.post { if (screen == Screen.ENV_COMPAT && !isFinishing) back() }
+        return
+    }
+    val (m, items) = data
+    section(body, getString(R.string.env_report), top = 4)
+    group(body).let { g ->
+        addRow(g, row(getString(R.string.env_report_arch), value = m.arch, valueMono = true, key = "row:report_arch"))
+        addRow(g, row(getString(R.string.env_shell), value = m.shell, valueMono = true, key = "row:report_shell"))
+        addRow(g, row(getString(R.string.env_package_manager), value = m.packageManager ?: getString(R.string.env_pm_generic), key = "row:report_pm"))
+    }
+    if (items.isEmpty()) { note(body, getString(R.string.env_compat_none), top = 12); return }
+    for (handled in listOf(true, false)) {
+        val part = items.filter { it.handled == handled }
+        if (part.isEmpty()) continue
+        section(body, getString(if (handled) R.string.env_compat_handled else R.string.env_compat_known))
+        for (item in part) {
+            val e = item.entry
+            group(body, top = 8).let { g ->
+                addRow(g, row(compatText(e, "title", e.symptom), titleWeight = 600, key = "compat:${e.id}",
+                    trailing = if (handled) tag(getString(R.string.env_compat_handled), Tone.ACCENT) else null))
+                addRow(g, row(getString(R.string.env_compat_cause), compatText(e, "cause", e.cause), key = "compat:${e.id}:cause"))
+                addRow(g, row(getString(R.string.env_compat_fix), compatText(e, "fix", e.fix), key = "compat:${e.id}:fix"))
+            }
+        }
+    }
+}

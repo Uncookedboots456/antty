@@ -1,0 +1,12 @@
+[package]
+name = "antty-sign"
+version = "0.1.0"
+description = "minisign 签名验证（发行版目录用），纯 Rust，不依赖 Android；系统的 Ed25519 不是每个 Android 版本都有"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ed25519-compact = { version = "2.1", default-features = false }
+blake2b_simd = { version = "1", default-features = false }

@@ -48,4 +48,19 @@ object Compat {
         }
         return true
     }
+
+    /**
+     * 「适配说明」里的一项：[handled] 为 true 是 antty 已经处理了（装的时候改了配置，或者靠绑定），false 是已知限制（只能知道、绕开）。
+     */
+    data class Item(val entry: Entry, val handled: Boolean)
+
+    /**
+     * 条目 [e] 在环境 [m] 里算不算已处理：标了 auto，而且如果它对应安装时改 rootfs 的修改（[fixIds] 里有它的 id，比如 pacman 的三项），
+     * 要环境清单的 appliedFixes 里真的有它；绑定类的（apt-sandbox）装环境时不改 rootfs，标了 auto 就是处理了。
+     */
+    fun handled(e: Entry, m: EnvManifest, fixIds: Set<String>): Boolean = e.auto && (e.id !in fixIds || e.id in m.appliedFixes)
+
+    /** 预检报告和适配说明页用：和环境相关的条目，已处理的排前面（各自保持知识库里的顺序）。 */
+    fun items(base: Base, m: EnvManifest, fixIds: Set<String>): List<Item> =
+        forEnv(base, m).map { Item(it, handled(it, m, fixIds)) }.sortedByDescending { it.handled }
 }

@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.util.Log
 import dev.antty.sandbox.ArchCheck
+import dev.antty.sandbox.Catalog
 import dev.antty.sandbox.EnvDirs
 import dev.antty.sandbox.EnvManifest
 import dev.antty.sandbox.EnvStore
@@ -43,7 +44,7 @@ class EnvJobs(
     /** 环境列表变了（新建、改名、删除），界面跟着刷新。 */
     private val changed: () -> Unit,
 ) {
-    enum class Kind { BUNDLED, IMPORT, OCI, CLONE, BACKUP, DELETE }
+    enum class Kind { BUNDLED, IMPORT, OCI, CATALOG, CLONE, BACKUP, DELETE }
 
     sealed interface State {
         val kind: Kind
@@ -212,6 +213,62 @@ class EnvJobs(
         }
     }
 
+    /**
+     * 取发行版目录（签名验过的）。网络和验证在后台线程，[done] 在后台线程回调（界面自己切回主线程）；
+     * 不占 [state]，所以和别的任务不冲突。
+     */
+    fun loadCatalog(done: (Result<Catalog.Loaded>) -> Unit) {
+        scope.launch(Dispatchers.IO) {
+            done(runCatching {
+                Catalog.load(UrlHttp(), {
+                    runCatching {
+                        val data = context.assets.open("${Catalog.ASSET_DIR}/distros.json").use { it.readBytes() }
+                        val sig = context.assets.open("${Catalog.ASSET_DIR}/distros.json.minisig").use { String(it.readBytes(), Charsets.UTF_8) }
+                        data to sig
+                    }.getOrNull()
+                })
+            })
+        }
+    }
+
+    /**
+     * 从目录装 [entry]：下载（超过目录里写的大小就停）、核对大小和 SHA-256、解压（按目录里的 strip）、
+     * 走和导入一样的安装流程（检查架构、适配、写清单）。下载的是目录签名钉住的字节，所以不再让用户确认。
+     */
+    fun installCatalog(entry: Catalog.Entry): Boolean = start(Kind.CATALOG) {
+        val staging = envs.newStaging()
+        val copy = File(cacheDir, "catalog.tar")
+        try {
+            RootPath.deleteTree(cacheDir.toPath())
+            cacheDir.mkdirs()
+            val ctx = coroutineContext
+            val label = "${entry.name} ${entry.version}"
+            val info = UrlHttp().get(entry.url, emptyMap()).use { r ->
+                if (r.code != 200) throw Oci.Failure(Oci.HTTP, "HTTP ${r.code}")
+                RootfsArchive.inspect(Catalog.bounded(entry, r.body), copy.toPath(),
+                    onBytes = { n -> progress(State.Running(Kind.CATALOG, "fetch", n, entry.size, label = label)) },
+                    checkCancel = { ctx.ensureActive() })
+            }
+            Catalog.verify(entry, info)
+            RootfsArchive.extract(copy.toPath(), File(staging, "rootfs").toPath(), entry.strip) { n ->
+                if (n % 200 == 0) {
+                    progress(State.Running(Kind.CATALOG, "extract", n.toLong(), info.entries.toLong(), label = label))
+                    ctx.ensureActive()
+                }
+            }
+            progress(State.Running(Kind.CATALOG, "install", label = label))
+            val source = EnvManifest.Source(EnvManifest.SOURCE_CATALOG, version = entry.version, sha256 = entry.sha256,
+                fileName = entry.url.substringAfterLast('/').take(200), ref = entry.id)
+            val env = envs.finishNew(staging, source, adapters())
+            State.Done(Kind.CATALOG, env.id, env.name)
+        } catch (e: Throwable) {
+            runCatching { RootPath.deleteTree(staging.toPath()) }
+            throw e
+        } finally {
+            copy.delete()
+        }
+    }
+
     // ---------- 克隆、备份、删除 ----------
 
     fun clone(id: String): Boolean = start(Kind.CLONE) {
@@ -253,6 +310,7 @@ class EnvJobs(
         /** 失败的机器码：界面按它查 env_error_<code>。 */
         fun failureCode(e: Throwable): String = when (e) {
             is Oci.Failure -> "oci_" + e.code
+            is Catalog.Failure -> "catalog_" + e.code
             is RootfsArchive.UnsupportedFormat -> "format_" + e.kind
             is EnvStore.NotInstallable -> when (e.result) {
                 is ArchCheck.Result.WrongArch -> "arch"

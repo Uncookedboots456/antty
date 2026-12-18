@@ -55,6 +55,7 @@ internal enum class Screen(val titleRes: Int) {
     DAEMON(R.string.settings_title_daemon),
     ENV(R.string.settings_title_env),
     ENV_DETAIL(R.string.env_title),
+    ENV_COMPAT(R.string.env_compat),
     BRIDGE(R.string.settings_title_bridge),
     REPAIR(R.string.settings_title_repair),
 }
@@ -476,6 +477,7 @@ class SettingsActivity : Activity() {
             Screen.DAEMON -> buildDaemon(body)
             Screen.ENV -> buildEnv(body)
             Screen.ENV_DETAIL -> buildEnvDetail(body)
+            Screen.ENV_COMPAT -> buildEnvCompat(body)
             Screen.BRIDGE -> buildBridge(body)
             Screen.REPAIR -> buildRepair(body)
         }
