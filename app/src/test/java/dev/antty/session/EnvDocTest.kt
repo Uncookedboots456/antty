@@ -133,4 +133,23 @@ class EnvDocTest {
         assertTrue(doc, "timeout" in doc && "global" in doc)
         assertTrue(doc, "settings screen" in doc)
     }
+
+    /** 导入的环境：系统和包管理器按清单写，安装命令用这个环境的。 */
+    @Test fun importedEnvironmentLines() {
+        val base = dev.antty.sandbox.Distros.parse(java.io.File("src/main/assets/distros.json").readText())
+        val m = dev.antty.sandbox.EnvManifest(
+            id = "alpine", name = "Alpine",
+            source = dev.antty.sandbox.EnvManifest.Source(dev.antty.sandbox.EnvManifest.SOURCE_IMPORTED),
+            os = dev.antty.sandbox.EnvManifest.Os(id = "alpine", prettyName = "Alpine Linux v3.22"),
+            packageManager = "apk",
+        )
+        val doc = EnvDoc.render(300, ApprovalCenter.Remembered(), envId = "alpine",
+            system = EnvDoc.systemLine(m, "musl libc"), packages = EnvDoc.packagesLine(base.packageManager("apk")),
+            install = "apk add", missing = listOf("curl"))
+        assertTrue(doc, "Alpine Linux v3.22 (musl libc) on Android, imported by the user from a rootfs archive" in doc)
+        assertTrue(doc, "Packages: apk (`apk add" in doc)
+        assertTrue(doc, "`apk add curl vim`" in doc)
+        assertFalse(doc, "Debian 13" in doc)
+        assertTrue(EnvDoc.packagesLine(null).contains("no package manager was recognised"))
+    }
 }

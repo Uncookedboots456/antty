@@ -43,8 +43,10 @@ import android.widget.TextView
  */
 class PlusMenu(
     context: Context,
-    defaultLabel: String,
-    private val onNew: () -> Unit,
+    /** 所有装好的环境（id → 名字），展开时取一次；默认环境排第一。 */
+    private val envs: () -> List<Pair<String, String>>,
+    /** 新建会话：null 是默认环境（点按），否则是选单里选的环境。 */
+    private val onNew: (String?) -> Unit,
     private val onSsh: () -> Unit,
 ) : FrameLayout(context) {
 
@@ -57,10 +59,12 @@ class PlusMenu(
     private val plusIcon = Icon(Icon.Kind.PLUS, Palette.TEXT, dp(24), 2.2f)
     private val box = FrameLayout(context)
     private val items = LinearLayout(context)
-    private val firstItem: View
+    /** 选项多了放不下时能滚。 */
+    private val scroller = android.widget.ScrollView(context)
+    private var firstItem: View? = null
 
     private var boxW = dp(BOX_W)
-    private val boxH = dp(BOX_PAD + ITEM_H * 2)
+    private var boxH = dp(BOX_PAD + ITEM_H * 2)
     private val small = dp(PLUS)
     /** 按下的底：0 = 没有，1 = 完全出来。 */
     private var press = 0f
@@ -82,6 +86,7 @@ class PlusMenu(
             clipToOutline = true
             outlineProvider = object : ViewOutlineProvider() {
                 override fun getOutline(view: View, outline: Outline) {
+                    val boxH = this@PlusMenu.boxH
                     val w = lerp(small, boxW, morph)
                     val h = lerp(small, boxH, morph)
                     val r = lerp(dp(12).toFloat(), dp(16).toFloat(), morph)
@@ -100,16 +105,14 @@ class PlusMenu(
             alpha = 0f
             visibility = INVISIBLE
         }
-        firstItem = item(Icon.Kind.TERMINAL, defaultLabel, todo = false) {
-            collapse(); onNew()
-        }
-        items.addView(firstItem, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(ITEM_H)))
-        items.addView(item(Icon.Kind.KEY, context.getString(R.string.main_ssh_host), todo = true) {
-            collapse(); onSsh()
-        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(ITEM_H)))
+        rebuildItems()
         // 选单外圆角 16dp，选项左右与底部统一内缩 6dp，水波纹圆角 10dp（16 - 6 = 10 精确同心）
-        box.addView(items, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.TOP).apply {
+        scroller.isVerticalScrollBarEnabled = false
+        scroller.overScrollMode = OVER_SCROLL_NEVER
+        scroller.addView(items, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        box.addView(scroller, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT, Gravity.TOP).apply {
             topMargin = dp(48)
+            bottomMargin = dp(ITEM_INSET)
             marginStart = dp(ITEM_INSET)
             marginEnd = dp(ITEM_INSET)
         })
@@ -127,7 +130,7 @@ class PlusMenu(
             outlineProvider = null
             translationZ = dp(12).toFloat()
             contentDescription = context.getString(R.string.main_new_session)
-            setOnClickListener { if (isOpen) collapse() else onNew() }
+            setOnClickListener { if (isOpen) collapse() else onNew(null) }
             setOnLongClickListener { if (!isOpen) open(fromTouch = false); true }
             setOnTouchListener { _, e -> onPlusTouch(e) }
             accessibilityDelegate = object : AccessibilityDelegate() {
@@ -224,9 +227,34 @@ class PlusMenu(
         morphSpring.animateTo(0f, CLOSE_OMEGA)
     }
 
+    /**
+     * 按当前的环境列表重建选项：每个环境一项（默认的排第一、图标是强调色），最后是还没做的 SSH。
+     * 选单高度跟着项数变，屏幕放不下时封顶、选项可以滚。
+     */
+    private fun rebuildItems() {
+        items.removeAllViews()
+        val list = envs()
+        list.forEachIndexed { i, (id, label) ->
+            val v = item(Icon.Kind.TERMINAL, label, todo = false, accent = i == 0) { collapse(); onNew(id) }
+            if (i == 0) firstItem = v
+            items.addView(v, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(ITEM_H)))
+        }
+        val ssh = item(Icon.Kind.KEY, context.getString(R.string.main_ssh_host), todo = true) { collapse(); onSsh() }
+        if (list.isEmpty()) firstItem = ssh
+        items.addView(ssh, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(ITEM_H)))
+        val count = list.size + 1
+        val full = dp(BOX_PAD + ITEM_H * count)
+        val room = if (height > 0) height - dp(TOP) - dp(24) else full
+        boxH = full.coerceAtMost(room.coerceAtLeast(dp(BOX_PAD + ITEM_H)))
+        (box.layoutParams as? LayoutParams)?.let { it.height = boxH; box.layoutParams = it }
+        box.invalidateOutline()
+    }
+
     /** 展开选单。[fromTouch] 是手指长按（轻振）；方向键 / 读屏时把焦点放到第一项。 */
     private fun open(fromTouch: Boolean) {
         if (phase == Phase.OPEN) return
+        rebuildItems()
+        scroller.scrollTo(0, 0)
         phase = Phase.OPEN
         if (fromTouch) plus.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
         // 方向键 / 读屏的长按没有按下阶段：底色和形变一起出来
@@ -235,10 +263,11 @@ class PlusMenu(
         render()
         plus.contentDescription = context.getString(R.string.main_collapse_menu)
         if (!fromTouch) post {
-            firstItem.requestFocus()
+            val first = firstItem ?: return@post
+            first.requestFocus()
             val am = context.getSystemService(AccessibilityManager::class.java)
             if (am?.isTouchExplorationEnabled == true) {
-                firstItem.performAccessibilityAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null)
+                first.performAccessibilityAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null)
             }
         }
     }
@@ -294,8 +323,8 @@ class PlusMenu(
         }
     }
 
-    /** 一项：32dp 图标格（默认环境是强调色淡底）和名字，一行；还没做的整项变灰，右边「还没做」。 */
-    private fun item(kind: Icon.Kind, text: String, todo: Boolean, onClick: () -> Unit): View =
+    /** 一项：32dp 图标格（默认环境 [accent] 是强调色淡底）和名字，一行；还没做的整项变灰，右边「还没做」。 */
+    private fun item(kind: Icon.Kind, text: String, todo: Boolean, accent: Boolean = false, onClick: () -> Unit): View =
         LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -308,9 +337,9 @@ class PlusMenu(
             contentDescription = if (todo) context.getString(R.string.main_item_not_yet_desc, text) else text
             setOnClickListener { onClick() }
             addView(ImageView(context).apply {
-                setImageDrawable(Icon(kind, if (todo) Palette.TEXT_DIM else Palette.ACCENT_FG, dp(18), 1.75f))
+                setImageDrawable(Icon(kind, if (todo) Palette.TEXT_DIM else if (accent) Palette.ACCENT_FG else Palette.TEXT_DIM, dp(18), 1.75f))
                 scaleType = ImageView.ScaleType.CENTER
-                background = context.rounded(if (todo) Palette.FILL else Palette.accentTint(Palette.OVERLAY), 9f)
+                background = context.rounded(if (accent && !todo) Palette.accentTint(Palette.OVERLAY) else Palette.FILL, 9f)
                 if (todo) alpha = 0.5f
                 importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
             }, LinearLayout.LayoutParams(dp(32), dp(32)))
@@ -318,6 +347,7 @@ class PlusMenu(
                 this.text = text
                 textSize = 16f
                 maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
                 typeface = UiType.REGULAR
                 setTextColor(if (todo) Palette.TEXT_3 else Palette.TEXT)
                 importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO

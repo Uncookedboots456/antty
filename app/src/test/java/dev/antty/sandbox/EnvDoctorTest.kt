@@ -775,4 +775,17 @@ class EnvDoctorTest {
         }
         assertEquals("$hostRoot/root/b/.l2s.x0001", Files.readSymbolicLink(root.resolve("root/b/x")).toString())
     }
+
+    /** 不是 dpkg 的环境（Alpine、Arch…）：只查断链和残留，不碰 dpkg 数据库、包状态、*.dpkg-tmp。 */
+    @Test fun nonDpkgEnvironmentsOnlyGetGenericChecks() {
+        damage()
+        val r = EnvDoctor(root, listOf(hostRoot, root.toString()), clock = later(24 * 3_600_000L), dpkg = false).scan()
+        assertTrue(r.dbFiles.isEmpty())
+        assertTrue(r.unconfigured.isEmpty())
+        assertTrue(r.damaged.isEmpty())
+        assertTrue(r.leftoverTmp.isEmpty())
+        assertFalse(r.busy)
+        // 断掉的假硬链接照样报
+        assertTrue(r.brokenLinks.toString(), "/usr/lib/aarch64-linux-gnu/ossl-modules/legacy.so" in r.brokenLinks)
+    }
 }

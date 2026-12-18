@@ -48,10 +48,14 @@ object ProotCommand {
             "/usr/local/bin/antty" in String(Files.readAllBytes(f))
     }.getOrDefault(false)
 
-    /** 登录 shell：有 bash 就用 bash，没有（被删了，或发行版不带）退回 /bin/sh。 */
-    fun loginShell(env: EnvDirs): String =
-        if (runCatching { Files.isRegularFile(RootPath.resolve(env.rootfs.toPath(), "/bin/bash")) }.getOrDefault(false)) "/bin/bash"
-        else "/bin/sh"
+    /**
+     * 登录 shell：清单里记的（/etc/passwd 里 root 的 shell）还在就用它，否则有 bash 用 bash，都没有（被删了，或发行版不带）退回 /bin/sh。
+     */
+    fun loginShell(env: EnvDirs): String {
+        val rootfs = env.rootfs.toPath()
+        EnvManifest.read(env.manifest)?.shell?.takeIf { it.startsWith("/") && EnvManifest.isFile(rootfs, it) }?.let { return it }
+        return if (EnvManifest.isFile(rootfs, "/bin/bash")) "/bin/bash" else "/bin/sh"
+    }
 
     /**
      * Termux 的 TerminalSession 会直接 execvp(shellPath, args)，所以 args[0] 是进程名。

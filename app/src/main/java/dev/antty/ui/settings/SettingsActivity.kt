@@ -54,6 +54,7 @@ internal enum class Screen(val titleRes: Int) {
     KEYBOARD(R.string.settings_title_keyboard),
     DAEMON(R.string.settings_title_daemon),
     ENV(R.string.settings_title_env),
+    ENV_DETAIL(R.string.env_title),
     BRIDGE(R.string.settings_title_bridge),
     REPAIR(R.string.settings_title_repair),
 }
@@ -133,6 +134,16 @@ class SettingsActivity : Activity() {
 
     /** 字体页导入字体：选文件的请求码。 */
     internal val pickFontRequest = 41
+    /** 环境：导入 rootfs 选文件、备份建文件的请求码。 */
+    internal val pickRootfsRequest = 42
+    internal val backupRequest = 43
+
+    /** 环境详情页看的是哪个环境（id）。 */
+    internal var selectedEnv: String? = null
+    /** 等系统文件选择器建好备份文件的环境。 */
+    internal var pendingBackup: String? = null
+    /** 已经为哪个导入副本弹过确认框（重画时不再弹）。 */
+    internal var shownImportConfirm: String? = null
 
     override fun attachBaseContext(newBase: android.content.Context) {
         super.attachBaseContext(dev.antty.ui.AppLocale.wrap(newBase))
@@ -151,6 +162,8 @@ class SettingsActivity : Activity() {
         while (scrolls.size < stack.size) scrolls += 0
         while (focuses.size < stack.size) focuses += null
         query = savedInstanceState?.getString(KEY_QUERY).orEmpty()
+        selectedEnv = savedInstanceState?.getString(KEY_ENV)
+        pendingBackup = savedInstanceState?.getString(KEY_BACKUP)
         build()
 
         // 任何一项状态变了就重画当前页；连着变几次只画一次
@@ -167,6 +180,8 @@ class SettingsActivity : Activity() {
         ui.launch { manager.approvals.remembered.collect { requestRender() } }
         ui.launch { manager.count.collect { requestRender() } }
         ui.launch { manager.envCheck.collect { requestRender() } }
+        ui.launch { manager.jobs.state.collect { requestRender() } }
+        ui.launch { manager.envsVersion.collect { requestRender() } }
         // 主屏还没查过（比如直接从设置进来）就在这里查
         manager.checkEnvOnce()
     }
@@ -181,6 +196,8 @@ class SettingsActivity : Activity() {
         super.onSaveInstanceState(outState)
         outState.putStringArrayList(KEY_STACK, ArrayList(stack.map { it.name }))
         outState.putString(KEY_QUERY, query)
+        outState.putString(KEY_ENV, selectedEnv)
+        outState.putString(KEY_BACKUP, pendingBackup)
     }
 
     override fun onPause() {
@@ -426,7 +443,8 @@ class SettingsActivity : Activity() {
 
     /** 重画当前页：顶栏标题、首页的提示条和搜索框、内容区。默认保留滚动位置。 */
     private fun render(scrollY: Int = scroll.scrollY, focus: FocusTags? = captureFocus()) {
-        titleView.text = getString(screen.titleRes)
+        titleView.text = if (screen == Screen.ENV_DETAIL) selectedEnv?.let { manager.envs.get(it)?.name } ?: getString(screen.titleRes)
+            else getString(screen.titleRes)
         val home = screen == Screen.HOME
         header.visibility = if (home) View.VISIBLE else View.GONE
         if (home) fillBanner()
@@ -457,6 +475,7 @@ class SettingsActivity : Activity() {
             Screen.KEYBOARD -> buildKeyboard(body)
             Screen.DAEMON -> buildDaemon(body)
             Screen.ENV -> buildEnv(body)
+            Screen.ENV_DETAIL -> buildEnvDetail(body)
             Screen.BRIDGE -> buildBridge(body)
             Screen.REPAIR -> buildRepair(body)
         }
@@ -547,7 +566,7 @@ class SettingsActivity : Activity() {
         if (anchor != null) scrollToAnchor(anchor)
     }
 
-    private fun back() {
+    internal fun back() {
         clearSearchFocus()
         if (screen == Screen.HOME && query.isNotEmpty()) {
             // 首页先清空搜索
@@ -636,11 +655,17 @@ class SettingsActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == pickFontRequest && resultCode == RESULT_OK) data?.data?.let { importFont(it) }
+        if (requestCode == pickRootfsRequest && resultCode == RESULT_OK) data?.data?.let { onRootfsPicked(it) }
+        if (requestCode == backupRequest) {
+            if (resultCode == RESULT_OK) data?.data?.let { onBackupTarget(it) } else pendingBackup = null
+        }
     }
 
     companion object {
         private const val KEY_STACK = "stack"
         private const val KEY_QUERY = "query"
+        private const val KEY_ENV = "env"
+        private const val KEY_BACKUP = "backup"
         private val NAV_KEYS = setOf(
             KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_LEFT,
             KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_TAB,

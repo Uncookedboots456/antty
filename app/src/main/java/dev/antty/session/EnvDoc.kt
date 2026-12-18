@@ -7,6 +7,8 @@ import dev.antty.sandbox.RootfsInstaller
 import dev.antty.settings.SettingsStore
 import dev.antty.sandbox.Compat
 import dev.antty.sandbox.EnvDirs
+import dev.antty.sandbox.Distros
+import dev.antty.sandbox.EnvManifest
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 
@@ -23,13 +25,51 @@ object EnvDoc {
      * 生成 AGENTS.md 的全文。它写在 [dev.antty.sandbox.AnttyOverlay] 里、绑到环境的 ~/AGENTS.md，不写进根文件系统。
      * [userLang] 是用户界面语言的 BCP 47 标签（en / zh-Hans / zh-Hant）。
      */
-    fun text(env: EnvDirs, approvals: ApprovalCenter, userLang: String = "en", limitations: List<Compat.Entry> = emptyList()): String {
+    fun text(
+        env: EnvDirs,
+        approvals: ApprovalCenter,
+        userLang: String = "en",
+        limitations: List<Compat.Entry> = emptyList(),
+        manifest: EnvManifest? = null,
+        pm: Distros.PackageManager? = null,
+    ): String {
         val home = runCatching { RootPath.resolve(env.rootfs.toPath(), ProotCommand.HOME) }.getOrNull()
         val oldHome = OLD_HOME.takeIf { home != null && Files.isDirectory(home.resolve(it), NOFOLLOW_LINKS) }?.let { "~/$it" }
-        val missing = BASICS.filter { (_, path) ->
-            !runCatching { Files.isRegularFile(RootPath.resolve(env.rootfs.toPath(), path)) }.getOrDefault(false)
-        }.map { it.first }
-        return render(approvals.timeoutSec, approvals.remembered.value, oldHome, userLang, envId = env.id, limitations = limitations, missing = missing)
+        val missing = BASICS.filter { (_, path) -> !EnvManifest.isFile(env.rootfs.toPath(), path) }.map { it.first }
+        val bundled = manifest == null || manifest.source.kind == EnvManifest.SOURCE_BUNDLED
+        return render(
+            approvals.timeoutSec, approvals.remembered.value, oldHome, userLang, envId = env.id, limitations = limitations, missing = missing,
+            system = if (bundled) DEBIAN_SYSTEM else systemLine(manifest!!, libc(env.rootfs.toPath())),
+            packages = if (bundled) DEBIAN_PACKAGES else packagesLine(pm),
+            install = if (bundled) "apt install -y" else pm?.install,
+        )
+    }
+
+    /** 内置环境的说明（推荐版 Debian）。 */
+    internal const val DEBIAN_SYSTEM = "Debian 13 (trixie, glibc) on Android"
+    internal const val DEBIAN_PACKAGES =
+        "Packages: apt (run `apt update` first, then `apt install -y python3 nodejs git`). You are already (fake) root; sudo is not needed and not installed"
+
+    /** 导入的环境：os-release 的名字和 C 库。 */
+    internal fun systemLine(m: EnvManifest, libc: String?): String {
+        val name = m.os?.prettyName ?: m.os?.name ?: m.name
+        val from = when (m.source.kind) {
+            EnvManifest.SOURCE_OCI -> "pulled by the user from the container image `${m.source.ref ?: "?"}`"
+            EnvManifest.SOURCE_CATALOG -> "installed from the antty distribution catalog"
+            else -> "imported by the user from a rootfs archive"
+        }
+        return "$name${libc?.let { " ($it)" } ?: ""} on Android, $from"
+    }
+
+    internal fun packagesLine(pm: Distros.PackageManager?): String =
+        if (pm == null) "Packages: no package manager was recognised in this environment. You are already (fake) root; sudo is not needed"
+        else "Packages: ${pm.agentHint}. You are already (fake) root; sudo is not needed"
+
+    /** 看动态载入器认 C 库：glibc 还是 musl（Agent 下载预编译程序时要知道）。 */
+    internal fun libc(rootfs: java.nio.file.Path): String? = when {
+        listOf("/lib/ld-musl-aarch64.so.1").any { EnvManifest.isFile(rootfs, it) } -> "musl libc"
+        listOf("/lib/ld-linux-aarch64.so.1", "/lib64/ld-linux-aarch64.so.1", "/usr/lib/ld-linux-aarch64.so.1").any { EnvManifest.isFile(rootfs, it) } -> "glibc"
+        else -> null
     }
 
     /**
@@ -42,12 +82,14 @@ object EnvDoc {
         "unzip" to "/usr/bin/unzip",
     )
 
-    /** [missing] 是 [BASICS] 里没装的包名。 */
-    internal fun basicsLine(missing: List<String>): String =
+    /** [missing] 是 [BASICS] 里没装的包名；[install] 是这个环境的安装命令（不认识的包管理器为 null）。 */
+    internal fun basicsLine(missing: List<String>, install: String? = "apt install -y"): String =
         if (missing.isEmpty()) {
-            "Preinstalled: ca-certificates, curl and unzip (enough for `curl -fsSL ... | bash` installers). There is no editor; install one if you need it (for example `apt install -y vim`)"
+            "Preinstalled: ca-certificates, curl and unzip (enough for `curl -fsSL ... | bash` installers). There is no editor; install one if you need it" +
+                (install?.let { " (for example `$it vim`)" } ?: "")
         } else {
-            "Not installed: ${missing.joinToString(", ")}, and no editor. Install what you need first (for example `apt install -y ${missing.joinToString(" ")} vim`)"
+            "Not installed: ${missing.joinToString(", ")}, and no editor. Install what you need first" +
+                (install?.let { " (for example `$it ${missing.joinToString(" ")} vim`)" } ?: "")
         }
 
     /** 语言标签 → 英文语言名（给 Agent 看，固定英文，不进资源）。 */
@@ -66,15 +108,18 @@ object EnvDoc {
         envId: String = "debian",
         limitations: List<Compat.Entry> = emptyList(),
         missing: List<String> = emptyList(),
+        system: String = DEBIAN_SYSTEM,
+        packages: String = DEBIAN_PACKAGES,
+        install: String? = "apt install -y",
     ): String = """
         |User language: ${languageName(userLang)} ($userLang). Everything antty prints is in English so its meaning stays stable; talk to the user in their language.
         |
         |# Environment (generated by antty, do not edit)
         |
-        |Debian 13 (trixie, glibc) on Android · runs under proot · the root you see is fake: processes have no real privileges
+        |$system · runs under proot · the root you see is fake: processes have no real privileges
         |Environment id: `$envId` (also in `${'$'}ANTTY_ENV`); each environment has its own root filesystem and its own copy of this file
-        |Packages: apt (run `apt update` first, then `apt install -y python3 nodejs git`). You are already (fake) root; sudo is not needed and not installed
-        |${basicsLine(missing)}
+        |$packages
+        |${basicsLine(missing, install)}
         |${oldHomeLine(oldHome)}
         |# Bridge
         |

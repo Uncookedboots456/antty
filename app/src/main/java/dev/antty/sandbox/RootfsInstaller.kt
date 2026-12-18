@@ -1,6 +1,5 @@
 package dev.antty.sandbox
 
-import org.apache.commons.compress.archivers.tar.TarArchiveEntry
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.compressors.xz.XZCompressorInputStream
 import java.io.BufferedInputStream
@@ -11,7 +10,6 @@ import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 import java.nio.file.Paths
-import java.nio.file.StandardOpenOption
 
 /**
  * 把 APK 里自带的 Debian 13（trixie）根文件系统（assets/runtime/rootfs.tar.xz：Debian 官方 debuerreotype 的 slim
@@ -47,16 +45,13 @@ class RootfsInstaller(private val env: EnvDirs) {
         RootPath.deleteTree(staging)
         Files.createDirectories(staging)
 
-        var count = 0
+        val extract = TarExtract(staging)
         open().use { raw ->
             TarArchiveInputStream(XZCompressorInputStream(BufferedInputStream(raw))).use { tar ->
-                while (true) {
-                    val entry = tar.nextEntry ?: break
-                    extract(tar, entry, staging)
-                    if (++count % 200 == 0) onProgress(count)
-                }
+                extract.all(tar) { n -> if (n % 200 == 0) onProgress(n) }
             }
         }
+        val count = extract.count
 
         // 上一套环境（如果有）已经在 rootfs.old；新的换上去，再把主目录搬过来
         val rootfs = env.rootfs.toPath()
@@ -267,57 +262,6 @@ class RootfsInstaller(private val env: EnvDirs) {
             }
         }
         return null
-    }
-
-    /**
-     * 解一个条目。路径全部经 [RootPath] 在根里解析：`bin -> usr/bin` 这样的合并 /usr 链接、
-     * `var/run -> /run` 这样的绝对链接都按环境里的意思走，不会顺着链接写到宿主的同名目录。
-     */
-    private fun extract(tar: TarArchiveInputStream, entry: TarArchiveEntry, into: Path) {
-        val name = entry.name.removePrefix("./").trimEnd('/')
-        if (name.isEmpty() || name == ".") return
-        // 拒绝跳出根目录的条目
-        if (name.startsWith("/") || name.split('/').any { it == ".." }) throw IOException("unsafe tar entry: ${entry.name}")
-        when {
-            // 设备文件、FIFO 在 proot 下用不上，普通用户也建不出来，跳过（commons-compress 的 isFile 会把它们算成文件，先排除）
-            entry.isCharacterDevice || entry.isBlockDevice || entry.isFIFO -> Unit
-            entry.isDirectory -> {
-                // 目录条目碰上已有的目录链接（比如 bin -> usr/bin）就顺着链接，和 GNU tar 的 --keep-directory-symlink 一样
-                val dir = RootPath.mkdirs(into, name)
-                // 目录权限只保证自己能进能写：0555 的 proc、sys 照原样设会让后面的条目写不进去
-                RootPath.chmod(dir, (entry.mode and 0x1FF) or 0x1C0)
-            }
-            entry.isSymbolicLink -> RootPath.symlink(into, name, entry.linkName)
-            entry.isLink -> {
-                // 硬链接：安卓不让 App 建硬链接（proot 的 link2symlink 在运行时处理新建的），解压时复制一份
-                val linkName = entry.linkName.removePrefix("./")
-                if (linkName.startsWith("/") || linkName.split('/').any { it == ".." }) throw IOException("unsafe tar link: ${entry.linkName}")
-                val source = RootPath.resolve(into, linkName, followLast = false)
-                when {
-                    Files.isSymbolicLink(source) -> RootPath.symlink(into, name, Files.readSymbolicLink(source).toString())
-                    Files.isRegularFile(source, NOFOLLOW_LINKS) -> {
-                        val target = newFile(into, name)
-                        // 硬链接和源文件是同一个 inode，权限取源文件的（条目头里的 mode 不一定可靠）
-                        Files.copy(source, target, java.nio.file.StandardCopyOption.COPY_ATTRIBUTES, NOFOLLOW_LINKS)
-                    }
-                    else -> throw IOException("hard link to missing file: ${entry.name} -> ${entry.linkName}")
-                }
-            }
-            entry.isFile -> {
-                val target = newFile(into, name)
-                Files.newOutputStream(target, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, NOFOLLOW_LINKS).use { tar.copyTo(it) }
-                RootPath.chmod(target, entry.mode and 0x1FF)
-            }
-            else -> Unit
-        }
-    }
-
-    /** 条目要写的位置：父目录在根里解析，原来的东西（包括链接本身）先删掉。 */
-    private fun newFile(root: Path, name: String): Path {
-        val target = RootPath.resolve(root, name, followLast = false, create = true)
-        if (target == root) throw IOException("unsafe tar entry: $name")
-        RootPath.deleteTree(target)
-        return target
     }
 
     companion object {

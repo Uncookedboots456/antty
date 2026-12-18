@@ -1,0 +1,73 @@
+{
+  "version": 1,
+  "distros": [
+    { "id": "debian", "name": "Debian", "packageManager": "apt" },
+    { "id": "ubuntu", "name": "Ubuntu", "packageManager": "apt", "probeHost": "ports.ubuntu.com" },
+    { "id": "kali", "name": "Kali", "packageManager": "apt", "probeHost": "http.kali.org" },
+    { "id": "alpine", "name": "Alpine", "packageManager": "apk" },
+    { "id": "postmarketos", "name": "postmarketOS", "packageManager": "apk", "probeHost": "mirror.postmarketos.org" },
+    { "id": "arch", "name": "Arch Linux", "packageManager": "pacman" },
+    { "id": "archarm", "name": "Arch Linux ARM", "packageManager": "pacman" },
+    { "id": "manjaro-arm", "name": "Manjaro ARM", "packageManager": "pacman" },
+    { "id": "fedora", "name": "Fedora", "packageManager": "dnf" },
+    { "id": "rhel", "name": "RHEL", "packageManager": "dnf" },
+    { "id": "rocky", "name": "Rocky Linux", "packageManager": "dnf" },
+    { "id": "almalinux", "name": "AlmaLinux", "packageManager": "dnf" },
+    { "id": "opensuse-tumbleweed", "name": "openSUSE", "packageManager": "zypper" },
+    { "id": "opensuse-leap", "name": "openSUSE Leap", "packageManager": "zypper" },
+    { "id": "suse", "name": "SUSE", "packageManager": "zypper" },
+    { "id": "opensuse", "name": "openSUSE", "packageManager": "zypper" },
+    { "id": "void", "name": "Void", "packageManager": "xbps" }
+  ],
+  "packageManagers": [
+    {
+      "id": "apt",
+      "detect": ["var/lib/dpkg/status", "usr/bin/apt"],
+      "install": "apt update && apt install -y",
+      "agentHint": "apt (run `apt update` first, then `apt install -y python3 nodejs git`)",
+      "packages": { "vi": "vim", "vim": "vim", "view": "vim", "python": "python3 python3-pip", "pip": "python3 python3-pip", "pip3": "python3 python3-pip", "node": "nodejs npm", "npm": "nodejs npm", "npx": "nodejs npm", "ps": "procps", "top": "procps", "free": "procps", "ping": "iputils-ping", "ip": "iproute2" },
+      "probeHost": "deb.debian.org"
+    },
+    {
+      "id": "apk",
+      "detect": ["sbin/apk", "lib/apk/db/installed"],
+      "install": "apk add",
+      "agentHint": "apk (`apk add python3 nodejs npm git`; musl libc: prebuilt glibc binaries do not run, use musl builds or `apk add gcompat`)",
+      "packages": { "vi": "vim", "vim": "vim", "python": "python3 py3-pip", "pip": "python3 py3-pip", "pip3": "python3 py3-pip", "node": "nodejs npm", "npm": "nodejs npm", "npx": "nodejs npm", "bash": "bash", "ip": "iproute2" },
+      "probeHost": "dl-cdn.alpinelinux.org"
+    },
+    {
+      "id": "pacman",
+      "detect": ["usr/bin/pacman"],
+      "install": "pacman -Sy --noconfirm",
+      "agentHint": "pacman (`pacman -Syu --noconfirm python nodejs npm git`)",
+      "packages": { "vi": "vim", "vim": "vim", "python": "python python-pip", "pip": "python python-pip", "pip3": "python python-pip", "node": "nodejs npm", "npm": "nodejs npm", "npx": "nodejs npm", "ps": "procps-ng", "top": "procps-ng", "free": "procps-ng", "ping": "iputils", "ip": "iproute2" },
+      "fixes": [
+        { "id": "pacman-download-user", "file": "/etc/pacman.conf", "commentOut": ["DownloadUser"] },
+        { "id": "pacman-checkspace", "file": "/etc/pacman.conf", "commentOut": ["CheckSpace"] },
+        { "id": "pacman-sandbox", "file": "/etc/pacman.conf", "section": "options", "ensure": ["DisableSandbox"] }
+      ]
+    },
+    {
+      "id": "dnf",
+      "detect": ["usr/bin/dnf", "usr/bin/dnf5", "usr/bin/microdnf"],
+      "install": "dnf install -y",
+      "agentHint": "dnf (`dnf install -y python3 nodejs git`)",
+      "packages": { "vi": "vim-enhanced", "vim": "vim-enhanced", "python": "python3 python3-pip", "pip": "python3-pip", "pip3": "python3-pip", "node": "nodejs npm", "npm": "nodejs npm", "npx": "nodejs npm", "ps": "procps-ng", "top": "procps-ng", "free": "procps-ng", "ping": "iputils", "ip": "iproute" }
+    },
+    {
+      "id": "zypper",
+      "detect": ["usr/bin/zypper"],
+      "install": "zypper install -y",
+      "agentHint": "zypper (`zypper install -y python3 nodejs git`)",
+      "packages": { "python": "python3 python3-pip", "pip": "python3-pip", "pip3": "python3-pip", "node": "nodejs npm", "npm": "nodejs npm", "npx": "nodejs npm" }
+    },
+    {
+      "id": "xbps",
+      "detect": ["usr/bin/xbps-install"],
+      "install": "xbps-install -Sy",
+      "agentHint": "xbps (`xbps-install -Sy python3 nodejs git`)",
+      "packages": { "python": "python3 python3-pip", "pip": "python3-pip", "pip3": "python3-pip", "node": "nodejs", "npm": "nodejs", "npx": "nodejs" }
+    }
+  ]
+}

@@ -471,7 +471,7 @@ internal fun SettingsActivity.callout(
     }, lp(dp(20), dp(20), top = dp(1), end = dp(12)))
     val texts = column()
     texts.addView(text(title, 15f, Palette.TEXT, weight = 600))
-    texts.addView(text(message, if (mono) 12f else 13f, if (mono) Palette.TEXT else Palette.TEXT_DIM, mono = mono).apply {
+    if (message.isNotEmpty()) texts.addView(text(message, if (mono) 12f else 13f, if (mono) Palette.TEXT else Palette.TEXT_DIM, mono = mono).apply {
         setLineSpacing(0f, 1.3f)
     }, lp(top = dp(4)))
     if (action != null) texts.addView(button(action.first, BtnStyle.GHOST) { action.second() }, lp(WRAP, WRAP, top = dp(2), start = -dp(12)))
@@ -703,6 +703,60 @@ internal fun SettingsActivity.hexInput(
     sheet.content.addView(buttons, lp(top = dp(20)))
 
     // 输入框一出来就弹系统输入法（设置页允许系统输入法）
+    sheet.dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
+    input.requestFocus()
+    sheet.show()
+}
+
+/**
+ * 一行文字输入（居中）：[message] 是输入框上面的说明（可空），[validate] 返回出错时显示的文字（null 表示能提交）。
+ * 提交前先校验，不对就留在对话框里；[mono] 时用等宽字（镜像名这类）。
+ */
+internal fun SettingsActivity.textInput(
+    title: String, message: CharSequence?, initial: String, hint: String, action: String,
+    mono: Boolean = false, validate: (String) -> String?, onSubmit: (String) -> Unit,
+) {
+    val sheet = Sheet(this, bottom = false).title(title)
+    if (message != null) sheet.message(message)
+    val error = text(null, 12f, Palette.DANGER).apply { visibility = View.GONE }
+    val input = EditText(this).apply {
+        setText(initial)
+        setSelection(text.length)
+        if (mono) typeface = Fonts.mono(context)
+        textSize = 15f
+        setTextColor(Palette.TEXT)
+        setHintTextColor(Palette.TEXT_3)
+        this.hint = hint
+        highlightColor = Palette.accentTint(Palette.OVERLAY)
+        textCursorDrawable = rounded(Palette.ACCENT_FG, 0f).apply { setSize(dp(2), 0) }
+        background = rounded(Palette.FILL, 12f, Palette.ACCENT_FG, strokeDp = 2f)
+        setPadding(dp(12), 0, dp(12), 0)
+        minHeight = dp(44)
+        isSingleLine = true
+        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or
+            (if (mono) InputType.TYPE_TEXT_VARIATION_URI else 0)
+        imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN
+        contentDescription = title
+        tag = "input:$title"
+    }
+    val submit = {
+        val v = input.text.toString()
+        val problem = validate(v)
+        if (problem != null) {
+            error.text = problem
+            error.visibility = View.VISIBLE
+        } else {
+            sheet.dismiss()
+            onSubmit(v)
+        }
+    }
+    input.setOnEditorActionListener { _, id, _ -> if (id == EditorInfo.IME_ACTION_DONE) { submit(); true } else false }
+    sheet.content.addView(input, lp(top = dp(16)))
+    sheet.content.addView(error, lp(top = dp(6)))
+    val buttons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END }
+    buttons.addView(button(getString(R.string.common_cancel), BtnStyle.TONAL) { sheet.dismiss() }, lp(0, WRAP, 1f))
+    buttons.addView(button(action, BtnStyle.PRIMARY) { submit() }, lp(0, WRAP, 1f, start = dp(8)))
+    sheet.content.addView(buttons, lp(top = dp(20)))
     sheet.dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
     input.requestFocus()
     sheet.show()

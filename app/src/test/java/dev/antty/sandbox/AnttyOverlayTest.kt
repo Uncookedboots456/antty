@@ -10,6 +10,9 @@ import java.io.File
 import java.nio.file.Files
 
 class AnttyOverlayTest {
+    private val distros by lazy { Distros.parse(File("src/main/assets/distros.json").readText()) }
+    private val apt by lazy { distros.packageManager("apt") }
+
     @get:Rule val tmp = TemporaryFolder()
 
     private fun overlay() = AnttyOverlay(File(tmp.root, "antty"))
@@ -72,7 +75,7 @@ class AnttyOverlayTest {
     }
 
     @Test fun profileIsShellNeutral() {
-        val p = AnttyOverlay.profile("apt")
+        val p = AnttyOverlay.profile(apt)
         assertFalse("不 export PS1：dash 认不得 \\w", "export PS1" in p)
         assertTrue("PS1='\\w \\$ '" in p)
         assertTrue("~/alpine-home" in p)
@@ -87,7 +90,7 @@ class AnttyOverlayTest {
         // 照 Debian 的 /etc/profile 先把 PATH 重设成标准值，再读片段：/.antty/bin 最前，~/.local/bin 其次，读两次不重复
         val f = kotlin.io.path.createTempFile("profile", ".sh").toFile()
         try {
-            f.writeText(AnttyOverlay.profile("apt"))
+            f.writeText(AnttyOverlay.profile(apt))
             val out = ProcessBuilder("sh", "-c", "PATH=/usr/bin:/bin; HOME=/root; . \"\$1\"; . \"\$1\"; printf %s \"\$PATH\"", "sh", f.path)
                 .redirectErrorStream(true).start().run { inputStream.bufferedReader().readText().also { waitFor() } }
             assertEquals("/.antty/bin:/root/.local/bin:/usr/bin:/bin", out)
@@ -99,11 +102,11 @@ class AnttyOverlayTest {
     @Test fun profileWithoutKnownPackageManager() {
         val p = AnttyOverlay.profile(null)
         assertFalse("command_not_found_handle" in p)
-        assertTrue("apk add" in AnttyOverlay.profile("apk"))
+        assertTrue("apk add" in AnttyOverlay.profile(distros.packageManager("apk")))
     }
 
     @Test fun profileBannerOnlyForInteractiveShells() {
-        val p = AnttyOverlay.profile("apt")
+        val p = AnttyOverlay.profile(apt)
         val gate = p.indexOf("case \"\$-\" in *i*)")
         assertTrue("提示要放在交互式判断里", gate >= 0)
         assertTrue("bash -lc 不应打印提示", p.indexOf("antty: see ~/AGENTS.md") > gate)
@@ -112,7 +115,7 @@ class AnttyOverlayTest {
 
     /** profile 要能被 sh 解析（dash 和 bash 都读它）。 */
     @Test fun profileParsesWithSh() {
-        val f = tmp.newFile("p.sh").apply { writeText(AnttyOverlay.profile("apt")) }
+        val f = tmp.newFile("p.sh").apply { writeText(AnttyOverlay.profile(apt)) }
         val p = ProcessBuilder("sh", "-n", f.path).redirectErrorStream(true).start()
         val out = p.inputStream.bufferedReader().readText()
         assertEquals(out, 0, p.waitFor())

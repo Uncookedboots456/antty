@@ -11,6 +11,7 @@ import dev.antty.sandbox.EnvDoctor
 import dev.antty.sandbox.AnttyOverlay
 import dev.antty.sandbox.Compat
 import dev.antty.sandbox.Doctor
+import dev.antty.sandbox.Distros
 import dev.antty.sandbox.EnvDirs
 import dev.antty.sandbox.EnvStore
 import dev.antty.sandbox.ProotCommand
@@ -147,19 +148,50 @@ class SessionManager private constructor(context: Context) {
         ).distinct()
     }
 
+    /** 环境列表变一次加一（新建、改名、删除、设默认），设置页和主屏的「+」选单跟着刷新。 */
+    private val _envsVersion = MutableStateFlow(0)
+    val envsVersion: StateFlow<Int> = _envsVersion.asStateFlow()
+    fun envsChanged() { _envsVersion.value++ }
+
+    /** 环境管理里要跑一阵子的活（新建、导入、OCI、克隆、备份、删除）。 */
+    val jobs = EnvJobs(
+        appContext, envs, scope,
+        adapters = { adapters },
+        hostRoots = { id -> hostPaths("files/envs/$id/rootfs") },
+        sessionsIn = { id -> sessions.count { it.envId == id } },
+        changed = ::envsChanged,
+    ).also { it.cleanup() }
+
+    /** 改环境的显示名；名字不合法返回 false。 */
+    fun renameEnv(id: String, name: String): Boolean {
+        val ok = runCatching { envs.rename(id, name) }.isSuccess
+        if (ok) { envsChanged(); rewriteEnvDoc() }
+        return ok
+    }
+
+    /** 设为默认环境（「+」点按开的那个）。 */
+    fun setDefaultEnv(id: String) {
+        settings.update { it.copy(session = it.session.copy(defaultEnv = id)) }
+        envsChanged()
+    }
+
     /** 老版本的 files/sandbox 搬到 files/envs/debian（见 [EnvStore.migrateLegacy]）。要遍历整个根文件系统，在后台线程调。 */
     fun migrateLegacyEnv() = envs.migrateLegacy(hostPaths(LEGACY_ROOTFS))
 
     private fun doctor(env: EnvDirs): EnvDoctor {
         // PRoot 在假硬链接里写宿主上的绝对路径：现在的位置，加上迁移之前的 files/sandbox/rootfs（改写漏掉的也认得）
         val hostRoots = listOf(env.rootfs.path) + hostPaths("files/envs/${env.id}/rootfs") + hostPaths(LEGACY_ROOTFS)
-        // 改写链接时用规范路径（PRoot 自己写的那种）
-        return EnvDoctor(env.rootfs.toPath(), hostRoots, linkRoot = EnvStore.hostRoot(env.rootfs))
+        // 改写链接时用规范路径（PRoot 自己写的那种）；不是 dpkg 的环境只做通用检查
+        val pm = envs.get(env.id)?.manifest?.packageManager
+        return EnvDoctor(env.rootfs.toPath(), hostRoots, linkRoot = EnvStore.hostRoot(env.rootfs), dpkg = pm == null || pm == "apt")
     }
+
+    /** 默认环境（「+」点按开的那个，设置里选的；不在了就退回内置的，见 [EnvStore.defaultEnv]）。 */
+    fun defaultEnv(): EnvDirs = envs.defaultEnv(settings.settings.value.session.defaultEnv)
 
     /** 检查默认环境（后台线程，只读）。正在查或正在修时不重复起。环境没装好时什么也不做。 */
     fun checkEnv() {
-        val env = envs.defaultEnv()
+        val env = defaultEnv()
         if (!envs.isReady(env)) return
         if (_envCheck.value == EnvCheck.Running) return
         _envCheck.value = EnvCheck.Running
@@ -184,7 +216,7 @@ class SessionManager private constructor(context: Context) {
         kotlinx.coroutines.withContext(Dispatchers.IO) {
             val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.ROOT).format(java.util.Date())
             try {
-                doctorLock.withLock { doctor(envs.defaultEnv()).repair(report, fixes, stamp) }
+                doctorLock.withLock { doctor(defaultEnv()).repair(report, fixes, stamp) }
             } finally {
                 // 修了一部分就出错也要重查，界面显示的是现在的样子
                 _envCheck.value = EnvCheck.Idle
@@ -220,7 +252,10 @@ class SessionManager private constructor(context: Context) {
                 }
             },
         )
-        val d = Doctor(env.dirs, env.manifest, Compat.forEnv(compat, env.manifest), facts)
+        val probe = env.manifest.os?.let { os ->
+            runCatching { Distros.select(adapters, os, env.dirs.rootfs.toPath()).probeHost }.getOrNull()
+        } ?: adapters.packageManager(env.manifest.packageManager)?.probeHost ?: Doctor.PROBE_HOST
+        val d = Doctor(env.dirs, env.manifest, Compat.forEnv(compat, env.manifest), facts, probe)
         val results = kotlinx.coroutines.withContext(Dispatchers.IO) { d.run() }
         return dev.antty.bridge.Replies.doctor(d.render(results), results)
     }
@@ -270,7 +305,17 @@ class SessionManager private constructor(context: Context) {
         for (env in envs.list()) runCatching { overlay(env.dirs).writeAgentsMd(envDoc(env.dirs)) }
     }
 
-    private fun envDoc(env: EnvDirs): String = EnvDoc.text(env, approvals, userLang(), compatFor(env))
+    private fun envDoc(env: EnvDirs): String {
+        val m = envs.get(env.id)?.manifest
+        return EnvDoc.text(env, approvals, userLang(), compatFor(env), m, adapters.packageManager(m?.packageManager))
+    }
+
+    /** 发行版适配数据（assets/distros.json）。读不到时为空：所有环境都按「通用」处理。 */
+    val adapters: dev.antty.sandbox.Distros.Base by lazy {
+        runCatching { appContext.assets.open(DISTROS_ASSET).use { dev.antty.sandbox.Distros.parse(it.reader().readText()) } }
+            .onFailure { android.util.Log.w("antty", "distros.json", it) }
+            .getOrDefault(dev.antty.sandbox.Distros.Base())
+    }
 
     /** 绑到环境 /.antty 的目录。 */
     private fun overlay(env: EnvDirs) = AnttyOverlay(env.overlay)
@@ -366,7 +411,7 @@ class SessionManager private constructor(context: Context) {
     val sessions: List<Entry> get() = synchronized(_sessions) { _sessions.toList() }
 
     /** 新建经典引擎会话，开在环境 [env]（默认环境）里。[client] 是界面层的 TerminalSessionClient；会话结束时会收到 onSessionFinished。 */
-    fun create(client: TerminalSessionClient, env: EnvDirs = envs.defaultEnv()): Entry {
+    fun create(client: TerminalSessionClient, env: EnvDirs = defaultEnv()): Entry {
         val id = UUID.randomUUID().toString().take(8)
         val token = prepare(id, env)
         dev.antty.bridge.HostProcess.lockDown()
@@ -391,7 +436,7 @@ class SessionManager private constructor(context: Context) {
      * 新建新引擎会话（libghostty-vt + PTY），生命周期归 [SessionManager] 所有并由 [SessionService] 守护。
      * 启动失败返回 null（原因见 Logcat 的 antty-engine）。
      */
-    fun createEngine(env: EnvDirs = envs.defaultEnv()): Entry? {
+    fun createEngine(env: EnvDirs = defaultEnv()): Entry? {
         val id = UUID.randomUUID().toString().take(8)
         val token = prepare(id, env)
         val t = settings.settings.value.terminal
@@ -451,7 +496,8 @@ class SessionManager private constructor(context: Context) {
         ProotCommand.shmDir(env).mkdirs()
         val token = bridge.openSession(id)
         // /.antty：小脚本、profile、resolv.conf（当前网络的 DNS）、AGENTS.md，每次开会话都重写
-        overlay(env).write(AnttyOverlay.Content(envDoc(env), dns = systemDns()))
+        val pm = adapters.packageManager(envs.get(env.id)?.manifest?.packageManager)
+        overlay(env).write(AnttyOverlay.Content(envDoc(env), dns = systemDns(), packageManager = pm))
         return token
     }
 
@@ -519,6 +565,7 @@ class SessionManager private constructor(context: Context) {
         @Volatile private var instance: SessionManager? = null
 
         private const val COMPAT_ASSET = "compat.json"
+        private const val DISTROS_ASSET = "distros.json"
         private const val PHANTOM_FLAG = "settings_enable_monitor_phantom_procs"
 
         /** 老版本唯一的环境的根文件系统（相对 App 数据目录）。 */
