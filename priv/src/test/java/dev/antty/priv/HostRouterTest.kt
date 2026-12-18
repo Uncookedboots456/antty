@@ -31,10 +31,12 @@ class HostRouterTest {
         val state = MutableStateFlow(initial)
         override val status = state
         var connects = 0
+        val interactiveCalls = mutableListOf<Boolean>()
         override fun identities() = ids
         override fun probe() {}
-        override suspend fun connect(): IPrivHelper {
+        override suspend fun connect(interactive: Boolean): IPrivHelper {
             connects++
+            interactiveCalls += interactive
             failWith?.let {
                 state.value = SourceStatus.Unavailable(it)
                 throw SourceUnavailable(it, "no")
@@ -89,6 +91,40 @@ class HostRouterTest {
         val bad = FakeSource("a", setOf(Identity.SHELL), SourceStatus.Available, failWith = "a_down")
         val good = FakeSource("b", setOf(Identity.SHELL), SourceStatus.Available, helperUid = 2000)
         assertSame(good, open(HostRouter(listOf(bad, good)), Identity.SHELL).source)
+    }
+
+    @Test fun routerNeverAsksSourcesToPrompt() {
+        val shizuku = FakeSource("shizuku", setOf(Identity.SHELL), SourceStatus.Available, helperUid = 2000)
+        open(HostRouter(listOf(shizuku)), Identity.SHELL)
+        assertEquals(listOf(false), shizuku.interactiveCalls)
+    }
+
+    @Test fun notGrantedSourceIsSkippedAndReportsItsOwnMessage() {
+        // Shizuku 没授权（Unavailable）：不去连它，root 能给 shell 就用 root 降权
+        val shizuku = FakeSource("shizuku", setOf(Identity.SHELL), SourceStatus.Unavailable("shizuku_not_granted"), helperUid = 2000)
+        val root = FakeSource("root", setOf(Identity.ROOT, Identity.SHELL), SourceStatus.Available, helperUid = 0)
+        val r = open(HostRouter(listOf(shizuku, root)), Identity.SHELL)
+        assertSame(root, r.source)
+        assertTrue(r.asShell)
+        assertEquals(0, shizuku.connects)
+        // 只有没授权的 Shizuku：用它自己的原因码和文字
+        val alone = object : PrivilegeSource by FakeSource("shizuku", setOf(Identity.SHELL), SourceStatus.Unavailable("shizuku_not_granted")) {
+            override fun unavailableMessage(code: String, identity: Identity) = "connect in Settings ($code)"
+        }
+        val e = expectFailure(HostRouter(listOf(alone)), Identity.SHELL)
+        assertEquals("shizuku_not_granted", e.code)
+        assertEquals("connect in Settings (shizuku_not_granted)", e.message)
+    }
+
+    @Test fun shizukuInShellModeCannotServeSu() {
+        // Shizuku 以 shell 跑只给 SHELL；没有 root 来源时 su 是 69（no_privilege_source）
+        val shizuku = FakeSource("shizuku", setOf(Identity.SHELL), SourceStatus.Ready(2000), helperUid = 2000)
+        assertEquals("no_privilege_source", expectFailure(HostRouter(listOf(shizuku)), Identity.ROOT).code)
+        // root 不可用时报 root 的原因
+        val noRoot = FakeSource("root", setOf(Identity.ROOT, Identity.SHELL), SourceStatus.Unavailable("no_root"))
+        assertEquals("no_root", expectFailure(HostRouter(listOf(shizuku, noRoot)), Identity.ROOT).code)
+        // adb 仍走 Shizuku
+        assertSame(shizuku, open(HostRouter(listOf(shizuku, noRoot)), Identity.SHELL).source)
     }
 
     @Test fun childEnvDropsLauncherVariables() {

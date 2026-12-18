@@ -7,6 +7,9 @@ import android.os.PowerManager
 import android.provider.Settings as SystemSettings
 import android.widget.LinearLayout
 import dev.antty.settings.BridgeConfig
+import dev.antty.priv.PrivilegeSource
+import dev.antty.priv.SourceStatus
+import kotlinx.coroutines.launch
 import dev.antty.ui.Icon
 import dev.antty.ui.Palette
 import dev.antty.R
@@ -35,6 +38,13 @@ internal fun SettingsActivity.buildBridge(body: LinearLayout) {
     group(body).let { g ->
         addRow(g, row(getString(R.string.bridge_root), icon = Icon.Kind.SHIELD, trailing = tag(getString(R.string.bridge_tag_each_time))))
         addRow(g, row(getString(R.string.bridge_adb), icon = Icon.Kind.PHONE, trailing = tag(getString(R.string.bridge_tag_approval))))
+    }
+
+    // 特权来源（architecture.md 2.3 / 2.9）：由 HostRouter 里登记的来源生成，不写死。行只写名字和状态；
+    // 能连的给一个「连接」按钮（Shizuku 在这里才弹授权，桥接请求不弹）。完整的来源设置（优先使用哪个）在 D6。
+    section(body, getString(R.string.bridge_section_sources))
+    group(body).let { g ->
+        manager.router.sources.forEach { src -> addRow(g, sourceRow(src)) }
     }
 
     section(body, getString(R.string.bridge_section_grants))
@@ -159,3 +169,48 @@ private fun SettingsActivity.openBatterySettings() {
         startActivity(Intent(SystemSettings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
     }.onFailure { toast(getString(R.string.bridge_cannot_open_settings)) }
 }
+
+private fun SettingsActivity.sourceRow(src: PrivilegeSource): android.view.View {
+    val name = when (src.id) {
+        "shizuku" -> getString(R.string.bridge_source_shizuku)
+        "root" -> getString(R.string.bridge_source_root)
+        else -> src.id
+    }
+    val st = src.status.value
+    val status = when (st) {
+        is SourceStatus.Ready -> getString(R.string.bridge_source_ready, if (st.uid == 0) "root" else "shell")
+        SourceStatus.Available -> getString(R.string.bridge_source_available)
+        SourceStatus.Connecting -> getString(R.string.bridge_source_connecting)
+        is SourceStatus.Unavailable -> sourceCodeText(st.code)
+    }
+    // 没授权 / 被拒绝 / 起不来时可以再试；没装、没运行、没 root 点了也没用
+    val canConnect = when (st) {
+        SourceStatus.Available -> true
+        is SourceStatus.Unavailable -> st.code in CONNECTABLE
+        else -> false
+    }
+    val trailing = if (canConnect) button(getString(R.string.bridge_source_connect), sizeSp = 14f) {
+        manager.scope.launch {
+            runCatching { src.connect(interactive = true) }
+        }
+    } else null
+    return row(name, status, icon = if (src.id == "root") Icon.Kind.SHIELD else Icon.Kind.PHONE, trailing = trailing, key = "row:source:${src.id}")
+}
+
+private val CONNECTABLE = setOf("shizuku_not_granted", "shizuku_denied", "shizuku_bind_failed", "root_denied", "root_timeout", "root_failed")
+
+private fun SettingsActivity.sourceCodeText(code: String): String = getString(
+    when (code) {
+        "shizuku_not_installed" -> R.string.bridge_source_shizuku_not_installed
+        "shizuku_not_running" -> R.string.bridge_source_shizuku_not_running
+        "shizuku_not_granted" -> R.string.bridge_source_shizuku_not_granted
+        "shizuku_denied" -> R.string.bridge_source_shizuku_denied
+        "shizuku_too_old" -> R.string.bridge_source_shizuku_too_old
+        "shizuku_bind_failed" -> R.string.bridge_source_shizuku_bind_failed
+        "no_root" -> R.string.bridge_source_no_root
+        "root_denied" -> R.string.bridge_source_root_denied
+        "root_timeout" -> R.string.bridge_source_root_timeout
+        "root_failed" -> R.string.bridge_source_root_failed
+        else -> R.string.bridge_source_unavailable
+    },
+)

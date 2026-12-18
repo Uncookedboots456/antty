@@ -40,10 +40,16 @@ interface PrivilegeSource {
     fun probe()
 
     /**
-     * 连上并返回 helper；已经连上就直接返回。可能弹授权，可能等很久（用户在点 su 管理器）。
-     * 用不了抛 [SourceUnavailable]。
+     * 连上并返回 helper；已经连上就直接返回。用不了抛 [SourceUnavailable]。
+     *
+     * [interactive] 为 true（设置页的「连接」）时可以弹来源自己的授权（Shizuku 的授权对话框），可能等很久；
+     * [HostRouter] 执行命令时传 false：桥接请求不替用户去点开授权，没授权就返回 69，让人去设置里连接。
+     * root 来源的 su 管理器提示不受它管（su 管理器的授权就是 root 来源本身，第一次起 helper 时问一次）。
      */
-    suspend fun connect(): IPrivHelper
+    suspend fun connect(interactive: Boolean = true): IPrivHelper
+
+    /** 来源用不了时给 Agent 看的英文（[code] 是这个来源 [status] 里的机器码）。 */
+    fun unavailableMessage(code: String, identity: Identity): String = HostRouter.unavailableMessage(code, identity)
 
     /** 有序：数字小的优先（同样能给出某个身份时）。 */
     interface Factory {

@@ -38,15 +38,16 @@ class HostRouter(val sources: List<PrivilegeSource>) {
         var last: SourceUnavailable? = null
         for (source in candidates(identity)) {
             try {
-                val helper = source.connect()
+                // 不弹授权：没授权的来源在 status 里就是 Unavailable，不会走到这里；这里再保险一次
+                val helper = source.connect(interactive = false)
                 return Route(source, helper, asShell = identity == Identity.SHELL && helper.uid() != SHELL_UID)
             } catch (e: SourceUnavailable) {
                 last = e
             }
         }
-        throw last ?: able.first().status.value.let { s ->
-            val code = (s as? SourceStatus.Unavailable)?.code ?: "no_privilege_source"
-            SourceUnavailable(code, unavailableMessage(code, identity))
+        throw last ?: able.first().let { src ->
+            val code = (src.status.value as? SourceStatus.Unavailable)?.code ?: "no_privilege_source"
+            SourceUnavailable(code, src.unavailableMessage(code, identity))
         }
     }
 

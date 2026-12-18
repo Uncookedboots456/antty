@@ -45,4 +45,22 @@
     </plurals>
     <string name="bridge_disable_confirm">關閉並清除</string>
     <string name="bridge_cannot_open_settings">無法開啟系統設定</string>
+    <string name="bridge_section_sources">特權來源</string>
+    <string name="bridge_source_shizuku">Shizuku</string>
+    <string name="bridge_source_root">Root</string>
+    <string name="bridge_source_connect">連線</string>
+    <string name="bridge_source_ready">已連線 · %1$s</string>
+    <string name="bridge_source_available">未連線</string>
+    <string name="bridge_source_connecting">正在連線…</string>
+    <string name="bridge_source_unavailable">無法使用</string>
+    <string name="bridge_source_shizuku_not_installed">未安裝</string>
+    <string name="bridge_source_shizuku_not_running">未執行</string>
+    <string name="bridge_source_shizuku_not_granted">未授權</string>
+    <string name="bridge_source_shizuku_denied">已拒絕 · 請到 Shizuku 允許 antty</string>
+    <string name="bridge_source_shizuku_too_old">Shizuku 版本太舊</string>
+    <string name="bridge_source_shizuku_bind_failed">helper 沒有啟動</string>
+    <string name="bridge_source_no_root">沒有 root</string>
+    <string name="bridge_source_root_denied">su 管理器拒絕了</string>
+    <string name="bridge_source_root_timeout">逾時</string>
+    <string name="bridge_source_root_failed">helper 沒有啟動</string>
 </resources>

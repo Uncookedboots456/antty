@@ -53,7 +53,8 @@ class RootSource(private val context: Context) : PrivilegeSource {
         _status.value = if (findSu() != null) SourceStatus.Available else SourceStatus.Unavailable("no_root")
     }
 
-    override suspend fun connect(): IPrivHelper = lock.withLock {
+    /** [interactive] 不影响 root：su 管理器的提示就是这个来源的授权，第一次起 helper 时问一次（D3 定的）。 */
+    override suspend fun connect(interactive: Boolean): IPrivHelper = lock.withLock {
         helper?.let { if (it.asBinder().isBinderAlive) return it }
         helper = null
         if (findSu() == null) fail("no_root")

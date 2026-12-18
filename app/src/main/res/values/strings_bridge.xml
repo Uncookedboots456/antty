@@ -46,4 +46,22 @@
     </plurals>
     <string name="bridge_disable_confirm">Turn off and clear</string>
     <string name="bridge_cannot_open_settings">Can\'t open system settings</string>
+    <string name="bridge_section_sources">Privilege sources</string>
+    <string name="bridge_source_shizuku">Shizuku</string>
+    <string name="bridge_source_root">Root</string>
+    <string name="bridge_source_connect">Connect</string>
+    <string name="bridge_source_ready">Connected · %1$s</string>
+    <string name="bridge_source_available">Not connected</string>
+    <string name="bridge_source_connecting">Connecting…</string>
+    <string name="bridge_source_unavailable">Unavailable</string>
+    <string name="bridge_source_shizuku_not_installed">Not installed</string>
+    <string name="bridge_source_shizuku_not_running">Not running</string>
+    <string name="bridge_source_shizuku_not_granted">Not authorized</string>
+    <string name="bridge_source_shizuku_denied">Denied · allow antty in Shizuku</string>
+    <string name="bridge_source_shizuku_too_old">Shizuku is too old</string>
+    <string name="bridge_source_shizuku_bind_failed">Helper failed to start</string>
+    <string name="bridge_source_no_root">No root</string>
+    <string name="bridge_source_root_denied">Denied by the su manager</string>
+    <string name="bridge_source_root_timeout">Timed out</string>
+    <string name="bridge_source_root_failed">Helper failed to start</string>
 </resources>
