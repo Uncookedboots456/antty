@@ -57,6 +57,8 @@ class BridgeServer(
     fun closeSession(sessionId: String) {
         tokens.entries.removeIf { it.value == sessionId }
         approvals.endSession(sessionId)
+        // MCP 的任务和调用不跟连接走，要在这里结束（否则批准后的宿主命令在会话关掉后还会一直跑）
+        mcp?.endSession(sessionId)
     }
 
     private fun acceptLoop() {

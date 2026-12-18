@@ -8,6 +8,7 @@ import dev.antty.bridge.Operation
 import dev.antty.bridge.Parsed
 import dev.antty.bridge.Replies
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -238,6 +239,8 @@ class McpTools(
 
     /** 在宿主上执行 [op]（已批准或已记住）。 */
     suspend fun execute(sessionId: String, op: Operation, files: LocalFiles?, requestId: Int? = null): ToolResult {
+        // 被取消了就不再起命令（宿主执行那边还会再查一次）
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
         if (op.file == null) return fromExec(host.exec(op, ExecIo()), requestId)
         val root = host.envRoot(sessionId) ?: return unavailable("no_environment", "This session's environment could not be found.", requestId)
         return try {

@@ -9,6 +9,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -53,8 +54,17 @@ class McpServerTest {
         override fun sources() = "shizuku: ready (uid 2000)"
         override fun userLanguage() = "zh-Hans"
 
+        @Volatile var execStarted = false
+        @Volatile var execCancelled = false
+
         override suspend fun exec(op: Operation, io: ExecIo): ExecResult {
-            if (execDelayMs > 0) delay(execDelayMs)
+            execStarted = true
+            try {
+                if (execDelayMs > 0) delay(execDelayMs)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                execCancelled = true
+                throw e
+            }
             synchronized(ran) { ran += op }
             io.stdinFile?.let { stdinSeen = String(Files.readAllBytes(it)) }
             io.stdoutFile?.let { Files.write(it, "PULLED".toByteArray(), java.nio.file.StandardOpenOption.CREATE_NEW) }
@@ -353,6 +363,61 @@ class McpServerTest {
         val r = response(call("android_shell", """{"command":"id","wait_seconds":0}""")).result()
         assertEquals("complete", r.str("resultType"))
         assertEquals("pending", r["structuredContent"]!!.jsonObject.str("status"))
+    }
+
+    private suspend fun until(what: String, cond: () -> Boolean) {
+        repeat(100) {
+            if (cond()) return
+            delay(50)
+        }
+        error("never: $what")
+    }
+
+    @Test fun sessionEndStopsRunningTask() = runBlocking {
+        // 审查发现：任务在 McpServer 的 scope 里跑，会话关掉后批准的命令曾一直跑下去
+        host.execDelayMs = 60_000
+        val taskId = response(call("android_shell", """{"command":"logcat"}""", meta = taskMeta)).result().str("taskId")!!
+        approvals.decide(approvals.pending.value.single().id, Decision.ALLOW_ONCE)
+        until("exec started") { host.execStarted }
+        server.endSession(SESSION)
+        until("exec cancelled") { host.execCancelled }
+        assertTrue(host.ran.isEmpty())
+        // 任务删掉了
+        assertEquals(-32602, response(send("tasks/get", """{"taskId":"$taskId",$modernMeta}""")).errorCode())
+    }
+
+    @Test fun sessionEndStopsRunningCall() = runBlocking {
+        host.execDelayMs = 60_000
+        call("android_shell", """{"command":"logcat","wait_seconds":30}""")
+        until("card") { approvals.pending.value.isNotEmpty() }
+        approvals.decide(approvals.pending.value.single().id, Decision.ALLOW_ONCE)
+        until("exec started") { host.execStarted }
+        server.endSession(SESSION)
+        until("exec cancelled") { host.execCancelled }
+        conn.idle()
+    }
+
+    @Test fun taskCancelWhileRunningIsReportedByTheTask() = runBlocking {
+        host.execDelayMs = 60_000
+        val taskId = response(call("android_shell", """{"command":"logcat"}""", meta = taskMeta)).result().str("taskId")!!
+        approvals.decide(approvals.pending.value.single().id, Decision.ALLOW_ONCE)
+        until("exec started") { host.execStarted }
+        response(send("tasks/cancel", """{"taskId":"$taskId",$modernMeta}"""))
+        val final = poll("""{"taskId":"$taskId",$modernMeta}""", "cancelled")
+        assertTrue(final.str("statusMessage")!!.contains("while running"))
+        assertTrue(host.execCancelled)
+    }
+
+    @Test fun cancelledBeforeSpawnDoesNotRun() = runBlocking {
+        // 审查发现：领取之后、起命令之前到达的取消，命令照样会起一下
+        val op = (dev.antty.bridge.Facades.parse("adb", listOf("shell", "id")) as dev.antty.bridge.Parsed.Op).op
+        val j = scope.launch {
+            coroutineContext[kotlinx.coroutines.Job]!!.cancel()
+            server.tools.execute(SESSION, op, null)
+        }
+        j.join()
+        assertTrue(j.isCancelled)
+        assertFalse(host.execStarted)
     }
 
     private suspend fun poll(get: String, want: String): JsonObject {

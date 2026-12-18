@@ -13,6 +13,8 @@ import dev.antty.priv.Identity
 import dev.antty.priv.SourceUnavailable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
@@ -90,11 +92,15 @@ class HostExecutor(private val router: HostRouter) {
         identity: Identity, argv: List<String>,
         fd0: ParcelFileDescriptor, fd1: ParcelFileDescriptor, fd2: ParcelFileDescriptor, stdio: Stdio,
     ): Result {
+        // 取消（Ctrl-C、MCP 的 cancelled / tasks/cancel、会话结束）可能落在领取之后、起命令之前：起之前再看一次
+        currentCoroutineContext().ensureActive()
         val route = try {
             router.open(identity)
         } catch (e: SourceUnavailable) {
             return Result.Unavailable(e.code, e.message.orEmpty())
         }
+        // router.open 拿锁走快路径时不检查取消
+        currentCoroutineContext().ensureActive()
         // 终端换成管道再交出去（见 TtyRelay）
         val relay = TtyRelay()
         try {

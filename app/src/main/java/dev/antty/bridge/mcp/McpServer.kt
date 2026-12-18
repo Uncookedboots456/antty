@@ -7,6 +7,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
@@ -57,6 +58,24 @@ class McpServer(
 
     /** 任务：MCP 的任务编号 → 任务。只有发出它的会话看得到。 */
     private val tasks = ConcurrentHashMap<String, Task>()
+
+    /** 所有连接上进行中的 tools/call → 所属会话。会话结束时一并取消（见 [endSession]）。 */
+    private val calls = ConcurrentHashMap<Job, String>()
+
+    /**
+     * 会话结束（关标签、令牌作废）：取消这个会话所有没结束的任务和调用。已经在跑的宿主命令经 HostExecutor 的取消路径结束
+     * （SIGTERM / SIGKILL），不会以 shell / root 身份一直跑下去；任务也直接删掉（令牌没了，客户端再也取不到）。
+     * 由 [dev.antty.bridge.BridgeServer.closeSession] 调用。
+     */
+    fun endSession(sessionId: String) {
+        calls.entries.filter { it.value == sessionId }.forEach { it.key.cancel() }
+        val mine = tasks.values.filter { it.sessionId == sessionId }
+        for (t in mine) {
+            t.job?.cancel()
+            finishTask(t, "cancelled", "The antty session ended")
+            tasks.remove(t.id)
+        }
+    }
 
     private class Task(
         val id: String,
@@ -174,9 +193,18 @@ class McpServer(
                             if (coroutineContext.isActive) reply(ok(id, result, modern))
                         } finally {
                             inflight.remove(k)
+                            calls.remove(coroutineContext[Job])
                         }
                     }
                     inflight[k] = job
+                    calls[job] = session
+                    // 会话可能在 prepare 之后就结束了：这时不再起调用
+                    if (sessionOf() != session) {
+                        job.cancel()
+                        inflight.remove(k)
+                        calls.remove(job)
+                        return reply(error(id, SESSION_CLOSED, "This antty session has ended; its bridge token is no longer valid. Start the MCP server again from an open antty session."))
+                    }
                     job.start()
                 }
                 "tasks/get" -> reply(
@@ -313,15 +341,20 @@ class McpServer(
                     }
                 }
                 is ApprovalCenter.Claim.Run -> {
-                    t.executing = true
-                    t.message = "Approved; running on the device"
-                    t.updatedAt = now()
                     try {
+                        // 领取和取消可能同时发生：取消先到就不起命令（请求已经领走，算作取消）
+                        coroutineContext.ensureActive()
+                        t.executing = true
+                        t.message = "Approved; running on the device"
+                        t.updatedAt = now()
                         val r = tools.finish(session, requestId, claim)
                         t.result = r.toJson()
                         finishTask(t, "completed", if (r.isError) "Finished with an error (${r.status})" else "Finished")
                     } catch (e: kotlinx.coroutines.CancellationException) {
-                        finishTask(t, "cancelled", "Cancelled while running; the command on the device was stopped")
+                        finishTask(
+                            t, "cancelled",
+                            if (t.executing) "Cancelled while running; the command on the device was stopped" else "Cancelled before the command started",
+                        )
                         throw e
                     }
                 }
@@ -343,8 +376,9 @@ class McpServer(
         if (t.terminal) return
         // 还在等人批准：撤回请求（卡片消失），任务协程会收到 withdrawn；已经在跑：结束宿主上的命令
         if (!t.executing && approvals.withdraw(t.requestId, t.sessionId)) return
-        t.job?.cancel()
-        finishTask(t, "cancelled", "Cancelled")
+        // 已经领取（可能正要起命令）或在跑：取消协程，最终状态由协程自己定（没起来 / 跑到一半被结束），不抢先报 cancelled
+        val job = t.job
+        if (job == null || job.isCompleted) finishTask(t, "cancelled", "Cancelled") else job.cancel()
     }
 
     private fun taskOf(session: String, params: JsonObject): Task? {
