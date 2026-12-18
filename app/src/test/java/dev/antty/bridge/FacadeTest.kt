@@ -124,4 +124,21 @@ class FacadeTest {
         assertNull(RiskRules.simpleWords("FOO=1 ls"))
         assertEquals(listOf("ls", "-l"), RiskRules.simpleWords(" ls  -l "))
     }
+
+    @Test fun readCommandsWithWritingArgumentsAreHighRisk() {
+        assertEquals(Risk.READ, risk("exec-out", "screencap", "-p").risk)
+        assertEquals("write_files", risk("shell", "screencap", "/sdcard/x.png").code)
+        assertEquals("write_files", risk("shell", "logcat", "-f", "/sdcard/x").code)
+        assertEquals("write_files", risk("logcat", "-f", "/sdcard/x").code)
+        assertEquals("clear_logs", risk("shell", "logcat", "-c").code)
+        assertEquals(Risk.READ, risk("shell", "logcat", "-d", "-v", "color").risk)
+        assertEquals(Risk.READ, risk("shell", "dumpsys", "package", "com.android.settings").risk)
+        assertEquals(Risk.HIGH, risk("shell", "dumpsys", "battery", "set", "level", "1").risk)
+        assertEquals(Risk.HIGH, risk("shell", "dumpsys", "deviceidle", "whitelist", "+com.x").risk)
+        assertEquals(Risk.READ, risk("shell", "date", "+%s").risk)
+        assertEquals(Risk.HIGH, risk("shell", "date", "-s", "20260101").risk)
+        assertEquals(Risk.HIGH, risk("shell", "date", "010112002026").risk)
+        assertEquals(Risk.READ, risk("shell", "am", "stack", "list").risk)
+        assertEquals(Risk.HIGH, risk("shell", "am", "stack", "remove", "5").risk)
+    }
 }

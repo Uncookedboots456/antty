@@ -37,6 +37,7 @@ object RiskRules {
     private val INPUT = high("simulate_input", "Send input events")
     private val SERVICE = high("control_system_service", "Control a system service")
     private val CLEAR_LOGS = high("clear_logs", "Clear or resize system logs")
+    private val WRITE_FILES = high("write_files", "Write files")
 
     fun classify(op: Operation): Assessment = when (op.kind) {
         Operation.Kind.SU -> high("run_as_root", "Run as root")
@@ -63,7 +64,10 @@ object RiskRules {
         return table(words) ?: scan(command)
     }
 
-    /** 只读的命令（不分子命令，整条都是读）。 */
+    /**
+     * 只读的命令。大多数整条都是读；dumpsys、screencap、date、logcat 要看参数（见 [table]），
+     * 带写文件 / 改状态的参数时不算只读，所以只读前缀不会顺带放行它们。
+     */
     private val READ_COMMANDS = setOf(
         "getprop", "dumpsys", "ls", "cat", "id", "df", "whoami", "uname", "pwd", "ps", "date", "stat", "du",
         "head", "tail", "wc", "grep", "echo", "which", "uptime", "free", "readlink", "realpath", "getenforce",
@@ -77,6 +81,8 @@ object RiskRules {
      */
     private val SUBCOMMAND_DEPTH = mapOf(
         "pm" to 2, "cmd" to 3, "settings" to 2, "appops" to 2, "am" to 2, "wm" to 2,
+        // dumpsys 的参数交给服务自己的 dump，有的会改状态（battery set、deviceidle force-idle），前缀至少要到服务
+        "dumpsys" to 2,
     )
 
     /** 命令 [cmd] 的前缀规则最少要几段；不能记成前缀时返回 null。 */
@@ -101,6 +107,9 @@ object RiskRules {
         val sub = w.getOrNull(1)
         if (cmd in WRAPPERS) return null
         return when (cmd) {
+            "dumpsys" -> dumpsys(w.drop(2))
+            "screencap" -> screencap(w.drop(1))
+            "date" -> date(w.drop(1))
             in READ_COMMANDS -> READ
             "logcat" -> logcat(w.drop(1))
             "pm" -> pm(sub)
@@ -112,7 +121,9 @@ object RiskRules {
             }
             "am" -> when (sub) {
                 "force-stop", "kill", "kill-all", "crash", "stop-user" -> STOP
-                "stack", "get-config", "get-current-user", "get-inactive", "get-standby-bucket", "help" -> READ
+                // am stack 还有 move-task、resize、remove 这些会改窗口的
+                "stack" -> if (w.getOrNull(2) in setOf(null, "list", "info")) READ else SERVICE
+                "get-config", "get-current-user", "get-inactive", "get-standby-bucket", "help" -> READ
                 else -> null
             }
             "wm" -> if (w.size <= 2) READ else null
@@ -157,9 +168,80 @@ object RiskRules {
 
     private val READ_PREFIXES = listOf("get", "list", "dump", "query", "help", "print", "is-", "has-")
 
-    private fun logcat(args: List<String>): Assessment = when {
-        args.any { it == "-c" || it == "--clear" || it == "-G" || it.startsWith("--buffer-size") || it == "-P" || it.startsWith("--prune") } -> CLEAR_LOGS
-        else -> READ
+    /**
+     * logcat：-c / -G / -P 清日志或改缓冲区；-f / -r / -n 把日志写进文件（`-f /sdcard/x.pdf` 会覆盖任意文件）。
+     * 短选项可以连写（`-df x`），按 getopt 的规则逐个字母看，遇到带参数的字母后面就是参数。
+     */
+    private fun logcat(args: List<String>): Assessment {
+        var clear = false
+        var write = false
+        for (a in args) {
+            when {
+                a == "--clear" || a.startsWith("--buffer-size") || a.startsWith("--prune") -> clear = true
+                a.startsWith("--file") || a.startsWith("--rotate-kbytes") || a.startsWith("--rotate-count") -> write = true
+                a.startsWith("--") || !a.startsWith("-") -> {}
+                else -> for (ch in a.drop(1)) {
+                    when (ch) {
+                        'c' -> clear = true
+                        'G', 'P' -> { clear = true; break }
+                        'f', 'r', 'n' -> { write = true; break }
+                        'b', 'v', 't', 'T', 'e', 'm' -> break
+                    }
+                }
+            }
+        }
+        return when {
+            write -> WRITE_FILES
+            clear -> CLEAR_LOGS
+            else -> READ
+        }
+    }
+
+    /** dumpsys 服务后面的参数里出现这些词（或以它们开头）就是在改状态，不是读。宁可多认。 */
+    private val DUMPSYS_WRITE = listOf(
+        "set", "reset", "unplug", "force", "unforce", "enable", "disable", "put", "clear", "delete", "remove", "add",
+        "kill", "start", "stop", "step", "suspend", "whitelist", "tempwhitelist", "except-idle", "sys-whitelist",
+        "trigger", "inject", "simulate", "override", "update", "reload", "restart", "apply", "grant", "revoke", "wipe",
+        "write", "toggle", "freeze", "unfreeze", "allow", "deny", "block", "unblock", "mute", "unmute",
+    )
+
+    /** [args] 是服务名之后的参数。选项（`-a`、`--proto`）和包名照旧是读。 */
+    private fun dumpsys(args: List<String>): Assessment {
+        val write = args.any { a ->
+            !a.startsWith("-") && (a.startsWith("+") || DUMPSYS_WRITE.any { a.lowercase().startsWith(it) })
+        }
+        return if (write) SERVICE else READ
+    }
+
+    /** screencap [-hpj] [-d id] [文件]：带文件名就是写文件（会覆盖同名的照片）。 */
+    private fun screencap(args: List<String>): Assessment {
+        var i = 0
+        while (i < args.size) {
+            val a = args[i]
+            when {
+                a == "-d" || a == "--display-id" -> i++
+                a.startsWith("-") -> {}
+                else -> return WRITE_FILES
+            }
+            i++
+        }
+        return READ
+    }
+
+    /** date：`-s` 或 `MMDDhhmm` 这样的位置参数是设时间；`+格式`、`-d 字符串` 是读。 */
+    private fun date(args: List<String>): Assessment {
+        var i = 0
+        while (i < args.size) {
+            val a = args[i]
+            when {
+                a == "-s" || a.startsWith("--set") -> return SERVICE
+                a == "-d" || a == "-D" || a == "-r" || a == "--date" || a == "--reference" -> i++
+                a.startsWith("-") || a.startsWith("+") -> {}
+                else -> return SERVICE
+            }
+            i++
+        }
+        return READ
     }
 
     /** 全文找词：出现这些词就算高风险。 */

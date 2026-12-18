@@ -353,6 +353,34 @@ class ApprovalCenterTest {
         assertNotNull(c.check("s1", "adb", listOf("shell", "pm", "uninstall", "com.x")))
     }
 
+    @Test fun readOnlyPrefixDoesNotCoverWritingArguments() {
+        // 审查发现：只读前缀曾放行同前缀下写文件、改状态的命令
+        val shot = rememberPrefix(center, "s1", listOf("exec-out", "screencap", "-p"))
+        assertEquals("adb exec-out screencap", shot.key)
+        assertTrue(shot.readOnly)
+        assertNull(center.check("s1", "adb", listOf("exec-out", "screencap", "-d", "1", "-p")))
+        assertNotNull(center.check("s1", "adb", listOf("exec-out", "screencap", "/sdcard/DCIM/Camera/IMG_0001.jpg")))
+        assertNotNull(center.check("s1", "adb", listOf("exec-out", "screencap", "-p", "/sdcard/x.png")))
+
+        val log = rememberPrefix(center, "s1", listOf("shell", "logcat", "-d"))
+        assertTrue(log.readOnly)
+        for (w in listOf(listOf("-f", "/sdcard/Download/thesis.pdf"), listOf("-df", "/sdcard/x"), listOf("--file=/sdcard/x"),
+                listOf("-d", "-r", "16"), listOf("-n", "4"), listOf("-dc"))) {
+            assertNotNull(w.toString(), center.check("s1", "adb", listOf("shell", "logcat") + w))
+        }
+        assertNull(center.check("s1", "adb", listOf("shell", "logcat", "-d", "-v", "threadtime", "-b", "crash")))
+
+        // dumpsys 的前缀至少到服务；服务后面带改状态的词不算只读
+        assertNull(center.check("s1", "adb", listOf("shell", "dumpsys"))!!.prefix)
+        assertNull(PrefixRule.parse("adb shell dumpsys", true))
+        val battery = rememberPrefix(center, "s1", listOf("shell", "dumpsys", "battery"))
+        assertEquals("adb shell dumpsys battery", battery.key)
+        assertNull(center.check("s1", "adb", listOf("shell", "dumpsys", "battery", "-a")))
+        assertNotNull(center.check("s1", "adb", listOf("shell", "dumpsys", "battery", "set", "level", "1")))
+        assertNotNull(center.check("s1", "adb", listOf("shell", "dumpsys", "battery", "unplug")))
+        assertNotNull(center.check("s1", "adb", listOf("shell", "dumpsys", "deviceidle", "force-idle")))
+    }
+
     @Test fun prefixGlobalNeedsSettingAndIsClearedWhenOff() {
         // 没打开全局：前缀记在会话里
         rememberPrefix(center, "s1", listPkgs, Decision.ALLOW_GLOBAL)

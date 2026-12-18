@@ -52,6 +52,7 @@
     <string name="approval_risk_simulate_input">模擬輕觸和按鍵</string>
     <string name="approval_risk_control_system_service">控制系統服務</string>
     <string name="approval_risk_clear_logs">清除或調整系統記錄</string>
+    <string name="approval_risk_write_files">寫入檔案</string>
     <string name="approval_remember_exact">只限這一條</string>
     <string name="approval_remember_prefix">所有 %1$s</string>
     <string name="approval_remember_prefix_desc">允許並記住所有以 %1$s 開頭的指令</string>
