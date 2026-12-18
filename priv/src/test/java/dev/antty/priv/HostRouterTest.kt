@@ -31,10 +31,12 @@ class HostRouterTest {
         val state = MutableStateFlow(initial)
         override val status = state
         var connects = 0
+        val interactiveCalls = mutableListOf<Boolean>()
         override fun identities() = ids
         override fun probe() {}
-        override suspend fun connect(): IPrivHelper {
+        override suspend fun connect(interactive: Boolean): IPrivHelper {
             connects++
+            interactiveCalls += interactive
             failWith?.let {
                 state.value = SourceStatus.Unavailable(it)
                 throw SourceUnavailable(it, "no")
@@ -91,6 +93,40 @@ class HostRouterTest {
         assertSame(good, open(HostRouter(listOf(bad, good)), Identity.SHELL).source)
     }
 
+    @Test fun routerNeverAsksSourcesToPrompt() {
+        val shizuku = FakeSource("shizuku", setOf(Identity.SHELL), SourceStatus.Available, helperUid = 2000)
+        open(HostRouter(listOf(shizuku)), Identity.SHELL)
+        assertEquals(listOf(false), shizuku.interactiveCalls)
+    }
+
+    @Test fun notGrantedSourceIsSkippedAndReportsItsOwnMessage() {
+        // Shizuku 没授权（Unavailable）：不去连它，root 能给 shell 就用 root 降权
+        val shizuku = FakeSource("shizuku", setOf(Identity.SHELL), SourceStatus.Unavailable("shizuku_not_granted"), helperUid = 2000)
+        val root = FakeSource("root", setOf(Identity.ROOT, Identity.SHELL), SourceStatus.Available, helperUid = 0)
+        val r = open(HostRouter(listOf(shizuku, root)), Identity.SHELL)
+        assertSame(root, r.source)
+        assertTrue(r.asShell)
+        assertEquals(0, shizuku.connects)
+        // 只有没授权的 Shizuku：用它自己的原因码和文字
+        val alone = object : PrivilegeSource by FakeSource("shizuku", setOf(Identity.SHELL), SourceStatus.Unavailable("shizuku_not_granted")) {
+            override fun unavailableMessage(code: String, identity: Identity) = "connect in Settings ($code)"
+        }
+        val e = expectFailure(HostRouter(listOf(alone)), Identity.SHELL)
+        assertEquals("shizuku_not_granted", e.code)
+        assertEquals("connect in Settings (shizuku_not_granted)", e.message)
+    }
+
+    @Test fun shizukuInShellModeCannotServeSu() {
+        // Shizuku 以 shell 跑只给 SHELL；没有 root 来源时 su 是 69（no_privilege_source）
+        val shizuku = FakeSource("shizuku", setOf(Identity.SHELL), SourceStatus.Ready(2000), helperUid = 2000)
+        assertEquals("no_privilege_source", expectFailure(HostRouter(listOf(shizuku)), Identity.ROOT).code)
+        // root 不可用时报 root 的原因
+        val noRoot = FakeSource("root", setOf(Identity.ROOT, Identity.SHELL), SourceStatus.Unavailable("no_root"))
+        assertEquals("no_root", expectFailure(HostRouter(listOf(shizuku, noRoot)), Identity.ROOT).code)
+        // adb 仍走 Shizuku
+        assertSame(shizuku, open(HostRouter(listOf(shizuku, noRoot)), Identity.SHELL).source)
+    }
+
     @Test fun childEnvDropsLauncherVariables() {
         val env = PrivHelper.childEnv(
             asShell = true,
@@ -100,5 +136,52 @@ class HostRouterTest {
         assertTrue(env.contains("PATH=/sbin:/system/bin:/system/xbin"))
         assertTrue(env.contains("ANDROID_DATA=/data") && env.contains("HOME=/") && env.contains("USER=shell"))
         assertFalse(PrivHelper.childEnv(asShell = false, base = emptyMap()).any { it.startsWith("USER=") })
+    }
+
+    // ---- 「优先使用」和预告（D6） ----
+
+    @Test fun preferredSourceGoesFirst() {
+        val shizuku = FakeSource("shizuku", setOf(Identity.SHELL), SourceStatus.Available, helperUid = 2000)
+        val root = FakeSource("root", setOf(Identity.ROOT, Identity.SHELL), SourceStatus.Available, helperUid = 0)
+        val router = HostRouter(listOf(shizuku, root))
+        assertSame(shizuku, open(router, Identity.SHELL).source)
+        // 改了下一条就按新的挑，已连上的 Shizuku 也让位
+        router.preference = "root"
+        val r = open(router, Identity.SHELL)
+        assertSame(root, r.source)
+        assertTrue(r.asShell)
+        router.preference = HostRouter.AUTO
+        assertSame(shizuku, open(router, Identity.SHELL).source)
+    }
+
+    @Test fun preferredButUnavailableFallsBack() {
+        val shizuku = FakeSource("shizuku", setOf(Identity.SHELL), SourceStatus.Unavailable("shizuku_not_running"))
+        val root = FakeSource("root", setOf(Identity.ROOT, Identity.SHELL), SourceStatus.Available)
+        val router = HostRouter(listOf(shizuku, root)).apply { preference = "shizuku" }
+        assertSame(root, open(router, Identity.SHELL).source)
+    }
+
+    @Test fun offMeansNothingRuns() {
+        val root = FakeSource("root", setOf(Identity.ROOT, Identity.SHELL), SourceStatus.Ready(0))
+        val router = HostRouter(listOf(root)).apply { preference = HostRouter.OFF }
+        assertEquals("sources_off", expectFailure(router, Identity.ROOT).code)
+        assertEquals(0, root.connects)
+        assertEquals(null, router.preview(Identity.SHELL))
+        assertTrue("turned off" in router.describe())
+    }
+
+    @Test fun previewTellsDowngrade() {
+        val root = FakeSource("root", setOf(Identity.ROOT, Identity.SHELL), SourceStatus.Ready(0))
+        val router = HostRouter(listOf(root))
+        assertEquals(true, router.preview(Identity.SHELL)?.downgraded)
+        assertEquals(false, router.preview(Identity.ROOT)?.downgraded)
+        val shell = FakeSource("shizuku", setOf(Identity.SHELL), SourceStatus.Ready(2000))
+        assertEquals(false, HostRouter(listOf(shell)).preview(Identity.SHELL)?.downgraded)
+        // 没连上、来源也说不准 uid：不知道
+        val unknown = FakeSource("x", setOf(Identity.SHELL), SourceStatus.Available)
+        assertEquals(null, HostRouter(listOf(unknown)).preview(Identity.SHELL)?.downgraded)
+        assertEquals(null, HostRouter(listOf(unknown)).preview(Identity.ROOT))
+        assertTrue(HostRouter(listOf(unknown)).describeRoute(Identity.ROOT).startsWith("unavailable"))
+        assertTrue("dropped from root" in router.describeRoute(Identity.SHELL))
     }
 }

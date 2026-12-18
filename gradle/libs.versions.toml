@@ -10,6 +10,8 @@ termux = "v0.118.1"
 junit = "4.13.2"
 # root 特权来源（:priv-root）：libsu 的 RootService（Apache-2.0，JitPack）
 libsu = "6.0.0"
+# Shizuku 特权来源（:priv-shizuku）：Shizuku-API（MIT，Maven Central）
+shizuku = "13.1.5"
 
 [libraries]
 coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
@@ -21,6 +23,8 @@ termux-terminal-emulator = { module = "com.github.termux.termux-app:terminal-emu
 junit = { module = "junit:junit", version.ref = "junit" }
 libsu-core = { module = "com.github.topjohnwu.libsu:core", version.ref = "libsu" }
 libsu-service = { module = "com.github.topjohnwu.libsu:service", version.ref = "libsu" }
+shizuku-api = { module = "dev.rikka.shizuku:api", version.ref = "shizuku" }
+shizuku-provider = { module = "dev.rikka.shizuku:provider", version.ref = "shizuku" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

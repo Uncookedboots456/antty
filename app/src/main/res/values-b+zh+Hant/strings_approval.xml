@@ -52,4 +52,18 @@
     <string name="approval_risk_simulate_input">模擬輕觸和按鍵</string>
     <string name="approval_risk_control_system_service">控制系統服務</string>
     <string name="approval_risk_clear_logs">清除或調整系統記錄</string>
+    <string name="approval_remember_exact">只限這一條</string>
+    <string name="approval_remember_prefix">所有 %1$s</string>
+    <string name="approval_remember_prefix_desc">允許並記住所有以 %1$s 開頭的指令</string>
+    <string name="approval_identity">%1$s · %2$s</string>
+    <string name="approval_identity_downgraded">%1$s · %2$s · 經 root 降權</string>
+    <string name="approval_identity_none">沒有可用的特權來源</string>
+    <string name="approval_sum_with_size">%1$s · %2$s</string>
+    <string name="approval_sum_install">安裝 %1$s</string>
+    <string name="approval_sum_uninstall">解除安裝 %1$s</string>
+    <string name="approval_sum_push">推送 1 個檔案到 %1$s</string>
+    <string name="approval_sum_pull">從 %1$s 拉取 1 個檔案</string>
+    <string name="approval_sum_logcat">讀取系統記錄 · 可能含有隱私資訊</string>
+    <string name="approval_sum_reboot">重新啟動裝置</string>
+    <string name="approval_sum_reboot_to">重新啟動到 %1$s</string>
 </resources>

@@ -173,6 +173,12 @@ class Stdio private constructor(private val pfds: List<ParcelFileDescriptor>) : 
         /** 最多跟几个本地文件。 */
         const val MAX_FILES = 4
 
+        /** 用 App 自己建的 fd（MCP 执行时的管道、文件）组成 Stdio：前三个是 0 / 1 / 2，后面是本地文件；这些 fd 归它管。 */
+        fun of(pfds: List<ParcelFileDescriptor>): Stdio {
+            require(pfds.size in 3..3 + MAX_FILES) { "need 0/1/2 and at most $MAX_FILES files" }
+            return Stdio(pfds)
+        }
+
         /** 收到的 fd 不是 0 / 1 / 2 再加最多 [MAX_FILES] 个文件时全部关掉，返回 null。 */
         fun from(received: Array<FileDescriptor>?): Stdio? {
             if (received == null) return null

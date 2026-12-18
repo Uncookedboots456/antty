@@ -25,6 +25,8 @@ data class Operation(
     val noStdin: Boolean = false,
     /** 给 Agent 看的结果说明用：push 的本地文件、pull 的设备路径。 */
     val label: String? = null,
+    /** push / pull 在设备上的路径（批准卡片的操作摘要用）。 */
+    val remote: String? = null,
 ) {
     enum class Kind { SU, SHELL, EXEC_OUT, INSTALL, UNINSTALL, PUSH, PULL, LOGCAT, REBOOT }
 
@@ -283,6 +285,7 @@ object AdbFacade {
                 hostArgv = listOf("/system/bin/sh", "-c", PUSH_SCRIPT, "sh", remote, local.trimEnd('/').substringAfterLast('/')),
                 file = Operation.FileUse(base, "r"),
                 label = local,
+                remote = remote,
             ),
         )
     }
@@ -300,6 +303,7 @@ object AdbFacade {
                 // antty 在本地路径旁边建临时文件交过来（只写），成功后才改名；没给本地路径时就是当前目录
                 file = Operation.FileUse(if (rest.size == 2) base + 1 else base, "w"),
                 label = remote,
+                remote = remote,
             ),
         )
     }

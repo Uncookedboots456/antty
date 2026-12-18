@@ -33,6 +33,15 @@ class EnvDocTest {
         assertTrue(slim, "apt install -y ca-certificates curl unzip vim`)\n\n# Bridge" in slim)
     }
 
+    @Test fun describesMcp() {
+        val doc = EnvDoc.render(300, ApprovalCenter.Remembered())
+        assertTrue(doc, "# MCP (optional)" in doc)
+        assertTrue(doc, "antty mcp --print-config claude" in doc)
+        assertTrue(doc, "call `approval_wait`" in doc)
+        assertTrue(doc, "Approval happens only in the antty app" in doc)
+        assertTrue(doc, "reachable by every app on the phone" in doc)
+    }
+
     @Test fun basicsFollowTheRootfs() {
         val env = dev.antty.sandbox.EnvDirs("debian", tmp.newFolder("env2"))
         val rootfs = env.rootfs.apply { mkdirs() }
@@ -111,6 +120,22 @@ class EnvDocTest {
         assertTrue(doc, "- [global] `adb devices`" in doc)
         assertTrue(doc, "\$ANTTY_SESSION" in doc)
         assertTrue(doc, "(300 s)" in doc)
+    }
+
+    @Test fun listsPrefixRulesAndRoutes() {
+        val rule = dev.antty.bridge.PrefixRule("adb shell pm list packages", readOnly = true)
+        val doc = EnvDoc.render(
+            300,
+            ApprovalCenter.Remembered(
+                sessionPrefixes = mapOf("ab12cd34" to setOf(rule)),
+                globalPrefixes = setOf(dev.antty.bridge.PrefixRule("adb shell dumpsys battery", readOnly = false)),
+            ),
+            routes = EnvDoc.Routes(su = "runs as root (uid 0) via KernelSU", adb = "runs as the shell user (uid 2000) via Shizuku"),
+        )
+        assertTrue(doc, "- [session ab12cd34] [prefix] `adb shell pm list packages …` (read-only)" in doc)
+        assertTrue(doc, "- [global] [prefix] `adb shell dumpsys battery …`" in doc)
+        assertTrue(doc, "Right now: su runs as root (uid 0) via KernelSU; adb runs as the shell user (uid 2000) via Shizuku." in doc)
+        assertTrue(doc, "even when they start with a remembered prefix" in doc)
     }
 
     @Test fun statesUserLanguage() {

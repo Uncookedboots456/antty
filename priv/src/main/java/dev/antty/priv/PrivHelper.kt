@@ -11,30 +11,35 @@ import dev.antty.bridge.HostProcess
 import kotlin.concurrent.thread
 
 /**
- * helper 本体：在特权进程里（root 的 RootService、以后 Shizuku 的 UserService）执行命令。
+ * helper 本体：在特权进程里（root 的 RootService、Shizuku 的 UserService）执行命令。
  * 各个来源只负责把这个进程起来、把 [PrivHelper] 当 binder 交给 App；执行、降权、结束命令都在这里，所有来源一样。
  *
- * - 只接受 App 主进程的调用：[callerPid] 是 App 绑定时经 Intent 告诉我们的，每次调用都核对 `Binder.getCallingPid()`
- *   （再核对 uid）。环境里的进程拿不到这个 binder（PRoot 补丁 0014），这是第二层。
+ * - 只接受 App 主进程的调用（[CallerCheck]）：root 来源绑定时经 Intent 告诉我们主进程的 pid；Shizuku 的 UserService
+ *   拿不到额外参数，就认第一个 uid 对、进程名是包名的调用方，之后只认它。环境里的进程拿不到这个 binder（PRoot 补丁 0014），这是第二层。
  * - 命令的 0 / 1 / 2 是 App 经 binder 传来的 fd，直接接给子进程（[HostProcess]），流式、二进制安全。
  * - App 没了（回调的 binder 死了）或者 helper 要退出（[killAll]）时，结束还在跑的命令的整个进程组。
  */
-class PrivHelper(
-    private val callerPid: Int,
-    private val callerUid: Int,
+open class PrivHelper(
+    callerPid: Int,
+    callerUid: Int,
     nativeLibraryDir: String,
+    /** App 主进程的进程名（包名）；[callerPid] 未知（-1）时按它认调用方。 */
+    callerProcess: String? = null,
 ) : IPrivHelper.Stub() {
 
     private val running = mutableMapOf<Int, HostProcess>()
+    protected val caller = CallerCheck(callerPid, callerUid, callerProcess)
 
     init {
         // helper 是 app_process 起的，库目录不在 loadLibrary 的搜索路径上
         HostProcess.load(nativeLibraryDir)
     }
 
-    private fun checkCaller() {
-        if (Binder.getCallingPid() != callerPid || Binder.getCallingUid() != callerUid) {
-            Log.w(TAG, "rejected call from pid ${Binder.getCallingPid()} uid ${Binder.getCallingUid()}")
+    protected fun checkCaller() {
+        val pid = Binder.getCallingPid()
+        val uid = Binder.getCallingUid()
+        if (!caller.allows(pid, uid)) {
+            Log.w(TAG, "rejected call from pid $pid uid $uid")
             throw SecurityException("antty privileged helper only serves the antty app process")
         }
     }
@@ -80,6 +85,8 @@ class PrivHelper(
             val code = proc.waitFor()
             synchronized(running) { running.remove(pid) }
             runCatching { onExit.asBinder().unlinkToDeath(death, 0) }
+            // helper 正在退出（来源停掉）：不报退出码，App 那边看到 helper 的 binder 断开，告诉调用方「来源断开」（69）
+            if (closing) return@thread
             try {
                 onExit.exited(code)
             } catch (_: RemoteException) {
@@ -88,8 +95,11 @@ class PrivHelper(
         }
     }
 
-    /** helper 要退出了（App 解绑、App 死掉）：结束所有还在跑的命令。 */
+    @Volatile private var closing = false
+
+    /** helper 要退出了（App 解绑、App 死掉、来源停掉）：结束所有还在跑的命令，之后不再报它们的退出码。 */
     fun killAll() {
+        closing = true
         val procs = synchronized(running) { running.values.toList() }
         procs.forEach { it.signal(OsConstants.SIGKILL) }
     }
@@ -103,6 +113,40 @@ class PrivHelper(
         override fun signal(sig: Int): Int {
             checkCaller()
             return proc.signal(sig)
+        }
+    }
+
+    /**
+     * 认 App 主进程：[pid] 已知就只认它；未知（-1）时认第一个 uid 对、`/proc/<pid>/cmdline` 是 [process] 的调用方，之后只认它。
+     * 认下的进程没了（App 重启而 helper 还在）时，再认一个新的主进程。[processName] 可替换，方便测试。
+     */
+    class CallerCheck(
+        pid: Int,
+        private val uid: Int,
+        private val process: String?,
+        private val processName: (Int) -> String? = ::readProcessName,
+    ) {
+        private val fixed = pid >= 0
+        @Volatile var pinned: Int = pid
+            private set
+
+        @Synchronized
+        fun allows(callingPid: Int, callingUid: Int): Boolean {
+            if (callingUid != uid) return false
+            if (callingPid == pinned) return true
+            if (fixed || process == null) return false
+            // 还没认过，或者认过的进程已经不是 App 主进程（退出了，pid 可能被别人复用）
+            if (pinned >= 0 && processName(pinned) == process) return false
+            if (processName(callingPid) != process) return false
+            pinned = callingPid
+            return true
+        }
+
+        companion object {
+            /** /proc/<pid>/cmdline 的第一段（进程名）；读不到返回 null。 */
+            fun readProcessName(pid: Int): String? = runCatching {
+                java.io.File("/proc/$pid/cmdline").readBytes().takeWhile { it != 0.toByte() }.toByteArray().decodeToString()
+            }.getOrNull()
         }
     }
 

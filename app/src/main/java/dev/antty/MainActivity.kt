@@ -416,9 +416,10 @@ class MainActivity : Activity() {
         addView(sizeChip, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(20) })
 
         card = ApprovalCard(context, { manager.settings.bridge.value.allowGlobal },
-            sessionName = { id -> manager.sessions.firstOrNull { it.id == id }?.name }) { id, d ->
-            Log.i(TAG, "approval #$id -> $d")
-            manager.approvals.decide(id, d)
+            sessionName = { id -> manager.sessions.firstOrNull { it.id == id }?.name },
+            route = { manager.router.preview(it) }) { id, d, prefix ->
+            Log.i(TAG, "approval #$id -> $d${if (prefix) " (prefix)" else ""}")
+            manager.approvals.decide(id, d, prefix)
         }.apply {
             visibility = View.GONE
             onDismissFocus = { restoreTerminalFocus() }

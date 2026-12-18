@@ -94,12 +94,33 @@ sequenceDiagram
 规则和 `sudo` 一样：
 
 - **一律要批准。** 不分是谁敲的。桥接令牌跟着终端会话走，会话关掉就作废。
-- **记住的范围很窄。** 「允许并记住」只记这一条完整命令，只在当前会话有效。记成全局是单独的设置，默认关闭。
+- **记住的范围很窄。** 「允许并记住」只记这一条完整命令，只在当前会话有效。普通或只读的简单 `adb shell` 命令
+  （没有 `;`、`|`、`$`、引号、重定向）还可以记成前缀，至少要到子命令，比如「所有 `pm list packages …`」；
+  从只读命令记下的前缀只放行只读命令。记成全局是单独的设置，默认关闭。
 - **高风险永远不记住。** `su`、`adb install`、`uninstall`、`reboot` 等每次都问。
 - **没人回应就是拒绝。** 超时自动拒绝，并告诉调用方原因。
 - **批一次，用一次。** 批准过的请求只能领取一次，也只能由发出它的会话领取。
 - **环境里没有真 root。** proot 的 root 是假的；App 进程不可 dump，打过补丁的 PRoot 让环境碰不到 App 的
   `/proc` 条目、binder 设备节点和 `/dev/socket`。
+
+## 权限来源
+
+antty 自己没有特权。你批准的命令经你准备好的特权来源执行。设置 › 权限与桥接里列出所有来源，每个有状态和「连接」按钮：
+
+| 来源 | 怎么起来 | `su`（root） | `adb`（shell，uid 2000） |
+|---|---|:---:|:---:|
+| [Shizuku](https://github.com/RikkaApps/Shizuku)，用无线调试启动 | 你启动 Shizuku，再在 antty 里点「连接」 | – | 能 |
+| 以 root 启动的 Shizuku，或 Sui | 同上 | 能 | 能，经 root 降权 |
+| Magisk / KernelSU / APatch | antty 第一次要 root 时 su 管理器问一次 | 能 | 能，经 root 降权 |
+| 都没有 | – | 退出码 69 | 退出码 69 |
+
+「优先使用」决定先用哪个来源，也可以全部关掉。批准卡片上写明命令会以什么身份、经哪个来源执行，比如 `shell · Shizuku`、
+`shell · KernelSU · 经 root 降权`。桥接请求不会弹 Shizuku 授权：没有连上的来源时返回 69，提示去设置里连接。
+
+**信任边界。** Shizuku 和 su 管理器都按 App 的 uid 授权，环境和 antty 是同一个 uid，把两边隔开的只有 proot、
+打过补丁的 PRoot 和不可 dump 的 App 进程。proot 的设计目标是兼容，不是隔离。在没有 Root 的手机上，从环境里逃出来的东西
+就拿到了你给 antty 的全部授权，所以给 antty 授权 Shizuku 的分量和给任何一个终端 App 一样。Root 设备上，su 管理器设成
+「永久允许」时今天也有同样的问题。以后在 Root 设备上让环境跑在单独的 uid 下。
 
 ## 给 Agent
 
@@ -113,6 +134,11 @@ adb shell getprop ro.product.model   # 批准后在手机本机以 shell 身份�
 antty doctor                         # 检查 CA 证书、DNS、apt 设置等
 antty --json info                    # 机器可读的回复
 ```
+
+想用 MCP 的 Agent 可以用 `antty mcp`：一个 stdio MCP 服务器，走同一个桥接、同样要批准
+（工具 `android_shell`、`android_root`、`android_install`、`android_push`、`android_pull`、`approval_wait`、`bridge_info`）。
+`antty mcp --print-config claude`（或 `codex`、`json`）打印配置方法。结果是 `pending` 时调 `approval_wait`。
+批准只能在 antty 的界面上点，MCP 客户端批准不了。
 
 | 退出码 | 含义 |
 |:---:|---|
@@ -143,8 +169,8 @@ antty --json info                    # 机器可读的回复
 - [x] 环境和 App 进程隔离
 - [x] `antty doctor` 和适配知识库
 - [x] Agent 工具链：npm、`bun install` 能用，Claude Code / agy / pi 的官方安装器装完就能用
-- [ ] Shizuku（没有 Root 时的 adb）
-- [ ] 前缀规则和 MCP 适配（`antty mcp`）
+- [x] Shizuku（没有 Root 时的 adb）、特权来源设置、前缀规则
+- [x] MCP 服务器（`antty mcp`，stdio；支持 2026-07-28 和老客户端，可选 tasks）
 - [ ] 导入其他发行版（tar、OCI 镜像、签名的发行版目录）
 - [ ] 新终端引擎转正，然后去掉 Termux
 - [ ] librime 中文输入

@@ -131,6 +131,7 @@ object Replies {
             "user_denied" -> "[bridge] #$id denied: the user denied it. Do not retry the same action in another form.\n"
             "session_ended" -> "[bridge] #$id denied: the session that made the request has ended.\n"
             "unknown_request" -> "[bridge] #$id cannot be claimed: unknown number, already claimed, expired, or issued by another session.\n"
+            "withdrawn" -> "[bridge] #$id was withdrawn by the caller before the user answered.\n"
             else -> "[bridge] #$id denied: $reason\n"
         }
         return Reply(status = "denied", exit = BridgeProtocol.EXIT_DENIED, id = id, reason = reason, text = text)

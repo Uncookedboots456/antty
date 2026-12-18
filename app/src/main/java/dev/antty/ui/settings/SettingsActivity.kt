@@ -167,13 +167,16 @@ class SettingsActivity : Activity() {
         ui.launch { manager.approvals.remembered.collect { requestRender() } }
         ui.launch { manager.count.collect { requestRender() } }
         ui.launch { manager.envCheck.collect { requestRender() } }
+        // 特权来源的状态（连上、断开、授权）变了重画「权限与桥接」
+        manager.router.sources.forEach { src -> ui.launch { src.status.collect { requestRender() } } }
         // 主屏还没查过（比如直接从设置进来）就在这里查
         manager.checkEnvOnce()
     }
 
     override fun onResume() {
         super.onResume()
-        // 电池优化的状态、导入的字体可能在别处改了
+        // 电池优化的状态、导入的字体、特权来源（Shizuku 刚装上 / 启动）可能在别处改了
+        manager.router.sources.forEach { runCatching { it.probe() } }
         requestRender()
     }
 

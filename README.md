@@ -98,12 +98,37 @@ The rules work like `sudo`:
 - **Everything is asked.** It does not matter who typed the command. The bridge token belongs to the terminal
   session and dies with it.
 - **Remembering is narrow.** "Allow & remember" covers the exact command, for the current session only.
-  Remembering globally is a separate setting that is off by default.
+  For simple `adb shell` commands that are normal or read-only (no `;`, `|`, `$`, quotes or redirections) the card
+  can also offer a prefix that reaches at least the subcommand, such as "all `pm list packages …`". A prefix taken from
+  a read-only command only covers read-only commands. Remembering globally is a separate setting that is off by default.
 - **High risk is never remembered.** `su`, `adb install`, `uninstall`, `reboot` and friends are asked every time.
 - **Silence means no.** A request nobody answers is denied on timeout, and the caller is told why.
 - **One approval, one run.** An approved request can be claimed once, and only by the session that made it.
 - **The environment has no real root.** proot's root is fake. The app process is not dumpable, and a patched PRoot
   keeps the environment away from the app's `/proc` entries, binder nodes and `/dev/socket`.
+
+## Privilege sources
+
+antty itself has no special powers. When you approve a command, it runs through a privilege source you have set up.
+Sources are listed in Settings › Permissions & bridge, each with its status and a Connect button:
+
+| Source | How it starts | `su` (root) | `adb` (shell, uid 2000) |
+|---|---|:---:|:---:|
+| [Shizuku](https://github.com/RikkaApps/Shizuku), started with wireless debugging | you start Shizuku, then tap Connect in antty | – | yes |
+| Shizuku started as root, or Sui | same | yes | yes, dropped from root |
+| Magisk / KernelSU / APatch | the su manager asks once, the first time antty needs root | yes | yes, dropped from root |
+| none | – | exit 69 | exit 69 |
+
+"Prefer" picks which source goes first, or turns them all off. The approval card shows the identity and source a command
+will run with, for example `shell · Shizuku` or `shell · KernelSU · via root`. A bridge request never opens a
+Shizuku permission prompt: without a connected source the command gets exit 69 and a hint to connect in Settings.
+
+**Trust boundary.** Shizuku and su managers grant access by app uid, and the environment runs under the same uid as
+antty. proot, a patched PRoot and a non-dumpable app process are what keep the two apart. proot is built for
+compatibility, not isolation. On a phone without root, anything that escapes the environment has everything you
+granted antty, so granting antty Shizuku carries the same weight as granting it to any terminal app. On a rooted
+device a su manager set to "always allow" has the same problem today. Running the environment under a separate uid
+on rooted devices is on the roadmap.
 
 ## For agents
 
@@ -117,6 +142,11 @@ adb shell getprop ro.product.model   # runs on the phone itself as the shell use
 antty doctor                         # checks CA certificates, DNS, apt settings and more
 antty --json info                    # machine-readable replies
 ```
+
+Agents that prefer MCP can use `antty mcp`, a stdio MCP server on the same bridge with the same approvals
+(tools `android_shell`, `android_root`, `android_install`, `android_push`, `android_pull`, `approval_wait`, `bridge_info`).
+`antty mcp --print-config claude` (or `codex`, `json`) prints the setup. A `pending` result means: call `approval_wait`.
+Approval only ever happens in the antty app, never through the MCP client.
 
 | Exit code | Meaning |
 |:---:|---|
@@ -148,8 +178,8 @@ separately in `ANTTY_USER_LANG`.
 - [x] Environment isolation from the app process
 - [x] `antty doctor` and a compatibility knowledge base
 - [x] Agent toolchains: npm and `bun install` work, the official Claude Code / agy / pi installers work out of the box
-- [ ] Shizuku (adb without root)
-- [ ] Prefix rules and an MCP adapter (`antty mcp`)
+- [x] Shizuku (adb without root), privilege source settings, prefix rules
+- [x] MCP server (`antty mcp`, stdio; 2026-07-28 and older clients, optional tasks)
 - [ ] Import other distributions (tar, OCI images, a signed catalog)
 - [ ] New terminal engine as the default, then drop Termux
 - [ ] Chinese input with librime

@@ -75,3 +75,8 @@ libsu 6.0.0 — https://github.com/topjohnwu/libsu
   Copyright 2024 John "topjohnwu" Wu, Apache License 2.0 (licenses/Apache-2.0-libsu.txt).
   Used unmodified (core and service modules, from JitPack) by the root privilege source in priv-root/:
   RootService starts antty's privileged helper as root.
+
+Shizuku-API 13.1.5 — https://github.com/RikkaApps/Shizuku-API
+  Copyright (c) 2021 RikkaW, MIT License (licenses/MIT-shizuku-api.txt).
+  Used unmodified (api and provider artifacts, from Maven Central) by the Shizuku privilege source in
+  priv-shizuku/: a Shizuku UserService starts antty's privileged helper as shell (or root).
