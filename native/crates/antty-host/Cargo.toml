@@ -13,5 +13,6 @@ crate-type = ["cdylib"]
 
 [dependencies]
 antty-proc = { path = "../antty-proc" }
+antty-sign = { path = "../antty-sign" }
 jni-sys = "0.4.1"
 libc = "0.2.191"

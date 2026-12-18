@@ -16,6 +16,8 @@ class Doctor(
     private val manifest: EnvManifest,
     private val entries: List<Compat.Entry>,
     private val facts: Facts,
+    /** DNS 检查解析的域名：环境的软件源（见 Distros.Match.probeHost），默认 Debian 的。 */
+    private val probeHost: String = PROBE_HOST,
 ) {
     class Facts(
         val sdk: Int,
@@ -46,10 +48,10 @@ class Doctor(
                 .filter { it.startsWith("nameserver") }.map { it.removePrefix("nameserver").trim() }
             when {
                 servers.isEmpty() -> fail(e, "No nameservers in /etc/resolv.conf")
-                !facts.resolves(PROBE_HOST) -> fail(e, "Cannot resolve $PROBE_HOST (nameservers: ${servers.joinToString()}); the phone may be offline")
+                !facts.resolves(probeHost) -> fail(e, "Cannot resolve $probeHost (nameservers: ${servers.joinToString()}); the phone may be offline")
                 servers == AnttyOverlay.FALLBACK_DNS -> Result(e.id, WARN,
-                    "Using fallback public DNS (${servers.joinToString()}) because the phone's DNS could not be read; $PROBE_HOST resolves", e.fix)
-                else -> ok(e, "nameservers: ${servers.joinToString()}; $PROBE_HOST resolves")
+                    "Using fallback public DNS (${servers.joinToString()}) because the phone's DNS could not be read; $probeHost resolves", e.fix)
+                else -> ok(e, "nameservers: ${servers.joinToString()}; $probeHost resolves")
             }
         }
         "apt-sandbox" -> {

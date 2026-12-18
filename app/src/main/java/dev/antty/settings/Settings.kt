@@ -179,6 +179,8 @@ data class Settings(
     data class Session(
         /** 关闭界面后会话继续运行（会话守护）。关掉的话，退出主屏时结束所有会话。 */
         val keepRunning: Boolean = true,
+        /** 「+」点按开的默认环境（files/envs 下的 id）。不在了就退回内置的 debian（见 EnvStore.defaultEnv）。 */
+        val defaultEnv: String = "debian",
     )
 
     /** 把超出范围的值夹回去，丢掉不认识的颜色键和不合法的颜色。读进来之后、写出去之前都会调用。 */
@@ -200,9 +202,12 @@ data class Settings(
                 .mapNotNull { (k, v) -> parseHexColor(v)?.let { k to formatHexColor(it) } }
                 .toMap(),
         ),
+        session = session.copy(defaultEnv = session.defaultEnv.takeIf { ENV_ID.matches(it) } ?: "debian"),
     )
 
     companion object {
+        /** 环境 id 的样子（和 SandboxDirs.isValidId 一致）。 */
+        private val ENV_ID = Regex("[a-z0-9][a-z0-9-]{0,31}")
         const val LANGUAGE_SYSTEM = "system"
         val LANGUAGES = setOf(LANGUAGE_SYSTEM, "en", "zh-Hans", "zh-Hant")
         const val FONT_BUILTIN = "builtin"

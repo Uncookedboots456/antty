@@ -4,7 +4,11 @@
     {
       "id": "ca-certificates",
       "category": "network",
-      "appliesTo": { "packageManager": ["apt"] },
+      "appliesTo": {
+        "packageManager": [
+          "apt"
+        ]
+      },
       "symptom": "HTTPS fails with certificate errors (curl: (60) SSL certificate problem; git: server certificate verification failed)",
       "cause": "No CA certificate bundle: environments created before antty bundled ca-certificates (plain Debian slim), or the package was removed",
       "fix": "apt update && apt install -y ca-certificates",
@@ -21,7 +25,11 @@
     {
       "id": "apt-sandbox",
       "category": "package-manager",
-      "appliesTo": { "packageManager": ["apt"] },
+      "appliesTo": {
+        "packageManager": [
+          "apt"
+        ]
+      },
       "symptom": "apt fails while downloading, with errors about the _apt user or setgroups",
       "cause": "Root under proot is fake, so apt's privilege drop to _apt is pointless and can fail",
       "fix": "Handled automatically: antty binds an apt.conf.d snippet that sets APT::Sandbox::User \"root\"",
@@ -31,7 +39,11 @@
     {
       "id": "link2symlink-damage",
       "category": "package-manager",
-      "appliesTo": { "packageManager": ["apt"] },
+      "appliesTo": {
+        "packageManager": [
+          "apt"
+        ]
+      },
       "symptom": "dpkg errors about /var/lib/dpkg/status, or files of installed packages are missing",
       "cause": "Hard links are emulated with symlinks (proot --link2symlink); older antty versions could break them",
       "fix": "Ask the user to open Settings › Environments › Check and repair in the antty app",
@@ -40,7 +52,11 @@
     {
       "id": "debian-node-20",
       "category": "package-manager",
-      "appliesTo": { "os": ["debian"] },
+      "appliesTo": {
+        "os": [
+          "debian"
+        ]
+      },
       "symptom": "A tool that needs Node.js 22 or newer (for example pi) fails or refuses to start with the nodejs package from apt",
       "cause": "Debian 13 ships Node.js 20",
       "fix": "Use the tool's own installer (it brings its own Node.js), or install Node.js 22+ from nodejs.org or a version manager instead of apt"
@@ -74,6 +90,111 @@
       "symptom": "Binding to a port below 1024 fails with Permission denied",
       "cause": "The app's Android uid may not bind privileged ports",
       "fix": "Use a port above 1024"
+    },
+    {
+      "id": "pacman-download-user",
+      "category": "package-manager",
+      "appliesTo": {
+        "packageManager": [
+          "pacman"
+        ]
+      },
+      "symptom": "pacman fails to download packages, with errors about the alpm download user or setting up the download sandbox",
+      "cause": "pacman 7 drops to an unprivileged download user; root under proot is fake, so the privilege drop fails",
+      "fix": "Handled automatically: antty commented out DownloadUser in /etc/pacman.conf when the environment was installed",
+      "auto": true
+    },
+    {
+      "id": "pacman-checkspace",
+      "category": "package-manager",
+      "appliesTo": {
+        "packageManager": [
+          "pacman"
+        ]
+      },
+      "symptom": "pacman reports: could not determine filesystem mount points",
+      "cause": "proot cannot show the real mount table, so pacman's disk space check fails",
+      "fix": "Handled automatically: antty commented out CheckSpace in /etc/pacman.conf when the environment was installed",
+      "auto": true
+    },
+    {
+      "id": "pacman-sandbox",
+      "category": "package-manager",
+      "appliesTo": {
+        "packageManager": [
+          "pacman"
+        ]
+      },
+      "symptom": "pacman 7 fails with Landlock or sandbox errors while downloading",
+      "cause": "The kernel features pacman's download sandbox uses are not available under proot",
+      "fix": "Handled automatically: antty added DisableSandbox to the [options] section of /etc/pacman.conf when the environment was installed",
+      "auto": true
+    },
+    {
+      "id": "musl-libc",
+      "category": "binaries",
+      "appliesTo": {
+        "packageManager": [
+          "apk"
+        ]
+      },
+      "symptom": "A downloaded program that exists cannot be run: sh: ./program: not found, or Error relocating ... symbol not found",
+      "cause": "This environment uses musl libc; most prebuilt Linux binaries are built for glibc",
+      "fix": "Download the musl (linux-musl) build of the program, install it with apk, or try `apk add gcompat` for simple glibc binaries"
+    },
+    {
+      "id": "imported-rootfs",
+      "category": "environment",
+      "appliesTo": {
+        "os": [
+          "unknown"
+        ]
+      },
+      "symptom": "Commands behave unexpectedly or the package manager is not recognised",
+      "cause": "This environment was imported from a root filesystem antty does not recognise (no readable /etc/os-release)",
+      "fix": "Check what the image provides (ls /bin /usr/bin) and use its own tools; antty only binds /.antty, DNS and hosts into it"
+    },
+    {
+      "id": "syscall-enosys",
+      "category": "kernel",
+      "symptom": "A program fails with: Function not implemented (ENOSYS)",
+      "cause": "Android's seccomp filter blocks some newer system calls; antty's proot reports them as not implemented so programs can fall back to older calls",
+      "fix": "Most programs fall back by themselves. If one does not, use an older version or a build without that feature (io_uring, for example)"
+    },
+    {
+      "id": "shared-network",
+      "category": "network",
+      "symptom": "A server started in the environment can be reached by other apps on the phone, and ports may already be taken by them",
+      "cause": "The environment shares the phone's network and localhost with every other app",
+      "fix": "Add authentication to local servers, bind to 127.0.0.1, or use Unix sockets or stdio instead of TCP ports"
+    },
+    {
+      "id": "page-size-16k",
+      "category": "binaries",
+      "symptom": "A program crashes right at start on a device with 16 KB memory pages (jemalloc or a similar allocator is often named in the error)",
+      "cause": "The program was built assuming 4 KB pages",
+      "fix": "Install a newer version of the program; if it still crashes, report it so it can be added here"
+    },
+    {
+      "id": "locale",
+      "category": "environment",
+      "symptom": "Non-ASCII text shows as ?, or sorting is odd, after setting LANG or LC_ALL",
+      "cause": "Only the C.UTF-8 locale is installed; setting a locale that is not installed falls back to plain ASCII",
+      "fix": "Do not set LC_ALL, or install the locales package and generate the locale you set"
+    },
+    {
+      "id": "run-as-root",
+      "category": "environment",
+      "symptom": "Chromium refuses to start without --no-sandbox; Homebrew and some installers refuse to run as root",
+      "cause": "Inside the environment you look like root (uid 0), although this is only emulated and the process keeps the app's Android uid",
+      "fix": "Pass --no-sandbox to Chromium; for tools that refuse root, use a distribution package or a portable build instead"
+    },
+    {
+      "id": "arch-aarch64",
+      "category": "environment",
+      "symptom": "Importing a root filesystem fails with an architecture error",
+      "cause": "antty only runs aarch64 (arm64) programs; there is no emulator for other CPU architectures",
+      "fix": "Use the arm64 / aarch64 build of the image or archive"
     }
   ]
 }

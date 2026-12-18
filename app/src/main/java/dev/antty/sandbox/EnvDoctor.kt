@@ -36,6 +36,11 @@ class EnvDoctor(
     linkRoot: String? = null,
     /** 现在的时间（毫秒），测试里注入；默认系统时钟。 */
     private val clock: () -> Long = System::currentTimeMillis,
+    /**
+     * 环境用 dpkg（apt 系）。不是的话只做通用检查（断掉的假硬链接、`.l2s.*` 残留），
+     * 不看 dpkg 数据库、包状态和 `*.dpkg-tmp`（architecture.md 1.4）。
+     */
+    private val dpkg: Boolean = true,
 ) {
     private val hostRoots = hostRoots.map { it.trimEnd('/') }.filter { it.isNotEmpty() }.distinct()
     private val linkRootPath = (linkRoot ?: this.hostRoots.firstOrNull()).orEmpty().trimEnd('/')
@@ -119,7 +124,7 @@ class EnvDoctor(
 
     fun scan(): Report {
         // 先探一次锁：扫描要一阵子，dpkg 可能在中途起来或结束，前后任何一次拿不到都算忙
-        val busyBefore = dpkgBusy()
+        val busyBefore = dpkg && dpkgBusy()
         val now = clock()
         val broken = ArrayList<String>()
         val tmp = ArrayList<String>()
@@ -154,7 +159,7 @@ class EnvDoctor(
                 }
                 if (fake && !fakeLinkOk(file)) {
                     if (!young) broken += guestOf(file)
-                } else if (name.endsWith(DPKG_TMP) && name.length > DPKG_TMP.length) {
+                } else if (dpkg && name.endsWith(DPKG_TMP) && name.length > DPKG_TMP.length) {
                     // 能读到内容（普通文件或完好的假硬链接），原文件也在：dpkg 没来得及删的旧版本
                     val base = file.resolveSibling(name.removeSuffix(DPKG_TMP))
                     if (readable(file) && Files.exists(base, NOFOLLOW_LINKS)) tmp += guestOf(file)
@@ -207,7 +212,7 @@ class EnvDoctor(
         }
 
         val db = ArrayList<DbFile>()
-        for (name in DB_FILES) {
+        if (dpkg) for (name in DB_FILES) {
             val path = "$DPKG_DIR/$name"
             val p = host(path)
             val missing = !Files.exists(p, NOFOLLOW_LINKS)
@@ -223,21 +228,21 @@ class EnvDoctor(
         val statusText = db.firstOrNull { it.path == "$DPKG_DIR/$STATUS" }
             ?.let { d -> d.restoreFrom?.let { readText(host(it)) } }
             ?: readText(host("$DPKG_DIR/$STATUS"))
-        val packages = statusText?.let(::parseStatus).orEmpty()
+        val packages = statusText?.takeIf { dpkg }?.let(::parseStatus).orEmpty()
 
         val unconfigured = packages.filter { it.state in CONFIGURE_STATES && !it.reinstreq }.map { it.name }.sorted()
         val damaged = sortedMapOf<String, MutableList<String>>()
         packages.filter { it.reinstreq || it.state == "half-installed" }.forEach { damaged.getOrPut(it.name) { ArrayList() } }
         // 丢了内容的文件属于哪个包（.dpkg-tmp、.l2s.* 这些中间文件不属于任何包）
         val owned = links.filter { !it.endsWith(DPKG_TMP) && !isL2sName(it.substringAfterLast('/')) }
-        if (owned.isNotEmpty()) {
+        if (dpkg && owned.isNotEmpty()) {
             val owners = owners(owned.map(::mergedUsr).toSet())
             for (path in owned) owners[mergedUsr(path)]?.let { damaged.getOrPut(it) { ArrayList() } += path }
         }
         val removeWanted = packages.filter { it.want in REMOVE_WANTS && it.name in damaged }.mapTo(sortedSetOf()) { it.name }
-        val busy = busyBefore || dpkgBusy()
+        val busy = dpkg && (busyBefore || dpkgBusy())
         // dpkg 没在跑，updates 里还有日志：上次被打断了
-        val journal = !busy && journalPending()
+        val journal = dpkg && !busy && journalPending()
         return Report(db, links, tmp, orphans, orphanBytes, unconfigured, damaged, busy, groups.keys.sorted(), journal, removeWanted,
             groups.entries.associate { (k, v) -> k to listOfNotNull(guestOf(v.mid), v.content?.let(::guestOf)) })
     }

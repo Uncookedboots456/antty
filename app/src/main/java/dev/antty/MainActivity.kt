@@ -321,7 +321,12 @@ class MainActivity : Activity() {
         root.addView(column, FrameLayout.LayoutParams(MATCH, MATCH))
 
         // 「+」：选单展开时盖住下面，所以和选单一起放在浮层里，顶栏里只留同样大的空位（见 topBar）
-        plusMenu = PlusMenu(this, manager.envName(manager.envs.defaultEnv()), onNew = { newSession() }, onSsh = { notYet(getString(R.string.main_ssh_host)) }).apply {
+        plusMenu = PlusMenu(this,
+            envs = {
+                val def = manager.defaultEnv().id
+                manager.envs.list().sortedBy { if (it.id == def) 0 else 1 }.map { it.id to it.name }
+            },
+            onNew = { id -> newSession(id) }, onSsh = { notYet(getString(R.string.main_ssh_host)) }).apply {
             onCollapsed = { restoreTerminalFocus() }
         }
         root.addView(plusMenu, FrameLayout.LayoutParams(MATCH, MATCH))
@@ -588,8 +593,10 @@ class MainActivity : Activity() {
                 return
             }
         }
-        // 默认环境不在（新装）或上次重置被打断时才解压；APK 里的版本变了不重装（环境是用户的数据，设置里提示有新版本）
-        val env = manager.envs.defaultEnv()
+        // 上次重置被打断的内置环境先接着做完（不然它不出现在列表里）
+        for (broken in manager.envs.interruptedResets()) if (!installEnv(broken)) return
+        // 一个装好的环境都没有（新装）时才解压内置的；APK 里的版本变了不重装（环境是用户的数据，设置里提示有新版本）
+        val env = manager.defaultEnv()
         if (!manager.envs.isReady(env) && !installEnv(env)) return
         attachSessions()
     }
@@ -651,17 +658,17 @@ class MainActivity : Activity() {
         }
     }
 
-    /** 按设置的 terminal.engine 新建会话；新引擎启动失败时自动回退到经典引擎。 */
-    private fun createSession(): SessionManager.Entry {
+    /** 按设置的 terminal.engine 在环境 [env]（默认环境）里新建会话；新引擎启动失败时自动回退到经典引擎。 */
+    private fun createSession(env: EnvDirs = manager.defaultEnv()): SessionManager.Entry {
         if (manager.settings.settings.value.terminal.engine == Settings.Engine.NEW) {
-            val entry = manager.createEngine()
+            val entry = manager.createEngine(env)
             if (entry != null) {
                 bindSessionCallbacks(entry)
                 return entry
             }
             Toast.makeText(this, getString(R.string.main_toast_engine_fallback), Toast.LENGTH_SHORT).show()
         }
-        return manager.create(sessionClient)
+        return manager.create(sessionClient, env)
     }
 
     private fun bindSessionCallbacks(entry: SessionManager.Entry) {
@@ -745,9 +752,15 @@ class MainActivity : Activity() {
         outState.putString(STATE_PENDING_COMMAND, pendingCommand)
     }
 
-    private fun newSession() {
+    /** 新开会话：[envId] 为空是默认环境（「+」点按），否则是选单里选的环境。 */
+    private fun newSession(envId: String? = null) {
         if (installStatus.visibility == View.VISIBLE) return
-        show(createSession())
+        val env = if (envId == null) manager.defaultEnv() else manager.envs.get(envId)?.dirs?.takeIf { manager.envs.isReady(it) }
+        if (env == null || !manager.envs.isReady(env)) {
+            Toast.makeText(this, getString(R.string.env_missing), Toast.LENGTH_SHORT).show()
+            return
+        }
+        show(createSession(env))
     }
 
     private fun show(entry: SessionManager.Entry) {

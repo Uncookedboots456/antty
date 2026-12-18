@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "serial": 1797599451,
+  "distros": [
+    {
+      "id": "alpine-3.22",
+      "name": "Alpine Linux",
+      "os": "alpine",
+      "version": "3.22.8",
+      "url": "https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/aarch64/alpine-minirootfs-3.22.8-aarch64.tar.gz",
+      "size": 3971704,
+      "sha256": "36091efacd083c1cf5a8c837272530bff4fc72db1fbfdef559f52de0d890bca4",
+      "format": "tar.gz",
+      "strip": 0,
+      "packageManager": "apk"
+    },
+    {
+      "id": "ubuntu-24.04",
+      "name": "Ubuntu",
+      "os": "ubuntu",
+      "version": "24.04.5",
+      "url": "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.5-base-arm64.tar.gz",
+      "size": 29936675,
+      "sha256": "a91d5a93010193712d346d761372b7c9db6dfcf093893161c64ca107f05914f2",
+      "format": "tar.gz",
+      "strip": 0,
+      "packageManager": "apt"
+    }
+  ]
+}
