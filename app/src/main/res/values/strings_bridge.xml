@@ -70,7 +70,7 @@
     <string name="bridge_prefer_off">Off</string>
     <string name="bridge_prefer_note">Off: su and adb are unavailable</string>
     <string name="bridge_source_ids">%1$s · %2$s</string>
-    <string name="bridge_sources_note">The environment can use whatever you grant antty here, after approval. If the environment is compromised, so is this access.</string>
+    <string name="bridge_sources_note">A compromised environment can use these grants.</string>
     <string name="bridge_tag_prefix">Prefix</string>
     <string name="bridge_tag_read_only">Read-only</string>
 </resources>
