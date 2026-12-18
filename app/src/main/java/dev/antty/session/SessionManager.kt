@@ -50,10 +50,12 @@ class SessionManager private constructor(context: Context) {
     )
     /** 特权来源（root、以后的 Shizuku……），由编进 APK 的来源模块经 ServiceLoader 登记。 */
     val router = dev.antty.priv.HostRouter(dev.antty.priv.PrivilegeSources.load(appContext))
+    private val bridgeExecutor = HostExecutor(router)
+    private val adbDevice = dev.antty.bridge.AdbFacade.Device(android.os.Build.PRODUCT, android.os.Build.MODEL, android.os.Build.DEVICE)
     val bridge = BridgeServer(
-        approvals, HostExecutor(router),
+        approvals, bridgeExecutor,
         doctor = { runDoctor(it) },
-        device = dev.antty.bridge.AdbFacade.Device(android.os.Build.PRODUCT, android.os.Build.MODEL, android.os.Build.DEVICE),
+        device = adbDevice,
         sources = { router.sources.forEach { it.probe() }; router.describe() },
     )
 
@@ -116,6 +118,18 @@ class SessionManager private constructor(context: Context) {
         router.sources.forEach { src ->
             scope.launch { src.status.collect { rewriteEnvDoc() } }
         }
+        // antty mcp：MCP 在 App 里实现，执行和 CLI 用同一个 HostExecutor；环境路径在会话所在环境的根里解析
+        bridge.mcp = dev.antty.bridge.mcp.McpServer(
+            approvals,
+            dev.antty.bridge.mcp.AndroidMcpHost(
+                bridgeExecutor,
+                roots = { sid -> sessions.firstOrNull { it.id == sid }?.let { envs.get(it.envId) }?.dirs?.rootfs?.toPath() },
+                device = adbDevice,
+                sourcesLine = { router.sources.forEach { it.probe() }; router.describe() },
+                language = { userLang() },
+            ),
+            serverVersion = appVersion(),
+        )
     }
 
     /**
@@ -277,6 +291,10 @@ class SessionManager private constructor(context: Context) {
         t.join(3000)
         return ok
     }
+
+    private fun appVersion(): String = runCatching {
+        appContext.packageManager.getPackageInfo(appContext.packageName, 0).versionName
+    }.getOrNull() ?: "0"
 
     /** 用户界面语言的 BCP 47 标签（en / zh-Hans / zh-Hant），写进 AGENTS.md 和 ANTTY_USER_LANG。 */
     private fun userLang(): String = AppLocale.resolveTag(

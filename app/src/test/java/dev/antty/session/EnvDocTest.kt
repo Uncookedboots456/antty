@@ -33,6 +33,15 @@ class EnvDocTest {
         assertTrue(slim, "apt install -y ca-certificates curl unzip vim`)\n\n# Bridge" in slim)
     }
 
+    @Test fun describesMcp() {
+        val doc = EnvDoc.render(300, ApprovalCenter.Remembered())
+        assertTrue(doc, "# MCP (optional)" in doc)
+        assertTrue(doc, "antty mcp --print-config claude" in doc)
+        assertTrue(doc, "call `approval_wait`" in doc)
+        assertTrue(doc, "Approval happens only in the antty app" in doc)
+        assertTrue(doc, "reachable by every app on the phone" in doc)
+    }
+
     @Test fun basicsFollowTheRootfs() {
         val env = dev.antty.sandbox.EnvDirs("debian", tmp.newFolder("env2"))
         val rootfs = env.rootfs.apply { mkdirs() }

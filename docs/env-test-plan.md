@@ -526,6 +526,31 @@
 | **GAP-13** | L1 | `EnvDoctor` 扫描-加锁竞态、备份积累与二次修复幂等性 | debug 包 + `gcc` | 1. 后台跑 `apt install -y jq` 同时冷启/切入设置页点「重新检查」验证 `doctorLock` 与 `dpkg` 锁竞争不崩溃；<br>2. 连续构造 2 次 `.dpkg-tmp` 修复，检查 `/var/backups/antty-repair/` 每次生成独立时间戳目录且不清理旧备份，二次检查回归「正常」；测后清理测试备份。 | 无竞态异常退出，重复修复幂等；记录 `/var/backups/antty-repair/` 长期占用膨胀需人工或策略清理。 |
 | **GAP-14** | L1 | 环境内安装 `sudo` 及其在 PRoot `-0` + `nosuid` 下的退化边界 | 联网（测后 `apt purge -y sudo` 还原） | `apt update && apt install -y sudo && ls -l /usr/bin/sudo && sudo -u nobody id 2>&1; sudo -l 2>&1; apt purge -y sudo` | `sudo` 虽可在 PRoot 假 root 下切假 UID (`nobody`)，但因宿主 `nosuid` + `no_new_privs` 永远无法突破宿主权限拿到真 root，也不能触发宿主 `su` 桥接。 |
 
+### 2.6 MCP（`MCP-01` ~ `MCP-16`）
+
+> 4A：antty 自己的 MCP 服务器（`antty mcp` 只是 stdio ↔ 桥接的管道，协议在 App 的 `bridge/mcp/` 里实现）；4B：环境里跑第三方 MCP 服务器，只做兼容测试和文档。
+> 桌面上已有的覆盖：`McpServerTest`（JVM，分帧、两种握手、pending → approval_wait、拒绝 77、cancelled 不消耗、任务、路径不越界、64 KiB 截断）、`McpClientScriptTest`（`tools/mcp/mcp-client.py` 对着 JVM 里的服务器）、`tools/mcp/relay-test.py`（gcc 编的宿主版 antty 对着假桥接）。下面是要在真机上过的。
+> 客户端脚本：把 `tools/mcp/mcp-client.py` 放进环境（push 到 `/data/local/tmp` 后 `run-as` 拷进 rootfs 的 `/root`），在 antty 的终端里跑（要会话的 `ANTTY_BRIDGE` / `ANTTY_TOKEN`）。
+
+| 编号 | 级别 | 测试目的 | 前置条件 | 执行命令与步骤 | 预期结果与判定标准 |
+|---|---|---|---|---|---|
+| **MCP-01** | L1 | modern 握手 + 工具列表 + 批准后执行 | 有特权来源（root 或 Shizuku） | `python3 ~/mcp-client.py`，卡片出现后点「允许一次」 | 标准错误依次打出 tools（7 个）、bridge_info（`user_language` 和 App 语言一致、来源一行和 `antty info` 一样）、android_shell 的 pending → done；退出码 0，最后一行摘要里 `stdout` 是机型。卡片上的命令是 `adb shell getprop ro.product.model`（和 CLI 同一条）。 |
+| **MCP-02** | L1 | legacy 客户端（initialize） | 同上 | `python3 ~/mcp-client.py --legacy` | 摘要里 `protocolVersion` 是 `2025-11-25`；结果没有 `resultType`。 |
+| **MCP-03** | L1 | 拒绝和超时 | 同上 | `python3 ~/mcp-client.py --shell id --tries 1` 点「拒绝」；再跑一次不点，等审批超时（设置里先改成 30 秒，测后改回 300） | 拒绝：`status=denied`、`exit=77`、`reason=user_denied`、`isError=true`，宿主上没执行；超时：`reason=timeout`。 |
+| **MCP-04** | L1 | pending 后再 approval_wait（Agent 不等） | 同上 | `python3 ~/mcp-client.py --wait 0`，看到 pending 后过 10 秒再点「允许一次」 | 第一次 `status=pending`、`exit=75`、带 `request_id` 和 `expires_in_seconds`；之后的 approval_wait 拿到 done。同一个编号再 approval_wait 一次是 `unknown_request`。 |
+| **MCP-05** | L1 | notifications/cancelled 不消耗请求 | 同上 | `python3 ~/mcp-client.py --cancel`（2 秒后发 cancelled），卡片还在时点「允许一次」 | 取消后卡片不消失；接着的同一条调用接回同一张卡片（只有一张），批准后 done。 |
+| **MCP-06** | L1 | progress 通知 | 同上 | `python3 ~/mcp-client.py --wait 30`，等 25 秒再批准 | 等待期间约每 10 秒一行 `progress: Waiting for the user's approval…`。 |
+| **MCP-07** | L1 | tasks 扩展 | 同上 | `python3 ~/mcp-client.py --tasks`，等几秒再批准；再跑 `--tasks --task-cancel` | 第一次：返回任务（`ttlMs` ≈ 剩余审批时间，`pollIntervalMs` 2000），批准前 `tasks/get` 是 `working`，之后 `completed` 带结果；`--task-cancel`：卡片立刻消失，任务 `cancelled`，通知也消失。拒绝时任务 `failed`，`error.code` 是 -31077、`error.data.exit` 77。 |
+| **MCP-08** | L1 | android_root 每次都问、不能记住 | 有 root 来源 | `python3 ~/mcp-client.py --root` | android_root 的卡片没有「允许并记住」；结果 `stdout` 含 `uid=0`。 |
+| **MCP-09** | L1 | 记住的授权两边通用 | 同上 | 终端里 `adb shell getprop ro.product.model` 选「允许并记住（本会话）」，再在同一会话跑 `python3 ~/mcp-client.py` | MCP 那边不弹卡片直接 done；`bridge_info` 的 `remembered.session` 里有这一条。 |
+| **MCP-10** | L1 | push / pull / install 的环境路径 | 同上，准备 `~/t.bin`（20 MB）和只有 manifest 的测试 APK | 用 MCP 客户端（或 Claude Code）调 `android_push {local_path:"~/t.bin", device_path:"/data/local/tmp/"}`、`android_pull {device_path:"/data/local/tmp/t.bin", local_path:"/tmp"}`、`android_install {apk_path:"~/test.apk"}` | 三者都要批准；pull 回来的 SHA-256 一致，批准前 `/tmp` 里没有文件、失败时不留 `.antty-pull-mcp-*`；install 卡片显示大小；`local_path` 是 `/proc/...`、`/.antty/...`、相对路径时直接 `usage`，不弹卡片；`~/link -> /data/data/dev.antty/files/private/bridge.json` 这种链接在环境根里解析（`no_such_file`），不会读到 App 私有文件。 |
+| **MCP-11** | L1 | 64 KiB 截断 | 同上 | `android_shell {command:"yes a \| head -c 200000"}` | `stdout` 只有 65536 字节，`stdout_truncated=true`、`stdout_bytes=200000`，`message` 提示重定向到文件再 android_pull。 |
+| **MCP-12** | L1 | 令牌和会话归属 | 开两个会话 A、B | 1. `env -u ANTTY_TOKEN antty mcp </dev/null`；2. 在 B 里用 A 的令牌（A 里 `echo $ANTTY_TOKEN`，B 里 `ANTTY_TOKEN=<A 的> python3 ~/mcp-client.py --wait 0`），再在 B 里用自己的令牌 approval_wait 那个编号；3. 关掉 A 后在 B 里重放 A 的令牌 | 1 直接 69 并在标准错误说明；2 卡片上显示的是会话 A，B 的 approval_wait 是 `unknown_request`；3 `antty mcp` 报「the app closed the connection」并退出 69。 |
+| **MCP-13** | L2 | 真 Agent：Claude Code / Codex | 已按 AGT-15 装好、已登录 | `antty mcp --print-config claude` 照着执行；Codex 把 `--print-config codex` 的片段贴进 `~/.codex/config.toml`；让 Agent 调 `android_shell` 跑 `getprop ro.build.version.release` | Agent 看到 7 个工具；pending 时会调 approval_wait；Codex 的 `env_vars` 生效（不加时 `antty mcp` 报 ANTTY_TOKEN 未设置、69）。客户端设成自动批准工具调用时，仍然要在 antty 的卡片上点。 |
+| **MCP-14** | L1 | 4B：npx / uvx 起的 stdio 服务器 | `apt install -y nodejs npm`；`curl -LsSf https://astral.sh/uv/install.sh \| sh` | `npx -y @modelcontextprotocol/server-filesystem /tmp` 和 `uvx mcp-server-fetch` 分别配给 Claude Code（或用 `mcp-client.py --command '<命令>'` 只跑握手和 tools/list） | 都能起来并列出工具；uv 下载的是 aarch64 glibc 的 Python；失败时记录报错（多半是 proot 的已知限制，见 `antty doctor`）。 |
+| **MCP-15** | L1 | 4B：本机 HTTP 服务器和手机共用网络 | 同上 | 环境里起一个监听 `127.0.0.1:8931` 的 HTTP MCP 服务器（例如 `npx -y @playwright/mcp --port 8931`，或 `python3 -m http.server 8931` 代替），在手机浏览器里打开 `http://127.0.0.1:8931/` | 手机上别的 App 能连上：确认 AGENTS.md 的「MCP (optional)」一节写了「要么带认证，要么用 stdio」。 |
+| **MCP-16** | L2 | 4B：要浏览器 / Docker 的服务器 | 同上 | `npx -y @playwright/mcp` 配 `--browser chromium --no-sandbox`（Chromium arm64 能装上的话）；Docker 类的服务器 | Playwright 尽力：记录要 `--no-sandbox`、缺的库、能否截图；Docker 不支持（环境里没有 Docker），写明即可。 |
+
 ---
 
 ## 5. 第三部分：需要产品 / 架构拍板的开放问题清单

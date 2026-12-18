@@ -178,6 +178,37 @@ class ApprovalCenter(
         }
     }
 
+    /**
+     * 会话 [sessionId] 的请求 [id]，还没被领取（等待中或已有结果）时返回它，否则 null。
+     * 不消耗请求，MCP 的 `approval_wait` 等不完时用它算剩余时间。
+     */
+    @Synchronized
+    fun find(id: Int, sessionId: String): Pending? = unclaimed[id]?.takeIf { it.sessionId == sessionId }
+
+    /**
+     * 会话 [sessionId] 还在等人批准的、和 [op] 完全相同的请求（MCP 用：客户端超时取消后再调一次同样的工具，
+     * 接回原来那张卡片，不再弹第二张）。
+     */
+    @Synchronized
+    fun waitingFor(sessionId: String, op: Operation): Pending? =
+        _pending.value.firstOrNull { it.sessionId == sessionId && it.op == op && waiters.containsKey(it.id) }
+
+    /** 请求 [id] 还在等人批准（卡片还在）。 */
+    @Synchronized
+    fun isWaiting(id: Int): Boolean = waiters.containsKey(id)
+
+    /**
+     * 发出请求的会话撤回还在等的请求（MCP 的 `tasks/cancel`）：卡片消失，按拒绝处理（reason = withdrawn）。
+     * 已经有结果的不动，返回 false。
+     */
+    @Synchronized
+    fun withdraw(id: Int, sessionId: String): Boolean {
+        val p = unclaimed[id] ?: return false
+        if (p.sessionId != sessionId || !waiters.containsKey(id)) return false
+        resolve(id, Outcome.Denied("withdrawn"))
+        return true
+    }
+
     private fun isRemembered(sessionId: String, op: Operation, assessment: Assessment): Boolean {
         val key = grantKey(op)
         if (allowGlobal && key in globalGrants) return true

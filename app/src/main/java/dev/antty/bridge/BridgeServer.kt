@@ -34,6 +34,9 @@ class BridgeServer(
     /** `antty info` 里特权来源那一行（例如 `root: ready (uid 0)`）。 */
     private val sources: () -> String = { "none" },
 ) : Closeable {
+    /** `antty mcp` 的 MCP 服务器（[dev.antty.bridge.mcp.McpServer]）；null 时 method=mcp 回 unavailable。由 SessionManager 设置。 */
+    @Volatile var mcp: dev.antty.bridge.mcp.McpServer? = null
+
 
     val name: String = "antty-" + randomString(16)
     private val server = LocalServerSocket(name)
@@ -70,6 +73,14 @@ class BridgeServer(
                 if (s.peerCredentials.uid != Process.myUid()) return
                 val (line, fds) = readRequest(s) ?: return
                 stdio = fds
+                // antty mcp：这条连接之后是 JSON-RPC 的双向字节流，交给 MCP 服务器
+                val first = BridgeProtocol.decode(line)
+                if (first?.method == "mcp") {
+                    fds?.close()
+                    stdio = null
+                    serveMcp(s, first)
+                    return
+                }
                 val out = s.outputStream
                 val send = { r: Reply ->
                     synchronized(out) {
@@ -98,6 +109,56 @@ class BridgeServer(
     }
 
     /**
+     * `antty mcp` 的连接：令牌和普通请求一样核对（之后每个 MCP 请求再查一次，会话关掉就失效），
+     * 然后一行一条 JSON-RPC 消息，直到客户端关掉写端（EOF）。
+     */
+    private fun serveMcp(s: LocalSocket, req: Request) {
+        val out = s.outputStream
+        val send = { line: String ->
+            synchronized(out) {
+                out.write((line + "\n").toByteArray())
+                out.flush()
+            }
+        }
+        val server = mcp
+        if (req.v != BridgeProtocol.VERSION || tokens[req.token] == null || server == null) {
+            // 还没进入 JSON-RPC：直接关连接，antty 在标准错误上说明（标准输出只能有 JSON-RPC）
+            return
+        }
+        val token = req.token
+        val conn = server.connect(sessionOf = { tokens[token] }, send = send)
+        try {
+            val input = java.io.BufferedInputStream(s.inputStream)
+            val line = java.io.ByteArrayOutputStream()
+            while (true) {
+                val b = input.read()
+                if (b < 0) break
+                if (b == '\n'.code) {
+                    conn.receive(line.toString(Charsets.UTF_8.name()))
+                    line.reset()
+                    continue
+                }
+                // 一行太长：丢掉这一行（回一个解析错误），不让内存涨上去
+                if (line.size() >= MCP_MAX_LINE) {
+                    conn.receive("\u0000")
+                    while (true) {
+                        val c = input.read()
+                        if (c < 0 || c == '\n'.code) break
+                    }
+                    line.reset()
+                    continue
+                }
+                line.write(b)
+            }
+            if (line.size() > 0) conn.receive(line.toString(Charsets.UTF_8.name()))
+        } catch (e: IOException) {
+            // 连接断了：照 EOF 处理
+        } finally {
+            runBlocking { conn.close() }
+        }
+    }
+
+    /**
      * 处理一行请求。[stdio] 是调用方随请求交来的 0 / 1 / 2（执行时用，执行后关掉）；
      * [progress] 发中途的回复（status = waiting）。
      */
@@ -116,6 +177,12 @@ class BridgeServer(
             "wait" -> {
                 val id = req.id ?: return Replies.error("missing_id")
                 if (stdio == null) return Replies.error("no_stdio")
+                // MCP 发出的 install / push / pull：本地文件不在这条连接上，在领取之前就说（不消耗请求）
+                approvals.find(id, sessionId)?.let { p ->
+                    if (p.op.file != null && !parked.containsKey(id)) {
+                        return Replies.unavailable("file_elsewhere", "Request #$id needs a local file this connection does not hold (it was made through MCP, or the app no longer holds the file). Call the approval_wait MCP tool, or run the original command again.")
+                    }
+                }
                 finish(id, approvals.claim(id, sessionId), stdio)
             }
             else -> Replies.error("unknown_method")
@@ -235,6 +302,8 @@ class BridgeServer(
 
     companion object {
         private const val TAG = "antty-bridge"
+        /** MCP 一行（一条 JSON-RPC 消息）最长多少字节。 */
+        private const val MCP_MAX_LINE = 4 * 1024 * 1024
         private val random = SecureRandom()
 
         fun randomString(bytes: Int): String {

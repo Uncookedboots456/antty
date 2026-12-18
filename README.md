@@ -143,6 +143,11 @@ antty doctor                         # checks CA certificates, DNS, apt settings
 antty --json info                    # machine-readable replies
 ```
 
+Agents that prefer MCP can use `antty mcp`, a stdio MCP server on the same bridge with the same approvals
+(tools `android_shell`, `android_root`, `android_install`, `android_push`, `android_pull`, `approval_wait`, `bridge_info`).
+`antty mcp --print-config claude` (or `codex`, `json`) prints the setup. A `pending` result means: call `approval_wait`.
+Approval only ever happens in the antty app, never through the MCP client.
+
 | Exit code | Meaning |
 |:---:|---|
 | `75` | Pending: waiting for the user. Run `antty wait <id>` or continue with other work. |
@@ -174,7 +179,7 @@ separately in `ANTTY_USER_LANG`.
 - [x] `antty doctor` and a compatibility knowledge base
 - [x] Agent toolchains: npm and `bun install` work, the official Claude Code / agy / pi installers work out of the box
 - [x] Shizuku (adb without root), privilege source settings, prefix rules
-- [ ] MCP adapter (`antty mcp`)
+- [x] MCP server (`antty mcp`, stdio; 2026-07-28 and older clients, optional tasks)
 - [ ] Import other distributions (tar, OCI images, a signed catalog)
 - [ ] New terminal engine as the default, then drop Termux
 - [ ] Chinese input with librime

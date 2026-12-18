@@ -42,6 +42,19 @@ class ApprovalCenterTest {
         assertNotNull(center.check("s1", "adb", getModel))
     }
 
+    @Test fun withdrawOnlyByOwnerAndOnlyWhileWaiting() = runBlocking {
+        val p = center.check("s1", "adb", touch)!!
+        assertFalse(center.withdraw(p.id, "s2"))
+        assertTrue(center.withdraw(p.id, "s1"))
+        assertTrue(center.pending.value.isEmpty())
+        assertEquals(Claim.Denied("withdrawn"), center.claim(p.id, "s1"))
+        // 已经有结果的不能撤回
+        val q = center.check("s1", "adb", touch)!!
+        center.decide(q.id, Decision.ALLOW_ONCE)
+        assertFalse(center.withdraw(q.id, "s1"))
+        allowed(center.claim(q.id, "s1"))
+    }
+
     @Test fun decisionBeforeWaitIsNotLost() = runBlocking {
         // Agent 先拿到「待批准」，用户在它调用 antty wait 之前就批准了
         val p = center.check("s1", "adb", touch)!!

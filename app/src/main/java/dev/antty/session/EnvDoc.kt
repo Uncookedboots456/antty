@@ -115,6 +115,14 @@ object EnvDoc {
         |
         |After a denial, do not retry the same action in another form: every call goes through the same bridge, so rewording changes nothing.
         |
+        |# MCP (optional)
+        |
+        |The commands above are the main interface. If your agent prefers MCP, `antty mcp` is a stdio MCP server on the same bridge with the same approvals. Tools: `android_shell`, `android_root`, `android_install`, `android_push`, `android_pull`, `approval_wait`, `bridge_info`.
+        |Set it up with the snippet printed by `antty mcp --print-config claude` (or `codex`, `json`); it changes no files. Start the agent from an antty session: the server uses that session's `ANTTY_BRIDGE` and `ANTTY_TOKEN`.
+        |A result with `"status": "pending"` has a `request_id`: call `approval_wait` with it (`wait_seconds` 0-120, default 45). Approval happens only in the antty app; an MCP client cannot approve, even one set to auto-approve tool calls.
+        |`apk_path` and `local_path` are absolute paths in this environment (or start with `~/`). stdout and stderr are cut at 64 KiB each: redirect large output to a file on the phone and fetch it with `android_pull`.
+        |Third-party MCP servers: stdio servers (`npx ...`, `uvx ...`) run like any other program. This environment shares the phone's network, so a server listening on localhost is reachable by every app on the phone: give local HTTP servers authentication, or use stdio. Docker is not available.
+        |
         |# Known limitations
         |
         |Known problems of this environment under proot on Android. When you hit one of these errors, use the fix given here instead of reworking the system.

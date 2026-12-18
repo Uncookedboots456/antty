@@ -6,6 +6,8 @@
  *   antty adb [参数...]      adb 门面：以 shell 身份（uid 2000）在宿主执行常用子命令（需要用户批准）
  *   antty wait <编号>        等待某个审批请求的结果
  *   antty doctor            检查当前环境的已知问题（只读，不要审批；检查由 App 做）
+ *   antty mcp               stdio MCP 服务器：只是标准输入输出 ↔ 桥接的管道，MCP 协议在 App 里实现
+ *   antty mcp --print-config claude|codex|json   打印给 Agent 用的配置片段（不改任何配置文件）
  *
  * 环境里的 /.antty/bin/su 和 /.antty/bin/adb（PATH 最前）是转给本命令的小脚本，所以直接敲 su、adb 也会走到这里。
  *
@@ -33,6 +35,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <poll.h>
 #include <signal.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -416,6 +419,107 @@ static int finish_pull(const reply_t *r, int code) {
 	return code;
 }
 
+
+/* ---------- antty mcp：stdio ↔ 桥接的管道 ---------- */
+
+/* 写完 n 字节；对方关了（EPIPE 等）返回 -1 */
+static int write_all(int fd, const char *p, size_t n) {
+	while (n > 0) {
+		ssize_t w = write(fd, p, n);
+		if (w < 0) { if (errno == EINTR) continue; return -1; }
+		p += w;
+		n -= (size_t)w;
+	}
+	return 0;
+}
+
+static int send_all(int fd, const char *p, size_t n) {
+	while (n > 0) {
+		ssize_t w = send(fd, p, n, MSG_NOSIGNAL);
+		if (w < 0) { if (errno == EINTR) continue; return -1; }
+		p += w;
+		n -= (size_t)w;
+	}
+	return 0;
+}
+
+/*
+ * 连上桥接，发一行 {"v":2,"token":…,"method":"mcp"}（不带 fd），之后只搬字节：标准输入 → 套接字，套接字 → 标准输出。
+ * 标准输入读到 EOF 就把写端半关，App 收尾后关连接，我们读到 EOF 再退出（最后的回复不会丢）。
+ * 标准输出只能有 JSON-RPC，说明都打到标准错误。
+ */
+static int mcp_relay(void) {
+	const char *token = getenv("ANTTY_TOKEN");
+	if (!token || !*token) {
+		fprintf(stderr, "antty mcp: ANTTY_TOKEN is not set. Start the MCP client from an antty session (it must pass ANTTY_BRIDGE and ANTTY_TOKEN through).\n");
+		return EXIT_UNAVAILABLE;
+	}
+	int fd = connect_bridge();
+	buf_t b = {0};
+	buf_puts(&b, "{\"v\":2,\"token\":");
+	json_str(&b, token);
+	buf_puts(&b, ",\"method\":\"mcp\"}\n");
+	if (send_all(fd, b.p, b.n) < 0) { perror("antty mcp: send"); return EXIT_UNAVAILABLE; }
+	free(b.p);
+	signal(SIGPIPE, SIG_IGN);
+
+	char chunk[65536];
+	int in_open = 1, got = 0;
+	for (;;) {
+		struct pollfd p[2] = { { fd, POLLIN, 0 }, { STDIN_FILENO, POLLIN, 0 } };
+		int n = poll(p, in_open ? 2 : 1, -1);
+		if (n < 0) { if (errno == EINTR) continue; perror("antty mcp: poll"); return EXIT_UNAVAILABLE; }
+		if (p[0].revents & (POLLIN | POLLHUP | POLLERR)) {
+			ssize_t r = read(fd, chunk, sizeof chunk);
+			if (r < 0 && errno == EINTR) continue;
+			if (r <= 0) break;
+			got = 1;
+			if (write_all(STDOUT_FILENO, chunk, (size_t)r) < 0) return 0; /* 客户端不读了 */
+		}
+		if (in_open && (p[1].revents & (POLLIN | POLLHUP | POLLERR))) {
+			ssize_t r = read(STDIN_FILENO, chunk, sizeof chunk);
+			if (r < 0 && errno == EINTR) continue;
+			if (r <= 0) {
+				in_open = 0;
+				shutdown(fd, SHUT_WR);
+			} else if (send_all(fd, chunk, (size_t)r) < 0) {
+				break;
+			}
+		}
+	}
+	if (!got && in_open) {
+		fprintf(stderr, "antty mcp: the app closed the connection. This session's bridge token may no longer be valid; start the MCP client again from an open antty session.\n");
+		return EXIT_UNAVAILABLE;
+	}
+	return 0;
+}
+
+static int mcp_print_config(const char *kind) {
+	const char *bin = "/.antty/bin/antty";
+	if (!strcmp(kind, "claude")) {
+		printf("# Claude Code: run this once inside the antty environment\n"
+		       "claude mcp add antty -- %s mcp\n", bin);
+	} else if (!strcmp(kind, "codex")) {
+		printf("# Codex: add to ~/.codex/config.toml\n"
+		       "# Codex passes only a few environment variables to MCP servers; env_vars forwards antty's bridge variables.\n"
+		       "[mcp_servers.antty]\n"
+		       "command = \"%s\"\n"
+		       "args = [\"mcp\"]\n"
+		       "env_vars = [\"ANTTY_BRIDGE\", \"ANTTY_TOKEN\", \"ANTTY_SESSION\", \"ANTTY_ENV\", \"ANTTY_USER_LANG\"]\n"
+		       "# approval waits are 45 s by default (wait_seconds up to 120); keep the tool timeout above that\n"
+		       "tool_timeout_sec = 150\n", bin);
+	} else if (!strcmp(kind, "json")) {
+		printf("{\n  \"mcpServers\": {\n    \"antty\": {\n      \"command\": \"%s\",\n      \"args\": [\"mcp\"]\n    }\n  }\n}\n", bin);
+	} else {
+		fprintf(stderr, "antty mcp: --print-config takes claude, codex or json\n");
+		return EXIT_USAGE;
+	}
+	fputs("# The server inherits ANTTY_BRIDGE and ANTTY_TOKEN from the antty session the client was started in.\n"
+	      "# Approvals still happen only in the antty app; a \"pending\" result means: call the approval_wait tool.\n",
+	      !strcmp(kind, "json") ? stderr : stdout);
+	return 0;
+}
+
 static void usage(FILE *f) {
 	fputs("Usage:\n"
 	      "  antty info            show environment and bridge status\n"
@@ -423,6 +527,8 @@ static void usage(FILE *f) {
 	      "  antty adb [args...]   adb facade, runs on this device as the shell user (needs approval); antty adb help\n"
 	      "  antty wait <number>   wait for an approval result\n"
 	      "  antty doctor          check this environment for known problems (no approval needed)\n"
+	      "  antty mcp             MCP server over stdio (tools: android_shell, android_root, ...; same approvals)\n"
+	      "  antty mcp --print-config claude|codex|json   print a config snippet for an agent (changes nothing)\n"
 	      "Option: --json  print the app's reply as JSON on stdout (antty --json <command>, antty doctor --json, or ANTTY_FORMAT=json)\n"
 	      "Exit codes: the command's own | 75 pending approval | 77 denied or timed out | 69 unavailable | 64 usage error\n"
 	      "See ~/AGENTS.md for the environment guide\n", f);
@@ -457,6 +563,11 @@ int main(int argc, char **argv) {
 	} else if (!strcmp(cmd, "su") || !strcmp(cmd, "adb")) {
 		if (!strcmp(cmd, "adb")) adb_files(argc - 2, argv + 2);
 		line = build("run", cmd, argc - 2, argv + 2, should_wait(), -1);
+	} else if (!strcmp(cmd, "mcp")) {
+		if (argc == 2) return mcp_relay();
+		if (argc == 4 && !strcmp(argv[2], "--print-config")) return mcp_print_config(argv[3]);
+		usage(stderr);
+		return EXIT_USAGE;
 	} else if (!strcmp(cmd, "wait")) {
 		if (argc != 3) { usage(stderr); return EXIT_USAGE; }
 		char *end;

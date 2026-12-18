@@ -135,6 +135,11 @@ antty doctor                         # 检查 CA 证书、DNS、apt 设置等
 antty --json info                    # 机器可读的回复
 ```
 
+想用 MCP 的 Agent 可以用 `antty mcp`：一个 stdio MCP 服务器，走同一个桥接、同样要批准
+（工具 `android_shell`、`android_root`、`android_install`、`android_push`、`android_pull`、`approval_wait`、`bridge_info`）。
+`antty mcp --print-config claude`（或 `codex`、`json`）打印配置方法。结果是 `pending` 时调 `approval_wait`。
+批准只能在 antty 的界面上点，MCP 客户端批准不了。
+
 | 退出码 | 含义 |
 |:---:|---|
 | `75` | 待批准：在等用户。执行 `antty wait <编号>`，或者先做别的事。 |
@@ -165,7 +170,7 @@ antty --json info                    # 机器可读的回复
 - [x] `antty doctor` 和适配知识库
 - [x] Agent 工具链：npm、`bun install` 能用，Claude Code / agy / pi 的官方安装器装完就能用
 - [x] Shizuku（没有 Root 时的 adb）、特权来源设置、前缀规则
-- [ ] MCP 适配（`antty mcp`）
+- [x] MCP 服务器（`antty mcp`，stdio；支持 2026-07-28 和老客户端，可选 tasks）
 - [ ] 导入其他发行版（tar、OCI 镜像、签名的发行版目录）
 - [ ] 新终端引擎转正，然后去掉 Termux
 - [ ] librime 中文输入
