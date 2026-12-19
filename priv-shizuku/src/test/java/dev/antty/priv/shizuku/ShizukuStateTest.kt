@@ -48,5 +48,8 @@ class ShizukuStateTest {
             assertTrue(m, m.all { it.code < 128 })
         }
         assertTrue(ShizukuState.message("shizuku_too_old")!!.contains("update"))
+        // 「优先使用」只选 Shizuku 时 su 也会拿到这些原因：说的是 su，不是 adb
+        assertTrue(ShizukuState.message("shizuku_not_running", Identity.ROOT)!!.startsWith("No privilege source for su:"))
+        assertTrue(ShizukuState.message("shizuku_not_running")!!.startsWith("No privilege source for adb:"))
     }
 }

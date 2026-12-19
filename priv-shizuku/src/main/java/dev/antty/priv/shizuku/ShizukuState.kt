@@ -41,20 +41,23 @@ internal object ShizukuState {
 
     private const val CONNECT = "connect it in antty Settings > Permissions & bridge"
 
-    /** 给 Agent 看的英文。 */
-    fun message(code: String): String? = when (code) {
-        "shizuku_not_installed" ->
-            "No privilege source for adb: Shizuku is not installed. Ask the user to install and start Shizuku, then $CONNECT."
-        "shizuku_not_running" ->
-            "No privilege source for adb: Shizuku is not running. Ask the user to start Shizuku, then $CONNECT."
-        "shizuku_too_old" ->
-            "The installed Shizuku is too old (antty needs Shizuku 11 or newer). Ask the user to update Shizuku."
-        "shizuku_not_granted" ->
-            "antty is not connected to Shizuku yet. Ask the user to $CONNECT."
-        "shizuku_denied" ->
-            "Shizuku access was denied for antty. Ask the user to allow antty in the Shizuku app, or $CONNECT."
-        "shizuku_bind_failed" ->
-            "Could not start antty's helper through Shizuku. Ask the user to restart Shizuku and $CONNECT."
-        else -> null
+    /** 给 Agent 看的英文。[identity] 只影响开头说的是 su 还是 adb（「优先使用」只选 Shizuku 时 su 也会走到这里）。 */
+    fun message(code: String, identity: Identity = Identity.SHELL): String? {
+        val what = if (identity == Identity.ROOT) "su" else "adb"
+        return when (code) {
+            "shizuku_not_installed" ->
+                "No privilege source for $what: Shizuku is not installed. Ask the user to install and start Shizuku, then $CONNECT."
+            "shizuku_not_running" ->
+                "No privilege source for $what: Shizuku is not running. Ask the user to start Shizuku, then $CONNECT."
+            "shizuku_too_old" ->
+                "The installed Shizuku is too old (antty needs Shizuku 11 or newer). Ask the user to update Shizuku."
+            "shizuku_not_granted" ->
+                "antty is not connected to Shizuku yet. Ask the user to $CONNECT."
+            "shizuku_denied" ->
+                "Shizuku access was denied for antty. Ask the user to allow antty in the Shizuku app, or $CONNECT."
+            "shizuku_bind_failed" ->
+                "Could not start antty's helper through Shizuku. Ask the user to restart Shizuku and $CONNECT."
+            else -> null
+        }
     }
 }

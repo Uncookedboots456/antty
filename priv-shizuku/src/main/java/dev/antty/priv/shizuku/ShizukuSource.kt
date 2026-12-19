@@ -108,7 +108,7 @@ class ShizukuSource(private val context: Context) : PrivilegeSource {
     }
 
     override fun unavailableMessage(code: String, identity: Identity): String =
-        ShizukuState.message(code) ?: HostRouter.unavailableMessage(code, identity)
+        ShizukuState.message(code, identity) ?: HostRouter.unavailableMessage(code, identity)
 
     override suspend fun connect(interactive: Boolean): IPrivHelper = lock.withLock {
         helper?.let { if (it.asBinder().isBinderAlive) return it }
