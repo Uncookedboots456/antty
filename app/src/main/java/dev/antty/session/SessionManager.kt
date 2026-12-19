@@ -59,6 +59,7 @@ class SessionManager private constructor(context: Context) {
         doctor = { runDoctor(it) },
         device = adbDevice,
         sources = { router.sources.forEach { it.probe() }; router.describe() },
+        roots = { sid -> sessions.firstOrNull { it.id == sid }?.let { envs.get(it.envId) }?.dirs?.rootfs?.toPath() },
     )
 
     /** 重写 AGENTS.md 的锁（[rewriteEnvDoc]）。要在 init 之前建好：init 里起的协程马上就会用。 */

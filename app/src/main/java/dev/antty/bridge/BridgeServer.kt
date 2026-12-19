@@ -33,6 +33,8 @@ class BridgeServer(
     private val device: AdbFacade.Device = AdbFacade.Device(),
     /** `antty info` 里特权来源那一行（例如 `root: ready (uid 0)`）。 */
     private val sources: () -> String = { "none" },
+    /** 会话所在环境的根（宿主路径），删没人领的 pull 临时文件用（[PullTemp]）；不知道时 null。 */
+    private val roots: (sessionId: String) -> java.nio.file.Path? = { null },
 ) : Closeable {
     /** `antty mcp` 的 MCP 服务器（[dev.antty.bridge.mcp.McpServer]）；null 时 method=mcp 回 unavailable。由 SessionManager 设置。 */
     @Volatile var mcp: dev.antty.bridge.mcp.McpServer? = null
@@ -57,6 +59,8 @@ class BridgeServer(
     fun closeSession(sessionId: String) {
         tokens.entries.removeIf { it.value == sessionId }
         approvals.endSession(sessionId)
+        // 这个会话替调用方留着的文件没人会来领了
+        parked.entries.removeIf { (_, p) -> (p.sessionId == sessionId).also { if (it) drop(p) } }
         // MCP 的任务和调用不跟连接走，要在这里结束（否则批准后的宿主命令在会话关掉后还会一直跑）
         mcp?.endSession(sessionId)
     }
@@ -210,7 +214,7 @@ class BridgeServer(
         val size = if (op.file?.mode == "r") stdio.files.firstOrNull()?.let { fileSize(it) } else null
         val pending = approvals.check(sessionId, op, size) ?: return execute(op, stdio).withPull(pull)
         // 本地文件替调用方留一份：Agent 不等（75），或者等到一半被打断，之后 antty wait 批准了就用它们执行
-        if (op.file != null) park(pending.id, stdio, pull)
+        if (op.file != null) park(pending.id, sessionId, stdio, pull)
         if (!req.wait) return Replies.pending(pending)
         progress(Replies.waiting(pending))
         return finish(pending.id, approvals.claim(pending.id, sessionId), stdio, pull)
@@ -226,16 +230,36 @@ class BridgeServer(
     private fun Reply.withPull(p: PullFiles?) = if (p == null) this else copy(tempFile = p.temp, destFile = p.dest)
 
     /** 要审批的请求替调用方留着的本地文件（领取结果时取走）。 */
-    private class Parked(val files: List<ParcelFileDescriptor>, val pull: PullFiles?, val at: Long)
+    private class Parked(val files: List<ParcelFileDescriptor>, val pull: PullFiles?, val at: Long, val sessionId: String, val root: java.nio.file.Path?)
 
     private val parked = ConcurrentHashMap<Int, Parked>()
 
-    private fun park(id: Int, stdio: Stdio, pull: PullFiles?) {
+    private fun park(id: Int, sessionId: String, stdio: Stdio, pull: PullFiles?) {
         val now = System.currentTimeMillis()
         // 没人来领的（Agent 一直没 antty wait）过了等待时间再加 10 分钟就关掉
         val stale = (approvals.timeoutSec + 600) * 1000L
-        parked.entries.removeIf { (_, p) -> (now - p.at > stale).also { old -> if (old) p.files.forEach { runCatching { it.close() } } } }
-        parked[id] = Parked(stdio.files.map { it.dup() }, pull, now)
+        parked.entries.removeIf { (_, p) -> (now - p.at > stale).also { old -> if (old) drop(p) } }
+        // 环境的根在会话还开着时就记下（会话关掉之后就查不到了）
+        parked[id] = Parked(stdio.files.map { it.dup() }, pull, now, sessionId, roots(sessionId))
+    }
+
+    /**
+     * 丢掉没人领的文件。`adb pull` 的临时文件是 antty 建的空文件，请求一直没被领取（Agent 拿到 75 之后没 antty wait）
+     * 就没人删它：这里按 App 手里的 fd 核对是同一个文件后删掉（[PullTemp]）。
+     */
+    private fun drop(p: Parked) {
+        val temp = p.pull?.temp
+        val fd = p.files.firstOrNull()
+        if (temp != null && p.root != null && fd != null) {
+            PullTemp.remove(p.root, temp) { host ->
+                runCatching {
+                    val a = android.system.Os.fstat(fd.fileDescriptor)
+                    val b = android.system.Os.lstat(host.toString())
+                    a.st_dev == b.st_dev && a.st_ino == b.st_ino
+                }.getOrDefault(false)
+            }
+        }
+        p.files.forEach { runCatching { it.close() } }
     }
 
     /**
