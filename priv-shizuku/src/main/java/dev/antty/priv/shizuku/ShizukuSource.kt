@@ -24,6 +24,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import moe.shizuku.server.IShizukuService
 import rikka.shizuku.Shizuku
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -99,7 +100,7 @@ class ShizukuSource(private val context: Context) : PrivilegeSource {
 
     override fun probe() {
         if (connecting) return
-        helper?.let { if (it.asBinder().isBinderAlive) { _status.value = SourceStatus.Ready(helperUid); return } }
+        helper?.let { if (it.asBinder().isBinderAlive && !revoked(it)) { _status.value = SourceStatus.Ready(helperUid); return } }
         dropHelper()
         val f = facts()
         val next = ShizukuState.status(f, null)
@@ -111,7 +112,7 @@ class ShizukuSource(private val context: Context) : PrivilegeSource {
         ShizukuState.message(code, identity) ?: HostRouter.unavailableMessage(code, identity)
 
     override suspend fun connect(interactive: Boolean): IPrivHelper = lock.withLock {
-        helper?.let { if (it.asBinder().isBinderAlive) return it }
+        helper?.let { if (it.asBinder().isBinderAlive && !revoked(it)) return it }
         dropHelper()
         val f = facts()
         val st = ShizukuState.status(f, null)
@@ -122,7 +123,7 @@ class ShizukuSource(private val context: Context) : PrivilegeSource {
             if (!interactive || f.denied) fail((st as SourceStatus.Unavailable).code)
             val granted = withTimeoutOrNull(PERMISSION_TIMEOUT_MS) { requestPermission() }
             if (granted == null) fail("shizuku_not_granted")
-            if (!granted) fail(if (runCatching { Shizuku.shouldShowRequestPermissionRationale() }.getOrDefault(false)) "shizuku_denied" else "shizuku_not_granted")
+            if (!granted) fail(if (liveRationale(IShizukuService.Stub.asInterface(Shizuku.getBinder()))) "shizuku_denied" else "shizuku_not_granted")
         }
         connecting = true
         _status.value = SourceStatus.Connecting
@@ -162,14 +163,22 @@ class ShizukuSource(private val context: Context) : PrivilegeSource {
         h
     }
 
-    /** 发 Shizuku 约定的 destroy 事务（单向，helper 收到后结束命令、退出进程）。 */
+    /**
+     * 发 Shizuku 约定的 destroy 事务（helper 收到后结束命令、退出进程）。
+     * 不能用 FLAG_ONEWAY：单向调用里 Binder.getCallingPid() 是 0，helper 的 CallerCheck 认不出 App 主进程，一律拒绝
+     * （真机日志「rejected call from pid 0」，原来 App 发的 destroy 从没生效过）。helper 在事务里直接退出，这里会收到 DeadObjectException。
+     */
     private fun destroy(h: IPrivHelper) {
         val data = Parcel.obtain()
+        val reply = Parcel.obtain()
         try {
-            h.asBinder().transact(ShizukuHelperService.DESTROY_TRANSACTION, data, null, IBinder.FLAG_ONEWAY)
+            h.asBinder().transact(ShizukuHelperService.DESTROY_TRANSACTION, data, reply, 0)
+        } catch (e: android.os.DeadObjectException) {
+            // 正常：helper 已经退出
         } catch (e: Exception) {
             Log.w(TAG, "destroy helper: $e")
         } finally {
+            reply.recycle()
             data.recycle()
         }
     }
@@ -201,10 +210,11 @@ class ShizukuSource(private val context: Context) : PrivilegeSource {
             if (Shizuku.isPreV11()) {
                 ShizukuState.Facts(installed = true, running = true, preV11 = true)
             } else {
-                val granted = Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+                val service = IShizukuService.Stub.asInterface(Shizuku.getBinder())
+                val granted = liveGranted(service)
                 ShizukuState.Facts(
                     installed = true, running = true, granted = granted,
-                    denied = !granted && Shizuku.shouldShowRequestPermissionRationale(),
+                    denied = !granted && liveRationale(service),
                     uid = Shizuku.getUid(),
                 )
             }
@@ -213,6 +223,33 @@ class ShizukuSource(private val context: Context) : PrivilegeSource {
             ShizukuState.Facts(installed = installed(), running = false)
         }
     }
+
+    /**
+     * 直接问服务端。库里的 checkSelfPermission / shouldShowRequestPermissionRationale 一旦得到「已授权」就缓存住，
+     * 在 Shizuku / Stellar 里撤销或改成拒绝后仍说已授权（真机：Stellar 里改成「拒绝」后设置页还是「未连接」、
+     * 执行时才得 69 shizuku_not_granted，状态又被 probe 改回可连接）。服务端调用失败时才退回库的答案。
+     */
+    /**
+     * 连上以后在 Shizuku / Stellar 里撤销了 antty：已经起来的 helper 还能用（Stellar 不会结束它，真机上撤销后 adb 照样执行），
+     * 所以每次复用前问一次服务端；撤销了就让 helper 结束命令并退出。问不到服务端时不算撤销（服务端停掉另有处理）。
+     */
+    private fun revoked(h: IPrivHelper): Boolean {
+        if (!binderReady) return false
+        val service = Shizuku.getBinder()?.let { IShizukuService.Stub.asInterface(it) } ?: return false
+        val granted = runCatching { service.checkSelfPermission() }.getOrDefault(true)
+        if (granted) return false
+        Log.w(TAG, "permission revoked, dropping the helper")
+        destroy(h)
+        return true
+    }
+
+    private fun liveGranted(service: IShizukuService?): Boolean =
+        runCatching { service!!.checkSelfPermission() }
+            .getOrElse { Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED }
+
+    private fun liveRationale(service: IShizukuService?): Boolean =
+        runCatching { service!!.shouldShowRequestPermissionRationale() }
+            .getOrElse { Shizuku.shouldShowRequestPermissionRationale() }
 
     /** 弹 Shizuku 的授权对话框，等用户点。 */
     private suspend fun requestPermission(): Boolean = suspendCancellableCoroutine { cont ->
