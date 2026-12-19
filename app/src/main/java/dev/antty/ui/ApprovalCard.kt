@@ -88,6 +88,9 @@ class ApprovalCard(
     /** 在卡片内部按 Esc 退出焦点时回调，交还焦点给终端。 */
     var onDismissFocus: (() -> Unit)? = null
 
+    /** 「允许并记住」展开了两项：外面的 [Host] 滚到底，别让它们落在键盘后面看不见。 */
+    var onExpanded: (() -> Unit)? = null
+
     private var current: ApprovalCenter.Pending? = null
     /** 记住范围当前选的是不是「全局」。 */
     private var scopeGlobal = false
@@ -152,7 +155,10 @@ class ApprovalCard(
     private fun setExpanded(on: Boolean) {
         rememberPanel.visibility = if (on) View.VISIBLE else View.GONE
         remember.isSelected = on
-        if (on) rememberExact.requestFocus()
+        if (on) {
+            rememberExact.requestFocus()
+            onExpanded?.invoke()
+        }
     }
 
     /** 显示 [p]，它是 [total] 个待批准请求里的第一个。 */
@@ -414,4 +420,31 @@ class ApprovalCard(
     }
 
     private fun gap(topDp: Int) = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(topDp) }
+
+    /**
+     * 卡片外面套的滚动层：内置键盘开着时终端区很矮，展开「只这一条 / 所有 …」后卡片比终端区高，
+     * 原来下半截（展开的两项、倒计时）直接被裁掉、点不到（真机发现）。放不下时可以上下滑。
+     * 四周留 12dp（卡片阴影要画在里面，clipToPadding = false）；这一圈不接触摸，点到的仍是下面的终端。
+     */
+    class Host(context: Context, val card: ApprovalCard) : android.widget.ScrollView(context) {
+        init {
+            clipToPadding = false
+            isVerticalScrollBarEnabled = false
+            overScrollMode = OVER_SCROLL_NEVER
+            isFocusable = false
+            val pad = dp(12)
+            setPadding(pad, pad, pad, pad)
+            addView(card, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            card.onExpanded = { post { smoothScrollTo(0, Int.MAX_VALUE / 2) } }
+        }
+
+        override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+            // 按下的点不在卡片上（四周留白）：不接，交给下面的终端
+            if (ev.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
+                val y = ev.y + scrollY
+                if (ev.x < card.left || ev.x >= card.right || y < card.top || y >= card.bottom) return false
+            }
+            return super.dispatchTouchEvent(ev)
+        }
+    }
 }

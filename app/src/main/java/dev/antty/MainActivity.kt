@@ -111,6 +111,8 @@ class MainActivity : Activity() {
     private lateinit var compose: EditText
     private lateinit var keyboard: AnttyKeyboard
     private lateinit var card: ApprovalCard
+    /** 卡片外面的滚动层（键盘开着、卡片放不下时能滑），显示 / 隐藏跟着卡片。 */
+    private lateinit var cardHost: ApprovalCard.Host
     /** 当前窗口自适应尺寸（随旋转、折叠展开、分屏拖拽更新）。 */
     private var metrics = LayoutMetrics(412, 892)
     private var sysInsetLeft = 0
@@ -430,9 +432,9 @@ class MainActivity : Activity() {
             onDismissFocus = { restoreTerminalFocus() }
             applyMetrics(metrics)
         }
-        addView(card, FrameLayout.LayoutParams(approvalCardLayoutWidth(), WRAP, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
-            setMargins(dp(12), 0, dp(12), dp(12))
-        })
+        // 卡片四周的 12dp 由 Host 的内边距给（阴影画在里面），所以 Host 比卡片宽 24dp、不再要外边距
+        cardHost = ApprovalCard.Host(context, card).apply { visibility = View.GONE }
+        addView(cardHost, FrameLayout.LayoutParams(approvalCardHostWidth(), WRAP, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
     }
 
     /** 键盘收起时的底栏：插一句 / 展开键盘（界面 v1.0：分组底色的输入框，键盘按钮是次要按钮，不用强调色）。 */
@@ -920,8 +922,8 @@ class MainActivity : Activity() {
         updateCloseDialogWidth(dialog)
     }
 
-    private fun approvalCardLayoutWidth(): Int =
-        if (metrics.widthDp > LayoutMetrics.APPROVAL_CARD_MAX_WIDTH_DP + 24) dp(LayoutMetrics.APPROVAL_CARD_MAX_WIDTH_DP) else MATCH
+    private fun approvalCardHostWidth(): Int =
+        if (metrics.widthDp > LayoutMetrics.APPROVAL_CARD_MAX_WIDTH_DP + 24) dp(LayoutMetrics.APPROVAL_CARD_MAX_WIDTH_DP + 24) else MATCH
 
     private fun updateCloseDialogWidth(dialog: android.app.Dialog) {
         val maxDp = LayoutMetrics.SHEET_CENTER_MAX_WIDTH_DP
@@ -932,11 +934,11 @@ class MainActivity : Activity() {
         if (kotlin.math.abs(next.widthDp - metrics.widthDp) < 2 && kotlin.math.abs(next.heightDp - metrics.heightDp) < 2) return
         metrics = next
         if (::card.isInitialized) {
-            val lp = card.layoutParams as FrameLayout.LayoutParams
-            val w = approvalCardLayoutWidth()
+            val lp = cardHost.layoutParams as FrameLayout.LayoutParams
+            val w = approvalCardHostWidth()
             if (lp.width != w) {
                 lp.width = w
-                card.layoutParams = lp
+                cardHost.layoutParams = lp
             }
             card.applyMetrics(next)
         }
@@ -1639,11 +1641,17 @@ class MainActivity : Activity() {
         if (first == null) {
             val hadFocus = card.hasFocus()
             card.visibility = View.GONE
+            cardHost.visibility = View.GONE
             if (hadFocus) restoreTerminalFocus()
             return
         }
+        // 换了一个请求就从头（标题、命令）开始看；每秒刷新倒计时不动滚动位置
+        val fresh = card.visibility != View.VISIBLE || cardHost.tag != first.id
         card.bind(first, list.size, System.currentTimeMillis())
         card.visibility = View.VISIBLE
+        cardHost.visibility = View.VISIBLE
+        cardHost.tag = first.id
+        if (fresh) cardHost.scrollTo(0, 0)
     }
 
     private fun notYet(what: String) = Toast.makeText(this, getString(R.string.main_not_yet_toast, what), Toast.LENGTH_SHORT).show()
