@@ -25,10 +25,12 @@ open class PrivHelper(
     nativeLibraryDir: String,
     /** App 主进程的进程名（包名）；[callerPid] 未知（-1）时按它认调用方。 */
     callerProcess: String? = null,
+    /** pid → 进程名。默认读 /proc；读不到 /proc 的来源（见 ShizukuHelperService）换成别的查法。 */
+    processName: (Int) -> String? = CallerCheck::readProcessName,
 ) : IPrivHelper.Stub() {
 
     private val running = mutableMapOf<Int, HostProcess>()
-    protected val caller = CallerCheck(callerPid, callerUid, callerProcess)
+    protected val caller = CallerCheck(callerPid, callerUid, callerProcess, processName)
 
     init {
         // helper 是 app_process 起的，库目录不在 loadLibrary 的搜索路径上

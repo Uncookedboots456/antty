@@ -170,6 +170,8 @@ class HostRouterTest {
         assertSame(shizuku, p.source)
         assertFalse(p.available)
         assertTrue(router.describeRoute(Identity.SHELL).startsWith("unavailable right now: shizuku is the only"))
+        // 没在跑的 Shizuku 只报 SHELL：su 那行也要说「没准备好」，不能说成「给不了 root」（真机 AGENTS.md 见过）
+        assertTrue(router.describeRoute(Identity.ROOT).endsWith("it is not ready (exit 69; `antty info` shows why)"))
         assertTrue("only shizuku" in router.describe())
         // auto：回退到 root 降权
         router.preference = HostRouter.AUTO

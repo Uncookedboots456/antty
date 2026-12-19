@@ -49,7 +49,8 @@ class HostRouter(val sources: List<PrivilegeSource>) {
         val p = preview(identity) ?: return "unavailable right now: no privilege source is ready (exit 69; `antty info` shows why)"
         val name = p.source.label() ?: p.source.id
         if (!p.available) {
-            val why = if (identity in p.source.identities()) "is not ready" else "cannot run commands as ${whoOf(identity)}"
+            // 来源没起来时它报的身份不全（例如 Shizuku 停了只剩 SHELL），先说「没准备好」
+            val why = if (p.source.status.value is SourceStatus.Unavailable || identity in p.source.identities()) "is not ready" else "cannot run commands as ${whoOf(identity)}"
             return "unavailable right now: $name is the only privilege source allowed in antty settings and it $why " +
                 "(exit 69; `antty info` shows why)"
         }

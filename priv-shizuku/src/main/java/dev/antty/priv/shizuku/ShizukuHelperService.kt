@@ -1,11 +1,13 @@
 package dev.antty.priv.shizuku
 
+import android.app.ActivityManager
 import android.content.Context
 import android.os.Binder
 import android.os.Parcel
 import android.os.Process
 import android.util.Log
 import dev.antty.priv.PrivHelper
+import java.io.File
 import kotlin.concurrent.thread
 
 /**
@@ -14,13 +16,18 @@ import kotlin.concurrent.thread
  *
  * UserService 拿不到 App 传的参数，所以不知道 App 主进程的 pid：交给 [PrivHelper.CallerCheck] 按 uid + 进程名认。
  */
-class ShizukuHelperService(context: Context) : PrivHelper(
+class ShizukuHelperService private constructor(context: Context, private val names: (Int) -> String?) : PrivHelper(
     callerPid = -1,
     callerUid = context.applicationInfo.uid,
     nativeLibraryDir = context.applicationInfo.nativeLibraryDir,
     callerProcess = context.packageName,
+    processName = names,
 ) {
+    /** Shizuku 按类名找带 Context 的构造函数。 */
+    constructor(context: Context) : this(context, appProcessNames(context))
+
     private val appProcess = context.packageName
+    private val libDir = context.applicationInfo.nativeLibraryDir
 
     init {
         // 进程正常退出（System.exit）时，开了新会话的命令不会跟着走：退出前把它们结束掉
@@ -31,8 +38,11 @@ class ShizukuHelperService(context: Context) : PrivHelper(
             while (true) {
                 Thread.sleep(WATCH_MS)
                 val pid = caller.pinned
-                if (pid >= 0 && CallerCheck.readProcessName(pid) != appProcess) {
-                    Log.w(TAG, "app process $pid is gone, exiting")
+                // 覆盖安装 / 卸载后旧的安装目录会被删掉：这个进程跑的是旧代码，也不该再留着。
+                // 真机见过：还没认下主进程（pinned = -1）的 helper 在覆盖安装后一直留着，下次绑定又被 Shizuku 复用
+                val replaced = !File(libDir).exists()
+                if (replaced || (pid >= 0 && names(pid) != appProcess)) {
+                    Log.w(TAG, if (replaced) "app was replaced, exiting" else "app process $pid is gone, exiting")
                     killAll()
                     System.exit(0)
                 }
@@ -55,5 +65,20 @@ class ShizukuHelperService(context: Context) : PrivHelper(
         const val DESTROY_TRANSACTION = 16777115
         private const val TAG = "antty-priv"
         private const val WATCH_MS = 2000L
+
+        /**
+         * 先读 /proc/<pid>/cmdline；读不到时问 ActivityManager。
+         * 一加上 Stellar 开「降权激活」时 helper 是没有附加组的 shell（没有 readproc），/proc 是 hidepid=invisible，
+         * 看不到 App 的进程，原来一律拒绝、绑定报 shizuku_bind_failed（真机发现）。shell 有 REAL_GET_TASKS，
+         * ActivityManager 能列出所有 App 进程；环境里的进程（App fork 出来的 proot）不在这个列表里，仍然认不成主进程。
+         */
+        private fun appProcessNames(context: Context): (Int) -> String? {
+            val am = context.getSystemService(ActivityManager::class.java)
+            return { pid ->
+                CallerCheck.readProcessName(pid) ?: runCatching {
+                    am?.runningAppProcesses?.firstOrNull { it.pid == pid }?.processName
+                }.onFailure { Log.w(TAG, "runningAppProcesses: $it") }.getOrNull()
+            }
+        }
     }
 }
