@@ -119,7 +119,8 @@ Sources are listed in Settings › Permissions & bridge, each with its status an
 | Magisk / KernelSU / APatch | the su manager asks once, the first time antty needs root | yes | yes, dropped from root |
 | none | – | exit 69 | exit 69 |
 
-"Prefer" picks which source goes first, or turns them all off. The approval card shows the identity and source a command
+"Prefer" is Automatic (connected sources first, then the next one that works), a single source (used alone, with no
+fallback: if it is unavailable, the command gets exit 69), or Off. The approval card shows the identity and source a command
 will run with, for example `shell · Shizuku` or `shell · KernelSU · via root`. A bridge request never opens a
 Shizuku permission prompt: without a connected source the command gets exit 69 and a hint to connect in Settings.
 
@@ -178,11 +179,10 @@ separately in `ANTTY_USER_LANG`.
 - [x] Environment isolation from the app process
 - [x] `antty doctor` and a compatibility knowledge base
 - [x] Agent toolchains: npm and `bun install` work, the official Claude Code / agy / pi installers work out of the box
-- [x] Shizuku (adb without root), privilege source settings, prefix rules
-- [x] MCP server (`antty mcp`, stdio; 2026-07-28 and older clients, optional tasks)
+- [ ] Shizuku (adb without root), privilege source settings, prefix rules
+- [ ] MCP server (`antty mcp`, stdio; 2026-07-28 and older clients, optional tasks)
 - [ ] Import other distributions (tar, OCI images, a signed catalog)
 - [ ] New terminal engine as the default, then drop Termux
-- [ ] Chinese input with librime
 - [ ] SSH sessions
 
 ## Build from source

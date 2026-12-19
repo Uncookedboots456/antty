@@ -114,7 +114,7 @@ antty 自己没有特权。你批准的命令经你准备好的特权来源执�
 | Magisk / KernelSU / APatch | antty 第一次要 root 时 su 管理器问一次 | 能 | 能，经 root 降权 |
 | 都没有 | – | 退出码 69 | 退出码 69 |
 
-「优先使用」决定先用哪个来源，也可以全部关掉。批准卡片上写明命令会以什么身份、经哪个来源执行，比如 `shell · Shizuku`、
+「优先使用」可以选自动（已连上的优先，不行再试下一个）、某一个来源（只用它、不回退：它不可用时返回 69），或者关闭。批准卡片上写明命令会以什么身份、经哪个来源执行，比如 `shell · Shizuku`、
 `shell · KernelSU · 经 root 降权`。桥接请求不会弹 Shizuku 授权：没有连上的来源时返回 69，提示去设置里连接。
 
 **信任边界。** Shizuku 和 su 管理器都按 App 的 uid 授权，环境和 antty 是同一个 uid，把两边隔开的只有 proot、
@@ -169,11 +169,10 @@ antty --json info                    # 机器可读的回复
 - [x] 环境和 App 进程隔离
 - [x] `antty doctor` 和适配知识库
 - [x] Agent 工具链：npm、`bun install` 能用，Claude Code / agy / pi 的官方安装器装完就能用
-- [x] Shizuku（没有 Root 时的 adb）、特权来源设置、前缀规则
-- [x] MCP 服务器（`antty mcp`，stdio；支持 2026-07-28 和老客户端，可选 tasks）
+- [ ] Shizuku（没有 Root 时的 adb）、特权来源设置、前缀规则
+- [ ] MCP 服务器（`antty mcp`，stdio；支持 2026-07-28 和老客户端，可选 tasks）
 - [ ] 导入其他发行版（tar、OCI 镜像、签名的发行版目录）
 - [ ] 新终端引擎转正，然后去掉 Termux
-- [ ] librime 中文输入
 - [ ] SSH 会话
 
 ## 从源码构建
