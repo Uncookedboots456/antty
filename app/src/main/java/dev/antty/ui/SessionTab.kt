@@ -255,8 +255,19 @@ class SessionTab(
         closeButton.imageAlpha = (255 * ((f - 0.4f) / 0.6f).coerceIn(0f, 1f)).toInt()
         updatePadding()
         invalidate()
-        // 伸长后整条都要看得见（标签栏可以横向滚动）
-        if (f == 1f) post { requestRectangleOnScreen(android.graphics.Rect(0, 0, width, height), false) }
+        // 伸长的过程中整条都要看得见（标签栏可以横向滚动）：见 onLayout
+    }
+
+    /**
+     * × 往外长的每一帧都在量完新宽度之后把整条标签滚进来（立即滚，跟着块一起长）。
+     * 不能等长完再平滑滚一次：那时手指常常还按着，抬起时 HorizontalScrollView 的 springBack 会把进行中的平滑滚动停掉，
+     * 标签栏放不下时最右边标签的 × 就一直露不出来（真机发现）。
+     */
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        super.onLayout(changed, l, t, r, b)
+        if (revealTarget && reveal > 0f) post {
+            if (revealTarget) requestRectangleOnScreen(android.graphics.Rect(0, 0, width, height), true)
+        }
     }
 
     override fun onDetachedFromWindow() {
