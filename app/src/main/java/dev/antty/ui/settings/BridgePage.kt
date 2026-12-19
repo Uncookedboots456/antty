@@ -201,7 +201,8 @@ private fun SettingsActivity.enableGlobal() {
 }
 
 private fun SettingsActivity.disableGlobal() {
-    val n = manager.approvals.remembered.value.global.size
+    // 精确授权和前缀规则一起算：关掉全局两种都会清掉
+    val n = manager.approvals.remembered.value.let { it.global.size + it.globalPrefixes.size }
     if (n == 0) {
         store.updateBridge { it.copy(allowGlobal = false) }
         return
