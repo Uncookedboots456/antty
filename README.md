@@ -179,9 +179,9 @@ separately in `ANTTY_USER_LANG`.
 - [x] Environment isolation from the app process
 - [x] `antty doctor` and a compatibility knowledge base
 - [x] Agent toolchains: npm and `bun install` work, the official Claude Code / agy / pi installers work out of the box
-- [ ] Shizuku (adb without root), privilege source settings, prefix rules
-- [ ] MCP server (`antty mcp`, stdio; 2026-07-28 and older clients, optional tasks)
-- [ ] Import other distributions (tar, OCI images, a signed catalog)
+- [x] Shizuku (adb without root), privilege source settings, prefix rules
+- [x] MCP server (`antty mcp`, stdio; 2026-07-28 and older clients, optional tasks)
+- [x] Import other distributions (tar, OCI images, a signed catalog)
 - [ ] New terminal engine as the default, then drop Termux
 - [ ] SSH sessions
 

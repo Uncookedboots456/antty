@@ -169,9 +169,9 @@ antty --json info                    # 机器可读的回复
 - [x] 环境和 App 进程隔离
 - [x] `antty doctor` 和适配知识库
 - [x] Agent 工具链：npm、`bun install` 能用，Claude Code / agy / pi 的官方安装器装完就能用
-- [ ] Shizuku（没有 Root 时的 adb）、特权来源设置、前缀规则
-- [ ] MCP 服务器（`antty mcp`，stdio；支持 2026-07-28 和老客户端，可选 tasks）
-- [ ] 导入其他发行版（tar、OCI 镜像、签名的发行版目录）
+- [x] Shizuku（没有 Root 时的 adb）、特权来源设置、前缀规则
+- [x] MCP 服务器（`antty mcp`，stdio；支持 2026-07-28 和老客户端，可选 tasks）
+- [x] 导入其他发行版（tar、OCI 镜像、签名的发行版目录）
 - [ ] 新终端引擎转正，然后去掉 Termux
 - [ ] SSH 会话
 
