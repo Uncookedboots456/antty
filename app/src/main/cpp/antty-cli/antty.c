@@ -464,7 +464,8 @@ static int mcp_relay(void) {
 	signal(SIGPIPE, SIG_IGN);
 
 	char chunk[65536];
-	int in_open = 1, got = 0;
+	/* got：App 回过东西；sent：客户端发过东西。发了请求却一个字节都没收到就断了，也是令牌失效（App 一开始就关了连接） */
+	int in_open = 1, got = 0, sent = 0;
 	for (;;) {
 		struct pollfd p[2] = { { fd, POLLIN, 0 }, { STDIN_FILENO, POLLIN, 0 } };
 		int n = poll(p, in_open ? 2 : 1, -1);
@@ -484,10 +485,12 @@ static int mcp_relay(void) {
 				shutdown(fd, SHUT_WR);
 			} else if (send_all(fd, chunk, (size_t)r) < 0) {
 				break;
+			} else {
+				sent = 1;
 			}
 		}
 	}
-	if (!got && in_open) {
+	if (!got && (in_open || sent)) {
 		fprintf(stderr, "antty mcp: the app closed the connection. This session's bridge token may no longer be valid; start the MCP client again from an open antty session.\n");
 		return EXIT_UNAVAILABLE;
 	}

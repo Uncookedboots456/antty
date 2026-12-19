@@ -12,6 +12,8 @@
   python3 mcp-client.py --tasks --task-cancel   # 建任务后马上 tasks/cancel（卡片应消失）
   python3 mcp-client.py --command 'antty mcp'   # 换服务器命令
   python3 mcp-client.py --stdio                 # 不起子进程，用自己的 stdin / stdout 当连接
+  python3 mcp-client.py --call android_push --args '{"local_path":"~/t.bin","device_path":"/data/local/tmp/"}'
+                                                # 换成调别的工具（参数是 JSON），pending 时照样 approval_wait
 
 退出码：0 最后的工具结果是 done；1 别的结果；2 协议错误。
 """
@@ -174,6 +176,8 @@ def main():
     ap.add_argument("--cancel", action="store_true")
     ap.add_argument("--wait", type=int, default=45)
     ap.add_argument("--tries", type=int, default=10)
+    ap.add_argument("--call", help="调这个工具代替 android_shell")
+    ap.add_argument("--args", default="{}", help="--call 的参数（JSON 对象）")
     a = ap.parse_args()
 
     c = Conn(a)
@@ -200,8 +204,12 @@ def main():
         time.sleep(2)
         c.notify("notifications/cancelled", {"requestId": rid, "reason": "client test"})
         log(f"cancelled call {rid}; the request should still be on the approval card (the next identical call re-attaches to it)")
-    final = run_tool(c, "android_shell", {"command": a.shell}, a)
-    summary["android_shell"] = final
+    if a.call:
+        final = run_tool(c, a.call, json.loads(a.args), a)
+        summary[a.call] = final
+    else:
+        final = run_tool(c, "android_shell", {"command": a.shell}, a)
+        summary["android_shell"] = final
     if a.root:
         summary["android_root"] = run_tool(c, "android_root", {"command": "id"}, a)
     c.close()

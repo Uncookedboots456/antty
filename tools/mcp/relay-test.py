@@ -29,6 +29,11 @@ def serve(name, mode, seen):
         if mode == "close":
             c.close()
             return
+        if mode == "close-late":
+            # 令牌不对：App 不回任何东西就关连接，只是关得比客户端的 EOF 晚
+            time.sleep(0.3)
+            c.close()
+            return
         n = 0
         for line in f:
             n += 1
@@ -78,6 +83,14 @@ def main():
     os.close(r)
     t2.join(5)
     check(p2.returncode == 69 and b"closed the connection" in e2 and o2 == b"", f"app closes at once: exit 69 and a message on stderr (got {p2.returncode})")
+
+    name3 = name + "-c"
+    env3 = dict(env, ANTTY_BRIDGE=name3)
+    t3 = serve(name3, "close-late", {})
+    p3 = subprocess.run([antty, "mcp"], input=inp.encode(), env=env3, capture_output=True, timeout=10)
+    t3.join(5)
+    check(p3.returncode == 69 and b"closed the connection" in p3.stderr and p3.stdout == b"",
+          f"requests sent, stdin closed, app closes without a reply: exit 69 (got {p3.returncode})")
 
     p3 = subprocess.run([antty, "mcp"], env=dict(os.environ, ANTTY_BRIDGE=name), capture_output=True)
     check(p3.returncode == 69 and b"ANTTY_TOKEN" in p3.stderr, "no token: exit 69")
