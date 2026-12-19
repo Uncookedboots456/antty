@@ -239,7 +239,8 @@ unsafe fn from_byte_array(env: *mut JNIEnv, arr: jni_sys::jbyteArray) -> Vec<u8>
     }
 }
 
-/// `dev.antty.sandbox.Minisign.nativeVerify(publicKey, data, signature): String`：验 minisign 签名（发行版目录用，逻辑在 antty-sign）。
+/// `dev.antty.sandbox.Minisign.nativeVerify(publicKeys, data, signature): String`：验 minisign 签名（发行版目录用，逻辑在 antty-sign）。
+/// [publicKeys] 是受信公钥，一行一把（换钥期间有两把），按签名的 key id 挑。
 /// 成功返回 "ok:" + 可信注释；失败返回 "err:" + 机器码。
 ///
 /// # Safety
@@ -248,12 +249,13 @@ unsafe fn from_byte_array(env: *mut JNIEnv, arr: jni_sys::jbyteArray) -> Vec<u8>
 pub unsafe extern "system" fn Java_dev_antty_sandbox_Minisign_nativeVerify(
     env: *mut JNIEnv,
     _class: jobject,
-    public_key: jstring,
+    public_keys: jstring,
     data: jni_sys::jbyteArray,
     signature: jstring,
 ) -> jstring {
-    let (key, bytes, sig) = unsafe { (from_jstring(env, public_key), from_byte_array(env, data), from_jstring(env, signature)) };
-    let text = match antty_sign::verify(&key, &bytes, &sig) {
+    let (keys, bytes, sig) = unsafe { (from_jstring(env, public_keys), from_byte_array(env, data), from_jstring(env, signature)) };
+    let keys: Vec<&str> = keys.lines().map(str::trim).filter(|k| !k.is_empty()).collect();
+    let text = match antty_sign::verify_any(&keys, &bytes, &sig) {
         Ok(trusted) => format!("ok:{trusted}"),
         Err(e) => format!("err:{}", e.code()),
     };

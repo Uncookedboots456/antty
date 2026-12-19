@@ -60,14 +60,30 @@ fn b64(s: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// 验证 [data] 的 minisign 签名 [sig_text]（.minisig 的全文），成功返回可信注释。
-pub fn verify(pubkey_b64: &str, data: &[u8], sig_text: &str) -> Result<String, Error> {
+/// 解析 minisign 公钥（base64("Ed" + key id + 公钥)），返回 key id 和公钥。
+fn parse_public_key(pubkey_b64: &str) -> Result<([u8; 8], PublicKey), Error> {
     let pk = b64(pubkey_b64).ok_or(Error::BadPublicKey)?;
     if pk.len() != 42 || &pk[..2] != b"Ed" {
         return Err(Error::BadPublicKey);
     }
-    let (key_id, public) = (&pk[2..10], &pk[10..]);
-    let public = PublicKey::from_slice(public).map_err(|_| Error::BadPublicKey)?;
+    let mut id = [0u8; 8];
+    id.copy_from_slice(&pk[2..10]);
+    let public = PublicKey::from_slice(&pk[10..]).map_err(|_| Error::BadPublicKey)?;
+    Ok((id, public))
+}
+
+/// 验证 [data] 的 minisign 签名 [sig_text]（.minisig 的全文），成功返回可信注释。
+pub fn verify(pubkey_b64: &str, data: &[u8], sig_text: &str) -> Result<String, Error> {
+    verify_any(&[pubkey_b64], data, sig_text)
+}
+
+/// 和 [verify] 一样，但接受一组受信公钥（换钥期间：当前一把 + 下一把）：按签名里的 key id 挑对应的那把来验。
+/// 没有一把的 key id 对得上 → [Error::KeyIdMismatch]（未知的钥）；任何一把公钥本身不合法 → [Error::BadPublicKey]。
+pub fn verify_any(pubkeys: &[&str], data: &[u8], sig_text: &str) -> Result<String, Error> {
+    if pubkeys.is_empty() {
+        return Err(Error::BadPublicKey);
+    }
+    let keys = pubkeys.iter().map(|k| parse_public_key(k)).collect::<Result<Vec<_>, _>>()?;
 
     let lines: Vec<&str> = sig_text.lines().collect();
     if lines.len() < 4 {
@@ -78,9 +94,7 @@ pub fn verify(pubkey_b64: &str, data: &[u8], sig_text: &str) -> Result<String, E
     if sig.len() != 74 {
         return Err(Error::BadSignatureFile);
     }
-    if &sig[2..10] != key_id {
-        return Err(Error::KeyIdMismatch);
-    }
+    let public = keys.iter().find(|(id, _)| id[..] == sig[2..10]).map(|(_, k)| k).ok_or(Error::KeyIdMismatch)?;
     let signature = Signature::from_slice(&sig[10..]).map_err(|_| Error::BadSignatureFile)?;
     match &sig[..2] {
         b"ED" => {
@@ -157,5 +171,94 @@ mod tests {
         assert_eq!(verify("xx", DATA, SIG_ED), Err(Error::BadPublicKey));
         assert_eq!(verify(PUB.trim(), DATA, ""), Err(Error::BadSignatureFile));
         assert_eq!(verify(PUB.trim(), DATA, "a\nb\nc\nd\n"), Err(Error::BadSignatureFile));
+    }
+
+    // ---- 换钥（受信公钥一组）：测试里用固定种子现签，不落任何私钥文件 ----
+
+    fn b64e(data: &[u8]) -> String {
+        const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        for c in data.chunks(3) {
+            let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+            for i in 0..4 {
+                if i <= c.len() {
+                    out.push(T[(n >> (18 - 6 * i) & 63) as usize] as char);
+                } else {
+                    out.push('=');
+                }
+            }
+        }
+        out
+    }
+
+    /// 种子 → (minisign 公钥文本, 签名函数)。key id 取种子第一个字节重复 8 次。
+    fn test_key(seed: u8) -> (String, impl Fn(&[u8], &str) -> String) {
+        let kp = ed25519_compact::KeyPair::from_seed(ed25519_compact::Seed::new([seed; 32]));
+        let id = [seed; 8];
+        let mut pk = b"Ed".to_vec();
+        pk.extend_from_slice(&id);
+        pk.extend_from_slice(&kp.pk[..]);
+        let sk = kp.sk.clone();
+        let sign = move |data: &[u8], trusted: &str| {
+            let digest = blake2b_simd::Params::new().hash_length(64).hash(data);
+            let sig = sk.sign(digest.as_bytes(), None);
+            let mut line = b"ED".to_vec();
+            line.extend_from_slice(&id);
+            line.extend_from_slice(&sig[..]);
+            let mut g = sig[..].to_vec();
+            g.extend_from_slice(trusted.as_bytes());
+            let global = sk.sign(&g, None);
+            format!("untrusted comment: test\n{}\ntrusted comment: {trusted}\n{}\n", b64e(&line), b64e(&global[..]))
+        };
+        (b64e(&pk), sign)
+    }
+
+    #[test]
+    fn test_key_roundtrips_through_b64() {
+        let (pk, sign) = test_key(1);
+        let sig = sign(b"x", "antty distros serial:1");
+        assert_eq!(verify(&pk, b"x", &sig).unwrap(), "antty distros serial:1");
+    }
+
+    #[test]
+    fn accepts_next_key_in_trusted_set() {
+        let (current, _) = test_key(1);
+        let (next, sign_next) = test_key(2);
+        let doc = br#"{"version":1,"serial":2,"distros":[]}"#;
+        let sig = sign_next(doc, "antty distros serial:2");
+        // 只认当前钥的老 App：拒绝
+        assert_eq!(verify(&current, doc, &sig), Err(Error::KeyIdMismatch));
+        // 受信公钥里有下一把：接受，顺序无关
+        assert!(verify_any(&[&current, &next], doc, &sig).is_ok());
+        assert!(verify_any(&[&next, &current], doc, &sig).is_ok());
+    }
+
+    #[test]
+    fn rejects_unknown_key_even_with_several_trusted() {
+        let (current, _) = test_key(1);
+        let (next, _) = test_key(2);
+        let (_, sign_evil) = test_key(3);
+        let doc = b"data";
+        assert_eq!(verify_any(&[&current, &next], doc, &sign_evil(doc, "c")), Err(Error::KeyIdMismatch));
+    }
+
+    #[test]
+    fn same_key_id_but_other_key_is_rejected() {
+        // 冒用受信钥的 key id 也没用：按 id 挑出来的公钥验不过
+        let (current, _) = test_key(1);
+        let (_, sign_evil) = test_key(3);
+        let evil = sign_evil(b"data", "c");
+        let lines: Vec<&str> = evil.lines().collect();
+        let mut raw = b64(lines[1]).unwrap();
+        raw[2..10].copy_from_slice(&[1u8; 8]);
+        let forged = format!("{}\n{}\n{}\n{}\n", lines[0], b64e(&raw), lines[2], lines[3]);
+        assert_eq!(verify_any(&[&current], b"data", &forged), Err(Error::InvalidSignature));
+    }
+
+    #[test]
+    fn bad_key_in_trusted_set_is_an_error() {
+        let (current, sign) = test_key(1);
+        assert_eq!(verify_any(&[&current, "xx"], b"d", &sign(b"d", "c")), Err(Error::BadPublicKey));
+        assert_eq!(verify_any(&[], b"d", &sign(b"d", "c")), Err(Error::BadPublicKey));
     }
 }

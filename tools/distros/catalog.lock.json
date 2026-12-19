@@ -1,5 +1,7 @@
 {
-  "_comment": "发行版目录的来源锁：每项钉 URL、大小、SHA-256（照 tools/sandbox/rootfs.lock 的做法）。tools/distros/build-catalog.py pin <id> 下载并填写 size / sha256（要人核对官方的校验和再提交）；build 时再下载一次核对。Arch Linux ARM 只发布「latest」这种会变的文件，没法钉死，所以先不收。",
+  "_comment": "发行版目录的来源锁：每项钉 URL、大小、SHA-256（照 tools/sandbox/rootfs.lock 的做法）。tools/distros/build-catalog.py pin <id> 下载并填写 size / sha256（要人核对官方的校验和再提交）；build 时再下载一次核对。Arch Linux ARM 只发布「latest」这种会变的文件，没法钉死，所以先不收。 serial 是目录的版本号，手动递增（build-catalog.py bump），App 在验过的副本里取大的；nextKey 是换钥期间预告的下一把公钥（平时 null，见 README.md「换钥」）。",
+  "serial": 1,
+  "nextKey": null,
   "entries": [
     {
       "id": "alpine-3.22",
