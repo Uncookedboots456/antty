@@ -154,11 +154,62 @@ class HostRouterTest {
         assertSame(shizuku, open(router, Identity.SHELL).source)
     }
 
-    @Test fun preferredButUnavailableFallsBack() {
-        val shizuku = FakeSource("shizuku", setOf(Identity.SHELL), SourceStatus.Unavailable("shizuku_not_running"))
-        val root = FakeSource("root", setOf(Identity.ROOT, Identity.SHELL), SourceStatus.Available)
+    @Test fun preferredButUnavailableDoesNotFallBack() {
+        // 2026-12-19 用户定：选了具体来源就只用它。Shizuku 没在跑 → 69 用 Shizuku 自己的原因，root 一次也不连
+        val shizuku = object : PrivilegeSource by FakeSource("shizuku", setOf(Identity.SHELL), SourceStatus.Unavailable("shizuku_not_running")) {
+            override fun unavailableMessage(code: String, identity: Identity) = "start Shizuku ($code)"
+        }
+        val root = FakeSource("root", setOf(Identity.ROOT, Identity.SHELL), SourceStatus.Ready(0))
         val router = HostRouter(listOf(shizuku, root)).apply { preference = "shizuku" }
+        val e = expectFailure(router, Identity.SHELL)
+        assertEquals("shizuku_not_running", e.code)
+        assertEquals("start Shizuku (shizuku_not_running)", e.message)
+        assertEquals(0, root.connects)
+        // 预告和 AGENTS.md 一致：仍是 Shizuku，标明用不了
+        val p = router.preview(Identity.SHELL)!!
+        assertSame(shizuku, p.source)
+        assertFalse(p.available)
+        assertTrue(router.describeRoute(Identity.SHELL).startsWith("unavailable right now: shizuku is the only"))
+        assertTrue("only shizuku" in router.describe())
+        // auto：回退到 root 降权
+        router.preference = HostRouter.AUTO
+        val r = open(router, Identity.SHELL)
+        assertSame(root, r.source)
+        assertTrue(r.asShell)
+        assertTrue(router.preview(Identity.SHELL)!!.available)
+    }
+
+    @Test fun preferredConnectFailureDoesNotFallBack() {
+        val bad = FakeSource("a", setOf(Identity.SHELL), SourceStatus.Available, failWith = "a_down")
+        val good = FakeSource("b", setOf(Identity.SHELL), SourceStatus.Available, helperUid = 2000)
+        val router = HostRouter(listOf(bad, good)).apply { preference = "a" }
+        assertEquals("a_down", expectFailure(router, Identity.SHELL).code)
+        assertEquals(0, good.connects)
+        router.preference = HostRouter.AUTO
+        assertSame(good, open(router, Identity.SHELL).source)
+    }
+
+    @Test fun preferredSourceWithoutIdentityIs69() {
+        // adb 模式的 Shizuku 只给 SHELL：选了它以后 su 不回退到 root
+        val shizuku = FakeSource("shizuku", setOf(Identity.SHELL), SourceStatus.Ready(2000), helperUid = 2000)
+        val root = FakeSource("root", setOf(Identity.ROOT, Identity.SHELL), SourceStatus.Ready(0))
+        val router = HostRouter(listOf(shizuku, root)).apply { preference = "shizuku" }
+        assertEquals(HostRouter.LACKS_IDENTITY, expectFailure(router, Identity.ROOT).code)
+        assertEquals(0, root.connects)
+        assertFalse(router.preview(Identity.ROOT)!!.available)
+        assertTrue("cannot run commands as root" in router.describeRoute(Identity.ROOT))
+        // adb 照常走它，AGENTS.md 说明只有它
+        assertSame(shizuku, open(router, Identity.SHELL).source)
+        assertTrue(router.describeRoute(Identity.SHELL).endsWith("the only source allowed in antty settings"))
+    }
+
+    @Test fun unknownPreferredIdActsLikeAuto() {
+        // 设置里存的是 shizuku，但这个包没带 :priv-shizuku：设置页显示「自动」，路由也按自动
+        val root = FakeSource("root", setOf(Identity.ROOT, Identity.SHELL), SourceStatus.Available)
+        val router = HostRouter(listOf(root)).apply { preference = "shizuku" }
+        assertEquals(null, router.pinned())
         assertSame(root, open(router, Identity.SHELL).source)
+        assertTrue(router.preview(Identity.SHELL)!!.available)
     }
 
     @Test fun offMeansNothingRuns() {

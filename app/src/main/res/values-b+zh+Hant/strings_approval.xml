@@ -59,6 +59,7 @@
     <string name="approval_identity">%1$s · %2$s</string>
     <string name="approval_identity_downgraded">%1$s · %2$s · 經 root 降權</string>
     <string name="approval_identity_none">沒有可用的特權來源</string>
+    <string name="approval_identity_unavailable">%1$s · %2$s 無法使用</string>
     <string name="approval_sum_with_size">%1$s · %2$s</string>
     <string name="approval_sum_install">安裝 %1$s</string>
     <string name="approval_sum_uninstall">解除安裝 %1$s</string>

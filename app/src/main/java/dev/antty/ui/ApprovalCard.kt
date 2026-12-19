@@ -385,11 +385,13 @@ class ApprovalCard(
             }
         }
 
-        /** 身份行：「shell · Shizuku」「root · KernelSU」「shell · KernelSU · 经 root 降权」；没有能用的来源时说明一句。 */
+        /** 身份行：「shell · Shizuku」「root · KernelSU」「shell · KernelSU · 经 root 降权」「root · Shizuku 不可用」；没有能用的来源时说明一句。 */
         fun identityOf(context: Context, r: HostRouter.Preview?): String {
             if (r == null) return context.getString(R.string.approval_identity_none)
             val who = if (r.identity == Identity.ROOT) "root" else "shell"
             val name = r.source.label() ?: sourceName(context, r.source.id)
+            // 设置里选了这个来源、它现在用不了：不回退，批准后会是 69
+            if (!r.available) return context.getString(R.string.approval_identity_unavailable, who, name)
             return context.getString(if (r.downgraded == true) R.string.approval_identity_downgraded else R.string.approval_identity, who, name)
         }
 

@@ -59,6 +59,7 @@
     <string name="approval_identity">%1$s · %2$s</string>
     <string name="approval_identity_downgraded">%1$s · %2$s · via root</string>
     <string name="approval_identity_none">No privilege source available</string>
+    <string name="approval_identity_unavailable">%1$s · %2$s unavailable</string>
     <string name="approval_sum_with_size">%1$s · %2$s</string>
     <string name="approval_sum_install">Install %1$s</string>
     <string name="approval_sum_uninstall">Uninstall %1$s</string>

@@ -67,7 +67,7 @@
     <string name="bridge_prefer_title">特权来源</string>
     <string name="bridge_prefer_auto">自动</string>
     <string name="bridge_prefer_off">关闭</string>
-    <string name="bridge_prefer_note">关闭后 su 和 adb 都不可用</string>
+    <string name="bridge_prefer_note">选了来源就只用它，不换别的；关闭后 su 和 adb 都不可用</string>
     <string name="bridge_source_ids">%1$s · %2$s</string>
     <string name="bridge_sources_note">环境被攻破，这些授权也会被用上。</string>
     <string name="bridge_tag_prefix">前缀</string>

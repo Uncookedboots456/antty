@@ -68,7 +68,7 @@
     <string name="bridge_prefer_title">Privilege source</string>
     <string name="bridge_prefer_auto">Automatic</string>
     <string name="bridge_prefer_off">Off</string>
-    <string name="bridge_prefer_note">Off: su and adb are unavailable</string>
+    <string name="bridge_prefer_note">A chosen source is used alone, no fallback. Off: su and adb are unavailable</string>
     <string name="bridge_source_ids">%1$s · %2$s</string>
     <string name="bridge_sources_note">A compromised environment can use these grants.</string>
     <string name="bridge_tag_prefix">Prefix</string>

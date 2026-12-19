@@ -14,7 +14,7 @@ import kotlinx.serialization.json.Json
  * - [globalGrants]：已记住的全局授权（完整命令 → 记住的时间，毫秒）。会话授权跟着会话走，不落盘。
  * - [globalPrefixes]：全局前缀规则（`adb shell pm list packages` → 记住时间和是否只读，见 [dev.antty.bridge.PrefixRule]）。
  *   和精确的分开存：同一个字符串在这里是前缀，在 [globalGrants] 里只是一条命令。
- * - [preferredSource]：特权来源「优先使用」：[AUTO]、来源 id（`shizuku`、`root`…）或 [OFF]（关掉所有来源，su / adb 一律 69）。
+ * - [preferredSource]：特权来源「优先使用」：[AUTO]、来源 id（`shizuku`、`root`…，选了就只用它、不回退）或 [OFF]（关掉所有来源，su / adb 一律 69）。
  */
 @Serializable
 data class BridgeConfig(
