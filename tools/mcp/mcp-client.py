@@ -196,6 +196,11 @@ def main():
     tools = c.request("tools/list")["result"]["tools"]
     summary["tools"] = [t["name"] for t in tools]
     log("tools:", ", ".join(summary["tools"]))
+    if "bridge_info" not in summary["tools"] and not a.call:
+        # 别的 MCP 服务器（npx / uvx 起的）：只看握手和工具列表
+        c.close()
+        print(json.dumps(summary))
+        sys.exit(0)
     info = call(c, "bridge_info", {}).get("structuredContent", {})
     log("bridge_info:", json.dumps(info))
 
