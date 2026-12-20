@@ -34,14 +34,16 @@ class ApprovalNotifier(
     approvals: ApprovalCenter,
     visible: StateFlow<Boolean>,
     scope: CoroutineScope,
+    private val language: () -> String,
 ) {
     private val nm = context.getSystemService(NotificationManager::class.java)
     private val shown = mutableSetOf<Int>()
 
     init {
+        val localized = AppLocale.localized(context, language())
         nm.createNotificationChannel(
-            NotificationChannel(CHANNEL, AppLocale.localized(context).getString(R.string.approval_channel), NotificationManager.IMPORTANCE_HIGH).apply {
-                description = AppLocale.localized(context).getString(R.string.approval_channel_desc)
+            NotificationChannel(CHANNEL, localized.getString(R.string.approval_channel), NotificationManager.IMPORTANCE_HIGH).apply {
+                description = localized.getString(R.string.approval_channel_desc)
                 lockscreenVisibility = Notification.VISIBILITY_PRIVATE
             },
         )
@@ -61,7 +63,7 @@ class ApprovalNotifier(
     }
 
     private fun post(p: ApprovalCenter.Pending) {
-        val c = AppLocale.localized(context)
+        val c = AppLocale.localized(context, language())
         val title = when (p.target) {
             "su" -> c.getString(R.string.approval_notif_title_su)
             "adb" -> c.getString(R.string.approval_notif_title_adb)

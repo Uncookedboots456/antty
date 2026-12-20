@@ -138,6 +138,7 @@ class SettingsActivity : Activity() {
     /** 环境：导入 rootfs 选文件、备份建文件的请求码。 */
     internal val pickRootfsRequest = 42
     internal val backupRequest = 43
+    internal val exportDiagRequest = 44
 
     /** 环境详情页看的是哪个环境（id）。 */
     internal var selectedEnv: String? = null
@@ -664,6 +665,40 @@ class SettingsActivity : Activity() {
         if (requestCode == backupRequest) {
             if (resultCode == RESULT_OK) data?.data?.let { onBackupTarget(it) } else pendingBackup = null
         }
+        if (requestCode == exportDiagRequest && resultCode == RESULT_OK) {
+            data?.data?.let { uri ->
+                val report = dev.antty.diag.Diagnostics.buildReport(this, manager)
+                val ok = runCatching {
+                    contentResolver.openOutputStream(uri)?.use { it.write(report.toByteArray(Charsets.UTF_8)) } ?: error("no stream")
+                }.isSuccess
+                toast(getString(if (ok) R.string.home_diag_saved else R.string.home_diag_save_failed))
+            }
+        }
+    }
+
+    /** 弹出本地脱敏诊断报告操作框：复制或保存为文本文件（不申请存储权限、不联网）。 */
+    internal fun showDiagnosticReport() {
+        android.app.AlertDialog.Builder(this)
+            .setTitle(R.string.home_diag_title)
+            .setMessage(R.string.home_diag_desc)
+            .setPositiveButton(R.string.home_diag_save) { _, _ ->
+                val version = runCatching { packageManager.getPackageInfo(packageName, 0).versionName ?: "unknown" }.getOrDefault("unknown")
+                val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TITLE, dev.antty.diag.Diagnostics.suggestedFileName(version))
+                }
+                runCatching { startActivityForResult(intent, exportDiagRequest) }
+                    .onFailure { toast(getString(R.string.home_diag_save_failed)) }
+            }
+            .setNeutralButton(R.string.home_diag_copy) { _, _ ->
+                val report = dev.antty.diag.Diagnostics.buildReport(this, manager)
+                val cm = getSystemService(android.content.ClipboardManager::class.java)
+                cm?.setPrimaryClip(android.content.ClipData.newPlainText("antty diagnostic report", report))
+                toast(getString(R.string.home_diag_copied))
+            }
+            .setNegativeButton(R.string.common_cancel, null)
+            .show()
     }
 
     companion object {

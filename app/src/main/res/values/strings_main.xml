@@ -26,4 +26,8 @@
     <string name="main_tab_running">running</string>
     <string name="main_list_sep">", "</string>
     <string name="main_select_all">Select all</string>
+    <string name="main_diag_crash_title">Last launch crashed</string>
+    <string name="main_diag_boot_title">Last launch did not finish</string>
+    <string name="main_diag_msg">antty recorded diagnostic details locally (no command history, tokens, or environment files). You can copy or save the report to share in an issue.</string>
+    <string name="main_diag_continue">Continue</string>
 </resources>

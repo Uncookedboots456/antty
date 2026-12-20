@@ -26,4 +26,8 @@
     <string name="main_tab_running">运行中</string>
     <string name="main_list_sep">，</string>
     <string name="main_select_all">全选</string>
+    <string name="main_diag_crash_title">上次启动发生崩溃</string>
+    <string name="main_diag_boot_title">上次启动未正常完成</string>
+    <string name="main_diag_msg">antty 已在本地记录脱敏诊断信息（不含命令历史、令牌或环境内文件）。你可以复制或保存报告，方便反馈问题。</string>
+    <string name="main_diag_continue">继续</string>
 </resources>

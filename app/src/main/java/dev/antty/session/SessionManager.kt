@@ -82,7 +82,7 @@ class SessionManager private constructor(context: Context) {
                 c.globalPrefixes.mapNotNull { (key, g) -> dev.antty.bridge.PrefixRule.parse(key, g.readOnly) },
             )
         }
-        ApprovalNotifier(appContext, approvals, visible, scope)
+        ApprovalNotifier(appContext, approvals, visible, scope) { settings.settings.value.appearance.language }
 
         scope.launch { settings.settings.map { it.appearance }.distinctUntilChanged().collect { Palette.apply(it) } }
         // 界面语言：API 33+ 交给系统 LocaleManager；AGENTS.md 开头的「User language」跟着改
@@ -620,6 +620,7 @@ class SessionManager private constructor(context: Context) {
 
     companion object {
         @Volatile private var instance: SessionManager? = null
+        private val initializing = ThreadLocal<Boolean>()
 
         private const val COMPAT_ASSET = "compat.json"
         private const val DISTROS_ASSET = "distros.json"
@@ -632,7 +633,16 @@ class SessionManager private constructor(context: Context) {
         const val OPEN_CONFIG_COMMAND = "\${EDITOR:-\$(command -v vi || command -v nano || echo vi)} ${SettingsStore.ENV_CONFIG_PATH}"
 
         fun get(context: Context): SessionManager =
-            instance ?: synchronized(this) { instance ?: SessionManager(context).also { instance = it } }
+            instance ?: synchronized(this) {
+                instance?.let { return@synchronized it }
+                check(initializing.get() != true) { "SessionManager re-entrant initialization" }
+                initializing.set(true)
+                try {
+                    SessionManager(context).also { instance = it }
+                } finally {
+                    initializing.remove()
+                }
+            }
     }
 }
 

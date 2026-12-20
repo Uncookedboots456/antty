@@ -84,4 +84,12 @@
     <plurals name="home_rows">
         <item quantity="other">%d 行</item>
     </plurals>
+    <string name="home_row_diag">匯出診斷報告</string>
+    <string name="home_diag_title">診斷報告</string>
+    <string name="home_diag_desc">包含機型、系統版本、GLES 版本、終端引擎、特權來源狀態及最近一次當機堆疊（如有）。不包含指令歷史、權杖或環境內檔案。</string>
+    <string name="home_diag_save">儲存為檔案</string>
+    <string name="home_diag_copy">複製</string>
+    <string name="home_diag_copied">診斷報告已複製</string>
+    <string name="home_diag_saved">診斷報告已儲存</string>
+    <string name="home_diag_save_failed">儲存診斷報告失敗</string>
 </resources>

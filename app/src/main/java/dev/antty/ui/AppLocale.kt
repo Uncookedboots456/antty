@@ -43,7 +43,12 @@ object AppLocale {
     fun wrap(base: Context): Context {
         if (Build.VERSION.SDK_INT >= 33) return base
         val setting = SessionManager.get(base.applicationContext ?: base).settings.settings.value.appearance.language
-        if (setting == "system") return base
+        return wrap(base, setting)
+    }
+
+    /** 纯包装：显式传入语言设置，不反向读取 [SessionManager]（避免构造期递归）。 */
+    fun wrap(base: Context, setting: String): Context {
+        if (Build.VERSION.SDK_INT >= 33 || setting == "system") return base
         val tag = resolveTag(setting, Locale.getDefault())
         val locale = Locale.forLanguageTag(tag)
         val config = Configuration(base.resources.configuration)
@@ -60,8 +65,11 @@ object AppLocale {
         if (lm.applicationLocales != list) lm.applicationLocales = list
     }
 
-    /** 给 Service、通知等非界面代码取字符串用：`AppLocale.localized(ctx).getString(R.string.x)`。 */
-    fun localized(context: Context): Context = wrap(context.applicationContext)
+    /** 给 Service、通知等非界面代码取字符串用：`AppLocale.localized(ctx, lang).getString(R.string.x)`。 */
+    fun localized(context: Context, setting: String): Context = wrap(context.applicationContext ?: context, setting)
+
+    /** 给已有 [SessionManager] 的非界面代码用；不要在 [SessionManager] 构造期调用。 */
+    fun localized(context: Context): Context = wrap(context.applicationContext ?: context)
 
     private fun systemLocale(context: Context): Locale =
         // 系统语言：API 33+ 的资源配置已含应用语言，所以取系统配置

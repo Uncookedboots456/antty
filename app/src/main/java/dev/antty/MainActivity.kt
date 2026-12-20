@@ -169,6 +169,10 @@ class MainActivity : Activity() {
     private val boundEngineEntries = java.util.IdentityHashMap<SessionManager.Entry, Pair<() -> Unit, (Int) -> Unit>>()
     /** 「运行中」动画的帧回调是否已经排上。 */
     private var tickerPosted = false
+    /** 上次冷启动留下的异常（崩溃或未正常完成），首次进入 onResume 时提示一次。 */
+    private var startupIssue: dev.antty.diag.Diagnostics.Issue? = null
+    private var startupIssueShown = false
+    private val exportDiagRequest = 109
 
     override fun attachBaseContext(newBase: android.content.Context) {
         super.attachBaseContext(dev.antty.ui.AppLocale.wrap(newBase))
@@ -176,6 +180,10 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) {
+            startupIssue = dev.antty.diag.Diagnostics.pendingIssue(this)
+            dev.antty.diag.Diagnostics.markBootStarted(this)
+        }
         manager = SessionManager.get(this)
         metrics = LayoutMetrics.from(this)
         val settings = manager.settings.settings.value
@@ -191,6 +199,8 @@ class MainActivity : Activity() {
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
 
         setContentView(buildLayout())
+        // 首帧投递到窗口后清除启动标记；如果前面卡死/崩溃，下次冷启动能识别并提示导出报告
+        window.decorView.post { if (!isFinishing && !isDestroyed) dev.antty.diag.Diagnostics.markBootCompleted(this) }
         applySystemBars()
         engineView.setSelectionColor(Palette.ACCENT)
         engineView.allowSystemIme = !blockIme
@@ -380,7 +390,10 @@ class MainActivity : Activity() {
         // 新引擎视图（SurfaceView，与经典 TerminalView 并存，按当前会话切换显示）
         engineView = EngineView(context) { newRasterizer() }.apply {
             visibility = View.GONE
-            onError = { Toast.makeText(this@MainActivity, getString(R.string.main_toast_engine_init_failed, it), Toast.LENGTH_LONG).show() }
+            onError = {
+                dev.antty.diag.Diagnostics.recordEngineError(it)
+                Toast.makeText(this@MainActivity, getString(R.string.main_toast_engine_init_failed, it), Toast.LENGTH_LONG).show()
+            }
             onTap = {
                 if (composeBar.visibility == View.VISIBLE) setCompose(false)
                 showSystemIme()
@@ -700,8 +713,8 @@ class MainActivity : Activity() {
     }
 
     private fun onSessionFinishedUi() {
-        // 重置环境时是我们自己关的会话，不退出主屏
-        if (resetting) return
+        // 重置环境时是我们自己关的会话；有启动异常弹窗待处理时也先留着主屏，避免把诊断提示一起关掉
+        if (resetting || startupIssue != null) return
         val next = manager.sessions.firstOrNull()
         if (next == null) {
             engineView.attach(0L)
@@ -1674,6 +1687,70 @@ class MainActivity : Activity() {
         // 回到前台才闪烁（设置里关了闪烁时光标常亮）
         cursorView.active = true
         if (card.visibility != View.VISIBLE) restoreTerminalFocus()
+        maybeShowStartupIssue()
+    }
+
+    private fun maybeShowStartupIssue() {
+        val issue = startupIssue ?: return
+        if (startupIssueShown || isFinishing || isDestroyed) return
+        startupIssueShown = true
+        val title = getString(
+            if (issue == dev.antty.diag.Diagnostics.Issue.CRASH) R.string.main_diag_crash_title
+            else R.string.main_diag_boot_title
+        )
+        android.app.AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage(getString(R.string.main_diag_msg))
+            .setPositiveButton(R.string.home_diag_save) { _, _ -> launchSaveDiagnostic() }
+            .setNeutralButton(R.string.home_diag_copy) { _, _ ->
+                copyDiagnosticReport(issue == dev.antty.diag.Diagnostics.Issue.BOOT_INCOMPLETE)
+                clearStartupIssue()
+            }
+            .setNegativeButton(R.string.main_diag_continue) { _, _ -> clearStartupIssue() }
+            .setOnCancelListener { clearStartupIssue() }
+            .show()
+    }
+
+    private fun clearStartupIssue() {
+        startupIssue = null
+        dev.antty.diag.Diagnostics.clearPendingIssue(this)
+    }
+
+    private fun copyDiagnosticReport(bootIncomplete: Boolean) {
+        val report = dev.antty.diag.Diagnostics.buildReport(this, if (::manager.isInitialized) manager else null, bootIncomplete)
+        getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("antty diagnostic report", report))
+        Toast.makeText(this, getString(R.string.home_diag_copied), Toast.LENGTH_SHORT).show()
+    }
+
+    private fun launchSaveDiagnostic() {
+        val version = runCatching { packageManager.getPackageInfo(packageName, 0).versionName ?: "unknown" }.getOrDefault("unknown")
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TITLE, dev.antty.diag.Diagnostics.suggestedFileName(version))
+        }
+        runCatching { startActivityForResult(intent, exportDiagRequest) }
+            .onFailure {
+                Toast.makeText(this, getString(R.string.home_diag_save_failed), Toast.LENGTH_LONG).show()
+                clearStartupIssue()
+            }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != exportDiagRequest) return
+        val bootIncomplete = startupIssue == dev.antty.diag.Diagnostics.Issue.BOOT_INCOMPLETE
+        val uri = data?.data
+        if (resultCode == RESULT_OK && uri != null) {
+            val report = dev.antty.diag.Diagnostics.buildReport(this, if (::manager.isInitialized) manager else null, bootIncomplete)
+            val ok = runCatching {
+                contentResolver.openOutputStream(uri)?.use { it.write(report.toByteArray(Charsets.UTF_8)) } ?: error("no stream")
+            }.isSuccess
+            Toast.makeText(this, getString(if (ok) R.string.home_diag_saved else R.string.home_diag_save_failed), Toast.LENGTH_LONG).show()
+            if (ok) clearStartupIssue()
+        } else {
+            clearStartupIssue()
+        }
     }
 
     private fun clearTransientKeyStates() {

@@ -64,6 +64,7 @@ internal fun SettingsActivity.buildHome(body: LinearLayout) {
         addRow(g, r(R.string.home_row_bridge, Icon.Kind.SHIELD, "su · adb") { push(Screen.BRIDGE) })
         addRow(g, r(R.string.home_row_repair, Icon.Kind.PULSE, trailing = repairStatusTag()) { push(Screen.REPAIR) })
         addRow(g, r(R.string.home_row_config, Icon.Kind.FILE) { openConfig() })
+        addRow(g, r(R.string.home_row_diag, Icon.Kind.INFO) { showDiagnosticReport() })
     }
 }
 
@@ -219,6 +220,7 @@ private val ENTRIES = listOf(
     Entry(R.string.home_row_config, intArrayOf(R.string.home_sec_system), "settings.json config 配置 設定檔") { openConfig() },
     Entry(R.string.home_row_repair, intArrayOf(R.string.home_sec_system), "dpkg apt 损坏 損壞 修复 修復 检查 檢查 体检 status status-old dpkg-tmp 重装 reinstall configure doctor repair",
         action = go(Screen.REPAIR)),
+    Entry(R.string.home_row_diag, intArrayOf(R.string.home_sec_system), "crash 崩溃 崩潰 log 日志 日誌 report 诊断 診斷 export 导出 匯出") { showDiagnosticReport() },
 )
 
 /** 当前语言在前，再加另外两种界面语言的 Context（只用来取字符串）。 */
