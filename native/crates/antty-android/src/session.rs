@@ -601,9 +601,12 @@ impl SshEvents {
 impl antty_ssh::Events for SshEvents {
     fn host_key(&mut self, key: &antty_ssh::HostKey) -> bool {
         let s = self.shared();
-        let Some(env) = self.env() else { return false };
+        // 这个回调在 tokio 的阻塞线程上（不是连接线程），不能用 self.env()：它的 attached 记的是连接线程。
+        // 这里自己挂、用完自己摘（阻塞线程会被复用，也可能先退出）
+        let attached_here = jni_util::current_env().is_none();
+        let Some(env) = jni_util::attach_daemon() else { return false };
         // SAFETY: 当前线程挂在 JVM 上；onHostKey(String,String,String)Z
-        unsafe {
+        let ok = unsafe {
             let a = jni_util::to_jstring(env, &key.algorithm);
             let f = jni_util::to_jstring(env, &key.fingerprint);
             let o = jni_util::to_jstring(env, &key.openssh);
@@ -612,7 +615,13 @@ impl antty_ssh::Events for SshEvents {
             jni_util::delete_local(env, f);
             jni_util::delete_local(env, o);
             ok
+        };
+        // Shared 里有 GlobalRef，最后一份引用在这里放掉的话析构要在挂着的时候
+        drop(s);
+        if attached_here {
+            jni_util::detach();
         }
+        ok
     }
 
     fn output(&mut self, data: &[u8]) {

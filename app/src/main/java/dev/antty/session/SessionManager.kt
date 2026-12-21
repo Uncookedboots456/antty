@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import java.io.File
@@ -407,6 +408,9 @@ class SessionManager private constructor(context: Context) {
         /** SSH 会话失败的原因（`failed:<机器码>:<细节>`），会话结束后读 */
         @Volatile var exitReason: String? = null
 
+        /** 用户自己关的（[closeEngine]）：结束时不报失败 */
+        @Volatile internal var closedByUser = false
+
         val isNewEngine: Boolean get() = session == null
 
         private val handleLock = Any()
@@ -554,21 +558,48 @@ class SessionManager private constructor(context: Context) {
         dev.antty.ssh.SshStore(java.io.File(appContext.filesDir, "private/ssh"), dev.antty.ssh.KeystoreCipher())
     }
 
-    /** 服务器的主机公钥是新的或变了，要人确认。[respond] 只调一次（任何线程） */
+    /** 服务器的主机公钥是新的或变了，要人确认。[respond] 只有第一次算数（任何线程） */
     class HostKeyRequest(
+        /** 哪个会话在等（[Entry.id]） */
+        val entryId: String,
         val host: dev.antty.ssh.SshHost,
         val status: dev.antty.ssh.HostKeyStatus,
         val algorithm: String,
         val fingerprint: String,
-        val respond: (Boolean) -> Unit,
-    )
+        private val onAnswer: (Boolean) -> Unit,
+    ) {
+        private val done = java.util.concurrent.atomic.AtomicBoolean(false)
 
-    /** 主屏在前台时设置：把主机公钥确认交给它显示。没有人接时一律不信任。 */
-    @Volatile var hostKeyPrompt: ((HostKeyRequest) -> Unit)? = null
+        /** 已经答过（含超时、会话关闭时按拒绝答掉） */
+        val answered: Boolean get() = done.get()
+
+        fun respond(ok: Boolean) {
+            if (done.compareAndSet(false, true)) onAnswer(ok)
+        }
+    }
+
+    /**
+     * 等人确认的主机公钥。请求放在这里而不是直接交给某个界面：界面重建（换主题、换语言、被系统回收）后新界面接着显示，
+     * 不会因为对话框跟着旧界面没了就白等到超时。答了、超时、会话被关掉时移出。
+     */
+    private val _hostKeyRequests = MutableStateFlow<List<HostKeyRequest>>(emptyList())
+    val hostKeyRequests: StateFlow<List<HostKeyRequest>> = _hostKeyRequests.asStateFlow()
+
+    /**
+     * 失败了、用户还没看过的 SSH 会话。用户关掉失败框（[ackSshFailure]）才移出：界面不在时断线、
+     * 或者框弹出来之后界面重建了，新界面接着报。最多留几条，最新的在后。
+     */
+    private val sshFailures = mutableListOf<Entry>()
+
+    /** 最新一条用户还没看过的失败 */
+    fun pendingSshFailure(): Entry? = synchronized(sshFailures) { sshFailures.lastOrNull() }
+
+    /** 用户看过了 */
+    fun ackSshFailure(entry: Entry): Unit = synchronized(sshFailures) { sshFailures.remove(entry) }
 
     /**
      * 开一个 SSH 会话（新引擎）。[password] 给密码登录用；主机配了密钥时用密钥（Keystore 解开，只在内存里交给 native）。
-     * 主机公钥：已知且一致直接连；新的或变了交给 [hostKeyPrompt]，等人决定（最多 [HOST_KEY_WAIT_S] 秒），信任了才记住。
+     * 主机公钥：已知且一致直接连；新的或变了放进 [hostKeyRequests] 由主屏显示，等人决定（最多 [HOST_KEY_WAIT_S] 秒），信任了才记住。
      * [cols] / [rows] 是界面上终端现在的大小（远端第一屏的欢迎词按它排版，免得接上界面后再折行）。
      * 返回 null 表示没开起来（私钥解不开、native 失败）。
      */
@@ -594,19 +625,25 @@ class SessionManager private constructor(context: Context) {
                 override fun onHostKey(algorithm: String, fingerprint: String, openssh: String): Boolean {
                     val status = ssh.check(host.host, host.port, openssh)
                     if (status == dev.antty.ssh.HostKeyStatus.KNOWN) return true
-                    val prompt = hostKeyPrompt ?: return false
+                    if (entry.closedByUser) return false
                     val latch = java.util.concurrent.CountDownLatch(1)
                     val answer = java.util.concurrent.atomic.AtomicBoolean(false)
-                    val once = java.util.concurrent.atomic.AtomicBoolean(false)
-                    prompt(HostKeyRequest(host, status, algorithm, fingerprint) { ok ->
-                        if (once.compareAndSet(false, true)) {
-                            answer.set(ok)
-                            latch.countDown()
-                        }
-                    })
-                    if (!latch.await(HOST_KEY_WAIT_S, java.util.concurrent.TimeUnit.SECONDS)) return false
-                    if (answer.get()) ssh.trust(host.host, host.port, algorithm, fingerprint, openssh)
-                    return answer.get()
+                    val req = HostKeyRequest(entry.id, host, status, algorithm, fingerprint) { ok ->
+                        answer.set(ok)
+                        latch.countDown()
+                    }
+                    _hostKeyRequests.update { it + req }
+                    // 登记之后再看一次：和 closeEngine 撞上时不白等
+                    if (entry.closedByUser) req.respond(false)
+                    val answered = try {
+                        latch.await(HOST_KEY_WAIT_S, java.util.concurrent.TimeUnit.SECONDS)
+                    } finally {
+                        req.respond(false)
+                        _hostKeyRequests.update { it - req }
+                    }
+                    if (!answered || !answer.get() || entry.closedByUser) return false
+                    ssh.trust(host.host, host.port, algorithm, fingerprint, openssh)
+                    return true
                 }
             },
         )
@@ -637,14 +674,32 @@ class SessionManager private constructor(context: Context) {
         return token
     }
 
-    /** 主动关闭一个新引擎会话：发 SIGHUP → 1 秒后 SIGKILL，随后在 onExit 清理并通知界面。 */
+    /**
+     * 主动关闭一个新引擎会话：发 SIGHUP → 1 秒后 SIGKILL，随后在 onExit 清理并通知界面。
+     * SSH 会话：断开连接；还在等人确认主机公钥的话按拒绝答掉（连接线程要等确认回调返回才能收尾）。
+     */
     fun closeEngine(entry: Entry) {
+        entry.closedByUser = true
         val sent = entry.withEngineHandle { NativeEngine.sessionClose(it); true } ?: false
+        // 先发关闭再答掉确认：连接线程先看到关闭，报的是「关了」而不是「不信任主机」
+        cancelHostKeys(entry)
         if (!sent) finishEngine(entry, -1)
     }
 
+    private fun cancelHostKeys(entry: Entry) {
+        _hostKeyRequests.value.filter { it.entryId == entry.id }.forEach { it.respond(false) }
+    }
+
     private fun finishEngine(entry: Entry, code: Int) {
-        if (entry.sshHostId != null) entry.exitReason = entry.withEngineHandle { NativeEngine.sessionExitReason(it) }
+        if (entry.sshHostId != null) {
+            entry.exitReason = entry.withEngineHandle { NativeEngine.sessionExitReason(it) }
+            cancelHostKeys(entry)
+            // 界面可能不在（被系统回收、没在前台）：失败先记下，由主屏的 showNextSshFailure 报
+            if (entry.exitReason != null && !entry.closedByUser) synchronized(sshFailures) {
+                sshFailures += entry
+                while (sshFailures.size > MAX_SSH_FAILURES) sshFailures.removeAt(0)
+            }
+        }
         val removed = synchronized(_sessions) { _sessions.remove(entry) }
         bridge.closeSession(entry.id)
         entry.releaseOwnerHandle()
@@ -684,7 +739,9 @@ class SessionManager private constructor(context: Context) {
             if (classic != null) {
                 runCatching { classic.finishIfRunning() }
             } else {
+                it.closedByUser = true
                 it.withEngineHandle { h -> NativeEngine.sessionClose(h) }
+                cancelHostKeys(it)
                 it.releaseOwnerHandle()
             }
             bridge.closeSession(it.id)
@@ -704,6 +761,9 @@ class SessionManager private constructor(context: Context) {
 
         /** 等人确认 SSH 主机公钥的最长时间（秒），超时算不信任 */
         private const val HOST_KEY_WAIT_S = 120L
+
+        /** 最多留几条没报过的 SSH 失败 */
+        private const val MAX_SSH_FAILURES = 4
 
         private const val COMPAT_ASSET = "compat.json"
         private const val DISTROS_ASSET = "distros.json"

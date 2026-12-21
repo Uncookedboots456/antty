@@ -138,6 +138,17 @@ class MainActivity : Activity() {
     private var sysInsetRight = 0
     private var sysInsetBottom = 0
     private var closeDialog: android.app.Dialog? = null
+
+    /** 被别的对话框顶掉、或界面销毁时收起的对话框：不算用户取消（关闭监听是异步的，所以按对话框记） */
+    private val quietDialogs = HashSet<android.app.Dialog>()
+
+    /** 正在显示的 SSH 失败和它的对话框 */
+    private var shownFailure: SessionManager.Entry? = null
+    private var failureDialog: android.app.Dialog? = null
+
+    /** 正在显示的主机公钥确认和它的对话框 */
+    private var shownHostKey: SessionManager.HostKeyRequest? = null
+    private var hostKeyDialog: android.app.Dialog? = null
     private val sessionClient = SessionClient()
     private var current: SessionManager.Entry? = null
     private var fontPx = 0
@@ -205,7 +216,6 @@ class MainActivity : Activity() {
             dev.antty.diag.Diagnostics.markBootStarted(this)
         }
         manager = SessionManager.get(this)
-        manager.hostKeyPrompt = hostKeyPrompt
         metrics = LayoutMetrics.from(this)
         val settings = manager.settings.settings.value
         // SessionManager 在后台协程里更新配色，这里先按最新的设置同步一次（相同时什么也不做）
@@ -250,6 +260,7 @@ class MainActivity : Activity() {
         ui.launch { prepareAndAttach() }
         ui.launch { manager.settings.settings.collect { applySettings(it) } }
         ui.launch { manager.approvals.pending.collect { showApprovals(it) } }
+        ui.launch { manager.hostKeyRequests.collect { syncHostKeys(it) } }
         // 环境检查发现问题：这次启动提醒一次
         ui.launch {
             manager.envCheck.collect { c ->
@@ -921,7 +932,7 @@ class MainActivity : Activity() {
                 boundEngineEntries.remove(entry)
                 if (!isDestroyed) {
                     onSessionFinishedUi()
-                    entry.exitReason?.let { showSshFailure(entry, it) }
+                    showNextSshFailure()
                 }
             }
         }
@@ -1141,8 +1152,10 @@ class MainActivity : Activity() {
     private fun showDialog(
         title: String, body: String, mono: Boolean, vararg buttons: DialogButton,
         lead: String? = null, extra: View? = null, onCancel: (() -> Unit)? = null,
+        /** 对话框关了（参数：是不是静默收起的，见 [dismissQuietly]） */
+        onDismissed: ((quiet: Boolean) -> Unit)? = null,
     ): android.app.Dialog {
-        closeDialog?.dismiss()
+        closeDialog?.let { dismissQuietly(it) }
         val dialog = android.app.Dialog(this, android.R.style.Theme_DeviceDefault_Dialog_NoActionBar)
         var decided = false
         fun button(b: DialogButton) = TextView(this).apply {
@@ -1211,8 +1224,14 @@ class MainActivity : Activity() {
         dialog.setCanceledOnTouchOutside(true)
         dialog.setOnDismissListener {
             if (closeDialog === dialog) closeDialog = null
+            val quiet = quietDialogs.remove(dialog)
+            onDismissed?.invoke(quiet)
+            if (quiet) return@setOnDismissListener
             if (!decided) onCancel?.invoke()
             restoreTerminalFocus()
+            // 被这个顶掉过的主机公钥确认、SSH 失败：这个关了再接着报（点按钮已经开了新对话框时不抢）
+            if (closeDialog == null) showNextHostKey()
+            if (closeDialog == null) showNextSshFailure()
         }
         dialog.window?.apply {
             setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
@@ -1279,12 +1298,46 @@ class MainActivity : Activity() {
         show(entry)
     }
 
-    /** 主机公钥要人确认（连接线程在等）：新的用主按钮，变了的用危险色。关掉对话框算拒绝。 */
+    /** 收起对话框，不算用户取消（被别的对话框顶掉、请求已经不用答了、界面要销毁） */
+    private fun dismissQuietly(dialog: android.app.Dialog) {
+        // 已经在关（用户点了按钮，关闭回调还没到）：照常走完，不改成静默
+        if (dialog.isShowing) quietDialogs += dialog
+        if (dialog === hostKeyDialog) {
+            hostKeyDialog = null
+            shownHostKey = null
+        }
+        if (dialog === failureDialog) {
+            failureDialog = null
+            shownFailure = null
+        }
+        dialog.dismiss()
+    }
+
+    /** 等确认的主机公钥变了：答过 / 超时 / 会话关了的收起，还有没问的就问 */
+    private fun syncHostKeys(list: List<SessionManager.HostKeyRequest>) {
+        val shown = shownHostKey
+        if (shown != null && (shown.answered || shown !in list)) {
+            hostKeyDialog?.let { dismissQuietly(it) }
+            shownHostKey = null
+        }
+        showNextHostKey()
+    }
+
+    private fun showNextHostKey() {
+        if (isFinishing || isDestroyed || shownHostKey != null) return
+        val req = manager.hostKeyRequests.value.firstOrNull { !it.answered } ?: return
+        showHostKeyPrompt(req)
+    }
+
+    /**
+     * 主机公钥要人确认（连接线程在等）：新的用主按钮，变了的用危险色。用户关掉对话框算拒绝；
+     * 被别的对话框顶掉、界面重建时不算，请求还在 [SessionManager.hostKeyRequests] 里，之后接着问。
+     */
     private fun showHostKeyPrompt(req: SessionManager.HostKeyRequest) {
-        if (isFinishing || isDestroyed) { req.respond(false); return }
         val changed = req.status == dev.antty.ssh.HostKeyStatus.CHANGED
         val addr = req.host.address
-        showDialog(
+        var self: android.app.Dialog? = null
+        self = showDialog(
             getString(if (changed) R.string.ssh_hostkey_changed_title else R.string.ssh_hostkey_new_title, addr),
             "${req.algorithm}\n${req.fingerprint}", mono = true,
             DialogButton(getString(R.string.common_deny), DialogStyle.NEUTRAL) { req.respond(false) },
@@ -1292,10 +1345,29 @@ class MainActivity : Activity() {
                 if (changed) DialogStyle.DANGER else DialogStyle.PRIMARY) { req.respond(true) },
             lead = getString(if (changed) R.string.ssh_hostkey_changed_lead else R.string.ssh_hostkey_new_lead),
             onCancel = { req.respond(false) },
+            // 按对话框比：同一个请求被顶掉后重新弹出时，旧对话框迟到的关闭回调不清掉新的
+            onDismissed = { _ ->
+                if (hostKeyDialog === self) {
+                    shownHostKey = null
+                    hostKeyDialog = null
+                }
+            },
         )
+        // showDialog 顶掉旧对话框时会清掉这两个，所以放在它后面
+        hostKeyDialog = self
+        shownHostKey = req
     }
 
-    /** SSH 会话失败：按机器码给一句话，细节（英文）放在下面 */
+    /** 报最新一条用户还没看过的 SSH 失败（已经在报就不动） */
+    private fun showNextSshFailure() {
+        if (isFinishing || isDestroyed || shownFailure != null) return
+        val entry = manager.pendingSshFailure() ?: return
+        val reason = entry.exitReason ?: return manager.ackSshFailure(entry)
+        shownFailure = entry
+        showSshFailure(entry, reason)
+    }
+
+    /** SSH 会话失败：按机器码给一句话，细节（英文）放在下面。用户关掉才算看过，静默收起（界面重建、被顶掉）的之后再报 */
     private fun showSshFailure(entry: SessionManager.Entry, reason: String) {
         val parts = reason.split(":", limit = 3)
         val msg = when (parts.getOrNull(1)) {
@@ -1304,10 +1376,19 @@ class MainActivity : Activity() {
             "auth" -> R.string.ssh_fail_auth
             else -> R.string.ssh_fail_session
         }
-        showDialog(getString(R.string.ssh_failed_title), parts.getOrNull(2).orEmpty(), mono = true,
+        var self: android.app.Dialog? = null
+        self = showDialog(getString(R.string.ssh_failed_title), parts.getOrNull(2).orEmpty(), mono = true,
             DialogButton(getString(R.string.common_close), DialogStyle.NEUTRAL) {},
             DialogButton(getString(R.string.common_retry), DialogStyle.PRIMARY) { entry.sshHostId?.let { connectSsh(it) } },
-            lead = getString(msg))
+            lead = getString(msg),
+            onDismissed = { quiet ->
+                if (failureDialog === self) {
+                    failureDialog = null
+                    shownFailure = null
+                }
+                if (!quiet) manager.ackSshFailure(entry)
+            })
+        failureDialog = self
     }
 
     private fun approvalCardHostWidth(): Int =
@@ -2086,6 +2167,8 @@ class MainActivity : Activity() {
         if (showingEmpty) buildEmpty()
         if (card.visibility != View.VISIBLE) restoreTerminalFocus()
         maybeShowStartupIssue()
+        // 界面不在时断开的 SSH 会话、框弹出后界面重建过的：回来接着报
+        showNextSshFailure()
     }
 
     private fun maybeShowStartupIssue() {
@@ -2185,11 +2268,9 @@ class MainActivity : Activity() {
         super.onStop()
     }
 
-    /** 交给 SessionManager 的主机公钥确认（任何线程调，转到界面线程） */
-    private val hostKeyPrompt: (SessionManager.HostKeyRequest) -> Unit = { req -> runOnUiThread { showHostKeyPrompt(req) } }
-
     override fun onDestroy() {
-        if (manager.hostKeyPrompt === hostKeyPrompt) manager.hostKeyPrompt = null
+        // 对话框跟着界面收起，不算拒绝：等确认的主机公钥由重建后的界面接着问
+        closeDialog?.let { dismissQuietly(it) }
         ui.cancel()
         getSystemService(InputManager::class.java)?.unregisterInputDeviceListener(inputDeviceListener)
         // 解绑新引擎会话上指向本界面的回调，避免会话后台继续运行时泄漏旧 Activity

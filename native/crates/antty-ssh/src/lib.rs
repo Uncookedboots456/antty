@@ -6,6 +6,7 @@
 //! 首版只做交互式终端：密码（含 keyboard-interactive 里的密码提示）和公钥登录、主机公钥确认；
 //! 端口转发、ProxyJump、agent 转发以后再说。
 
+use std::future::Future;
 use std::io::{self, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -85,7 +86,9 @@ impl Failure {
 
 /// 连接线程上的回调
 pub trait Events: Send + 'static {
-    /// 服务器给出主机公钥：返回是否信任（可以阻塞等用户决定）
+    /// 服务器给出主机公钥：返回是否信任（可以阻塞等用户决定）。
+    /// 在 tokio 的阻塞线程上调用，等的时候连接照样收命令；但 [`Conn::close`] 之后 [`Events::closed`] 要等它返回，
+    /// 所以调用方关连接时要让它尽快返回（见 App 的 `SessionManager.closeEngine`）。
     fn host_key(&mut self, key: &HostKey) -> bool;
     /// 远端输出（stdout 和 stderr 都在这里）
     fn output(&mut self, data: &[u8]);
@@ -169,7 +172,8 @@ pub fn connect<E: Events>(cfg: Config, events: E) -> io::Result<Conn> {
     std::thread::Builder::new().name(THREAD_NAME.into()).spawn(move || {
         let events = Arc::new(Mutex::new(events));
         let ev = events.clone();
-        let end = guard(move || match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+        // 阻塞线程（等用户确认主机公钥）也用这个名字：panic 钩子按名字认 SSH 线程
+        let end = guard(move || match tokio::runtime::Builder::new_current_thread().enable_all().thread_name(THREAD_NAME).build() {
             Ok(rt) => rt.block_on(run(cfg, ev, rx)),
             Err(e) => End::Failed(Failure::Connect, e.to_string()),
         });
@@ -198,7 +202,18 @@ impl<E: Events> client::Handler for Client<E> {
             self.rejected.store(true, Ordering::Release);
             return Ok(false);
         };
-        let ok = self.events.lock().unwrap().host_key(&host);
+        // 等用户决定可能要好一会儿：放到阻塞线程上，连接线程照样收「关闭」（见 run 里的 watching）
+        let events = self.events.clone();
+        let ok = match tokio::task::spawn_blocking(move || events.lock().unwrap_or_else(|e| e.into_inner()).host_key(&host)).await {
+            Ok(ok) => ok,
+            Err(e) => {
+                if e.is_panic() {
+                    // 阻塞线程上的 panic 记在那个线程上，这里（连接线程）补记一次，guard 才报得出来
+                    record_panic("host key callback panicked");
+                }
+                false
+            }
+        };
         if !ok {
             self.rejected.store(true, Ordering::Release);
         }
@@ -217,8 +232,54 @@ fn host_key_of(key: &ssh_key::PublicKey) -> Option<HostKey> {
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 /// 等用户确认主机公钥、输入的时间不算在连接超时里，所以握手整体给长一点
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(180);
+/// 登录、开会话通道、要 PTY 和 shell：都不用等人，服务器挂住时不能一直等
+const SETUP_TIMEOUT: Duration = Duration::from_secs(45);
 
-async fn run<E: Events>(cfg: Config, events: Arc<Mutex<E>>, mut rx: mpsc::UnboundedReceiver<Cmd>) -> End {
+/// 连接、登录、开 shell 期间收到的命令：尺寸以最后一次为准，按键排队等 shell 起来再发
+struct Early {
+    cols: u16,
+    rows: u16,
+    px: (u16, u16),
+    data: Vec<Vec<u8>>,
+}
+
+/// 等 `fut` 的同时照看命令通道：收到关闭（或 [`Conn`] 被丢掉）立刻放弃，返回 `Err(End::Closed)`；
+/// 尺寸和按键记进 `early`。关闭优先：和失败同时到时按关闭算（用户关的标签不弹失败框）。
+async fn watching<T>(
+    fut: impl Future<Output = Result<T, End>>,
+    rx: &mut mpsc::UnboundedReceiver<Cmd>,
+    early: &mut Early,
+) -> Result<T, End> {
+    tokio::pin!(fut);
+    loop {
+        tokio::select! {
+            biased;
+            cmd = rx.recv() => match cmd {
+                Some(Cmd::Resize(c, r, w, h)) => (early.cols, early.rows, early.px) = (c, r, (w, h)),
+                Some(Cmd::Data(b)) => early.data.push(b),
+                Some(Cmd::Close) | None => return Err(End::Closed),
+            },
+            r = &mut fut => return r,
+        }
+    }
+}
+
+/// 超时报成 `Failed(Session, what)`
+async fn within<T>(what: &str, fut: impl Future<Output = Result<T, End>>) -> Result<T, End> {
+    tokio::time::timeout(SETUP_TIMEOUT, fut)
+        .await
+        .unwrap_or_else(|_| Err(End::Failed(Failure::Session, format!("{what} timed out"))))
+}
+
+fn session_err(e: russh::Error) -> End {
+    End::Failed(Failure::Session, e.to_string())
+}
+
+/// 建 TCP、握手（含主机公钥确认）、登录、开会话通道
+async fn open<E: Events>(
+    cfg: &Config,
+    events: Arc<Mutex<E>>,
+) -> Result<(client::Handle<Client<E>>, russh::Channel<client::Msg>), End> {
     let config = Arc::new(client::Config {
         // 手机切网络、休眠时及时发现断线：30 秒一次，连续 3 次没回应算断
         keepalive_interval: Some(Duration::from_secs(30)),
@@ -227,80 +288,81 @@ async fn run<E: Events>(cfg: Config, events: Arc<Mutex<E>>, mut rx: mpsc::Unboun
         ..Default::default()
     });
     let rejected = Arc::new(AtomicBool::new(false));
-    let handler = Client { events: events.clone(), rejected: rejected.clone() };
+    let handler = Client { events, rejected: rejected.clone() };
 
     // 先建 TCP（单独计时），再握手
     let tcp = match tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::TcpStream::connect((cfg.host.as_str(), cfg.port))).await {
-        Err(_) => return End::Failed(Failure::Connect, "connection timed out".into()),
-        Ok(Err(e)) => return End::Failed(Failure::Connect, e.to_string()),
+        Err(_) => return Err(End::Failed(Failure::Connect, "connection timed out".into())),
+        Ok(Err(e)) => return Err(End::Failed(Failure::Connect, e.to_string())),
         Ok(Ok(s)) => s,
     };
     let _ = tcp.set_nodelay(true);
     let mut session = match tokio::time::timeout(HANDSHAKE_TIMEOUT, client::connect_stream(config, tcp, handler)).await {
-        Err(_) => return End::Failed(Failure::Connect, "handshake timed out".into()),
+        Err(_) => return Err(End::Failed(Failure::Connect, "handshake timed out".into())),
         Ok(Err(e)) => {
             if rejected.load(Ordering::Acquire) {
-                return End::Failed(Failure::HostKeyRejected, "host key not trusted".into());
+                return Err(End::Failed(Failure::HostKeyRejected, "host key not trusted".into()));
             }
-            return End::Failed(Failure::Connect, e.to_string());
+            return Err(End::Failed(Failure::Connect, e.to_string()));
         }
         Ok(Ok(s)) => s,
     };
 
-    let authed = match &cfg.auth {
-        Auth::Password(pw) => match session.authenticate_password(cfg.user.as_str(), pw.as_str()).await {
-            Ok(r) if r.success() => Ok(true),
-            // 很多服务器只开了 keyboard-interactive：遇到不回显的提示就答密码
-            Ok(_) => keyboard_interactive(&mut session, &cfg.user, pw).await,
-            Err(e) => Err(e),
-        },
-        Auth::Key(pem) => match russh::keys::decode_secret_key(pem, None) {
-            Err(e) => return End::Failed(Failure::Auth, format!("private key: {e}")),
-            Ok(key) => {
-                let hash = session.best_supported_rsa_hash().await.ok().flatten().flatten();
-                session
-                    .authenticate_publickey(cfg.user.as_str(), PrivateKeyWithHashAlg::new(Arc::new(key), hash))
-                    .await
-                    .map(|r| r.success())
-            }
-        },
-    };
-    match authed {
-        Ok(true) => {}
-        Ok(false) => return End::Failed(Failure::Auth, "authentication failed".into()),
-        Err(e) => return End::Failed(Failure::Session, e.to_string()),
-    }
-
-    let channel = match session.channel_open_session().await {
-        Ok(c) => c,
-        Err(e) => return End::Failed(Failure::Session, e.to_string()),
-    };
-    // 连接、登录期间界面多半已经发来真实的尺寸：先收下排着的命令，按最新的尺寸要 PTY（欢迎词不会按 80 列排版再折行），
-    // 先按的键等 shell 起来再发
-    let (mut cols, mut rows, mut px) = (cfg.cols, cfg.rows, (0u16, 0u16));
-    let mut early: Vec<Vec<u8>> = Vec::new();
-    loop {
-        match rx.try_recv() {
-            Ok(Cmd::Resize(c, r, w, h)) => (cols, rows, px) = (c, r, (w, h)),
-            Ok(Cmd::Data(b)) => early.push(b),
-            Ok(Cmd::Close) | Err(mpsc::error::TryRecvError::Disconnected) => {
-                let _ = session.disconnect(Disconnect::ByApplication, "", "en").await;
-                return End::Closed;
-            }
-            Err(mpsc::error::TryRecvError::Empty) => break,
+    let authed = within("authentication", async {
+        match &cfg.auth {
+            Auth::Password(pw) => match session.authenticate_password(cfg.user.as_str(), pw.as_str()).await {
+                Ok(r) if r.success() => Ok(true),
+                // 很多服务器只开了 keyboard-interactive：遇到不回显的提示就答密码
+                Ok(_) => keyboard_interactive(&mut session, &cfg.user, pw).await.map_err(session_err),
+                Err(e) => Err(session_err(e)),
+            },
+            Auth::Key(pem) => match russh::keys::decode_secret_key(pem, None) {
+                Err(e) => Err(End::Failed(Failure::Auth, format!("private key: {e}"))),
+                Ok(key) => {
+                    let hash = session.best_supported_rsa_hash().await.ok().flatten().flatten();
+                    session
+                        .authenticate_publickey(cfg.user.as_str(), PrivateKeyWithHashAlg::new(Arc::new(key), hash))
+                        .await
+                        .map(|r| r.success())
+                        .map_err(session_err)
+                }
+            },
         }
+    })
+    .await?;
+    if !authed {
+        return Err(End::Failed(Failure::Auth, "authentication failed".into()));
     }
-    if let Err(e) = channel
-        .request_pty(false, &cfg.term, cols as u32, rows as u32, px.0 as u32, px.1 as u32, &[])
-        .await
-    {
-        return End::Failed(Failure::Session, e.to_string());
-    }
-    if let Err(e) = channel.request_shell(false).await {
-        return End::Failed(Failure::Session, e.to_string());
+    let channel = within("opening the session channel", async { session.channel_open_session().await.map_err(session_err) }).await?;
+    Ok((session, channel))
+}
+
+async fn run<E: Events>(cfg: Config, events: Arc<Mutex<E>>, mut rx: mpsc::UnboundedReceiver<Cmd>) -> End {
+    // 连接、登录期间一直收命令：点关闭立刻生效（服务器挂住、等用户确认主机公钥时也是），
+    // 界面发来的尺寸按最新的要 PTY（欢迎词不会按 80 列排版再折行），先按的键等 shell 起来再发
+    let mut early = Early { cols: cfg.cols, rows: cfg.rows, px: (0, 0), data: Vec::new() };
+    let (session, channel) = match watching(open(&cfg, events.clone()), &mut rx, &mut early).await {
+        Ok(v) => v,
+        Err(end) => return end,
+    };
+    let (cols, rows, px) = (early.cols, early.rows, early.px);
+    let started = within("starting the shell", async {
+        channel
+            .request_pty(false, &cfg.term, cols as u32, rows as u32, px.0 as u32, px.1 as u32, &[])
+            .await
+            .map_err(session_err)?;
+        channel.request_shell(false).await.map_err(session_err)
+    });
+    if let Err(end) = watching(started, &mut rx, &mut early).await {
+        let _ = session.disconnect(Disconnect::ByApplication, "", "en").await;
+        return end;
     }
     let (mut read, write) = channel.split();
-    for b in early {
+    // 要 PTY 之后尺寸又变过
+    if (early.cols, early.rows, early.px) != (cols, rows, px) {
+        let _ = write.window_change(early.cols as u32, early.rows as u32, early.px.0 as u32, early.px.1 as u32).await;
+    }
+    for b in early.data {
         if let Err(e) = write.data(&b[..]).await {
             return End::Failed(Failure::Session, e.to_string());
         }

@@ -209,3 +209,84 @@ fn import_encrypted_pkcs8_asks_for_passphrase() {
     assert!(String::from_utf8_lossy(&fp.stdout).contains(&k.fingerprint));
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// 服务器接了 TCP 却一个字节都不回（握手挂住）：点关闭要立刻结束，不能等握手超时
+#[test]
+fn close_while_server_hangs() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let hold = std::thread::spawn(move || {
+        let (sock, _) = listener.accept().unwrap();
+        std::thread::sleep(Duration::from_secs(5));
+        drop(sock);
+    });
+    let s = Server { port, user: "nobody".into(), key: String::new(), host_pub: String::new() };
+    let (conn, end, seen, _) = session(&s, Auth::Password("x".into()), true, port);
+    conn.resize(100, 30, 0, 0);
+    conn.write(b"early".to_vec());
+    std::thread::sleep(Duration::from_millis(300));
+    let t = std::time::Instant::now();
+    conn.close();
+    assert_eq!(end.recv_timeout(Duration::from_secs(2)).unwrap(), End::Closed);
+    assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
+    assert!(seen.lock().unwrap().is_empty());
+    hold.join().unwrap();
+}
+
+/// 丢掉 Conn 也算关闭
+#[test]
+fn drop_conn_while_server_hangs() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let hold = std::thread::spawn(move || {
+        let (sock, _) = listener.accept().unwrap();
+        std::thread::sleep(Duration::from_secs(3));
+        drop(sock);
+    });
+    let s = Server { port, user: "nobody".into(), key: String::new(), host_pub: String::new() };
+    let (conn, end, _, _) = session(&s, Auth::Password("x".into()), true, port);
+    std::thread::sleep(Duration::from_millis(200));
+    drop(conn);
+    assert_eq!(end.recv_timeout(Duration::from_secs(2)).unwrap(), End::Closed);
+    hold.join().unwrap();
+}
+
+/// 等用户确认主机公钥时点关闭：连接线程不被回调卡住，回调一返回就报 Closed（不是「不信任主机」）
+#[test]
+#[ignore]
+fn live_close_during_host_key_prompt() {
+    let Some(s) = server() else { panic!("先跑 tools/terminal/ssh-test.sh") };
+    struct Slow {
+        release: Arc<(Mutex<bool>, std::sync::Condvar)>,
+        asked: std::sync::mpsc::Sender<()>,
+        end: std::sync::mpsc::Sender<End>,
+    }
+    impl Events for Slow {
+        fn host_key(&mut self, _: &HostKey) -> bool {
+            let _ = self.asked.send(());
+            let (m, cv) = &*self.release;
+            let mut g = m.lock().unwrap();
+            while !*g {
+                g = cv.wait(g).unwrap();
+            }
+            false
+        }
+        fn output(&mut self, _: &[u8]) {}
+        fn closed(&mut self, end: End) {
+            let _ = self.end.send(end);
+        }
+    }
+    let release = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let (asked_tx, asked) = std::sync::mpsc::channel();
+    let (end_tx, end) = std::sync::mpsc::channel();
+    let cfg = Config { host: "127.0.0.1".into(), port: s.port, user: s.user.clone(), auth: Auth::Key(s.key.clone()), cols: 80, rows: 24, term: "xterm".into() };
+    let conn = connect(cfg, Slow { release: release.clone(), asked: asked_tx, end: end_tx }).unwrap();
+    asked.recv_timeout(WAIT).unwrap();
+    conn.close();
+    // 回调还卡着：还没结束
+    assert!(end.recv_timeout(Duration::from_millis(300)).is_err());
+    // App 关连接时取消确认（回调返回 false）：报的是 Closed
+    *release.0.lock().unwrap() = true;
+    release.1.notify_all();
+    assert_eq!(end.recv_timeout(Duration::from_secs(2)).unwrap(), End::Closed);
+}
