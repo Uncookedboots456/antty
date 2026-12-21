@@ -37,7 +37,7 @@ import java.util.concurrent.TimeUnit
  * 渲染器在渲染线程持有另一份引用，因此即使会话在后台线程退出并被 [SessionManager] 释放，UI 触摸也不会访问悬空指针。
  */
 @SuppressLint("ViewConstructor")
-class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer) : SurfaceView(context), SurfaceHolder.Callback {
+class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer) : SurfaceView(context), SurfaceHolder.Callback2 {
 
     private val handler = Handler(renderLooper)
 
@@ -627,6 +627,29 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
             }
             schedule()
         }
+    }
+
+    override fun surfaceRedrawNeeded(holder: SurfaceHolder) {}
+
+    /**
+     * 尺寸变了（键盘切换时终端变高变矮）：窗口等渲染线程按新尺寸画完这一帧再一起上屏，
+     * 新露出来的那一块不会先黑一两帧。排在 [surfaceChanged] 投递的改尺寸后面执行；无论如何都要回调 [drawingFinished]，否则窗口一直等。
+     */
+    override fun surfaceRedrawNeededAsync(holder: SurfaceHolder, drawingFinished: Runnable) {
+        val posted = !released && handler.post {
+            try {
+                if (renderer != 0L && hasSurface) {
+                    val next = NativeEngine.rendererFrame(renderer)
+                    when {
+                        next == 0L -> schedule()
+                        next > 0L -> scheduleAfter(next)
+                    }
+                }
+            } finally {
+                drawingFinished.run()
+            }
+        }
+        if (!posted) drawingFinished.run()
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {

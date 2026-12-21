@@ -107,6 +107,8 @@ class MainActivity : Activity() {
     private lateinit var plusMenu: PlusMenu
     private lateinit var sizeChip: SizeChip
     private lateinit var contentArea: View
+    /** 输出区外面的一层：输出区按它的高度铺满，但不超过 [termCap]（多出来的留成终端底色的空白） */
+    private lateinit var contentSlot: CappedSlot
     private lateinit var bottomDivider: View
     private lateinit var bottomBar: View
     private lateinit var keyboardToggleBtn: ImageButton
@@ -127,6 +129,20 @@ class MainActivity : Activity() {
     private val composeSpring = UiSpring { layoutCompose(it) }
     /** 输入行是从内置键盘的地球键打开的（发送后回到内置键盘；返回键、点别处收起时不回） */
     private var composeFromKeyboard = false
+    /**
+     * 输入行占着布局高度（终端让出它）。false 时叠在终端底部、不占高度：收成按钮时，以及和键盘互相切换的过程中——
+     * 切换途中终端尺寸不动，只在两头各改一次（逐帧改行列数会让终端内容反复重排、闪）。
+     */
+    private var composeDocked = false
+    /** 从内置键盘换到系统输入法：内置键盘先留着，等输入法升起来盖住它再一次换掉（见 [finishImeSwap]） */
+    private var imeSwapPending = false
+    /** 从系统输入法换回内置键盘：底边距立刻按没有输入法算，输入法降下去时露出已经铺好的内置键盘 */
+    private var imeLeaving = false
+    /** 输入法迟迟没开始升起（实体键盘、输入法出错）时不再等 */
+    private val imeSwapTimeout = Runnable { if (!imeAnimating) finishImeSwap() }
+    /** 换回内置键盘时输入行要滑过的距离（跟着输入法下降的进度走，见 onProgress）；0 = 没在跟 */
+    private var composeFollowDy = 0f
+    private lateinit var rootLayout: FrameLayout
     private lateinit var keyboard: AnttyKeyboard
     private lateinit var card: ApprovalCard
     /** 卡片外面的滚动层（键盘开着、卡片放不下时能滑），显示 / 隐藏跟着卡片。 */
@@ -228,6 +244,15 @@ class MainActivity : Activity() {
         blockIme = settings.keyboard.blockSystemIme
         if (blockIme) window.addFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
+        // Android 11–14 也和 15 起的强制全面屏一样，由主屏自己让出系统栏和系统输入法（buildLayout 里的 insets 监听）。
+        // 否则这些版本上系统替我们缩窗口，主屏收不到输入法的高度和升降动画，和内置键盘互相切换时没法跟它同步
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.setDecorFitsSystemWindows(false)
+            @Suppress("DEPRECATION")
+            window.statusBarColor = 0
+            @Suppress("DEPRECATION")
+            window.navigationBarColor = 0
+        }
 
         setContentView(buildLayout())
         // 首帧投递到窗口后清除启动标记；如果前面卡死/崩溃，下次冷启动能识别并提示导出报告
@@ -292,13 +317,19 @@ class MainActivity : Activity() {
                 return super.dispatchTouchEvent(ev)
             }
         }.apply { setBackgroundColor(Palette.SCREEN) }
+        rootLayout = root
         // targetSdk 35 强制全面屏：自己让出状态栏、导航栏和挖孔（外层的内边距对主屏和浮层都生效）
         root.setOnApplyWindowInsetsListener { v, insets ->
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 val b = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
                 sysInsetLeft = b.left; sysInsetTop = b.top; sysInsetRight = b.right; sysInsetBottom = b.bottom
-                // 「插一句」用系统输入法时，底部让出输入法的高度；动画过程中不改行列数，动画结束再统一改
-                if (!imeAnimating) {
+                // 「插一句」用系统输入法时，底部让出输入法的高度；动画过程中不改行列数，动画结束再统一改。
+                // 换回内置键盘时输入法还在降，底部已经按没有输入法算（内置键盘铺在它下面）
+                val imeShown = insets.isVisible(WindowInsets.Type.ime())
+                if (imeLeaving && !imeShown && !imeAnimating) imeLeaving = false
+                if (imeLeaving) {
+                    v.setPadding(b.left, b.top, b.right, b.bottom)
+                } else if (!imeAnimating) {
                     val ime = insets.getInsets(WindowInsets.Type.ime())
                     v.setPadding(b.left, b.top, b.right, maxOf(b.bottom, ime.bottom))
                 } else {
@@ -335,11 +366,28 @@ class MainActivity : Activity() {
                     if ((animation.typeMask and WindowInsets.Type.ime()) != 0) imeAnimating = true
                 }
 
-                override fun onProgress(insets: WindowInsets, runningAnimations: MutableList<WindowInsetsAnimation>): WindowInsets = insets
+                override fun onProgress(insets: WindowInsets, runningAnimations: MutableList<WindowInsetsAnimation>): WindowInsets {
+                    val a = runningAnimations.firstOrNull { (it.typeMask and WindowInsets.Type.ime()) != 0 } ?: return insets
+                    // 内置键盘露在输入法上面的那一截：输入法升起时淡出，降下时淡入
+                    if (imeSwapPending) keyboard.alpha = 1f - a.interpolatedFraction
+                    else if (imeLeaving) {
+                        keyboard.alpha = a.interpolatedFraction
+                        // 输入行跟着输入法下降的进度滑回内置键盘上方
+                        if (composeFollowDy != 0f) composeBar.translationY = composeFollowDy * (1f - a.interpolatedFraction)
+                    }
+                    return insets
+                }
 
                 override fun onEnd(animation: WindowInsetsAnimation) {
                     if ((animation.typeMask and WindowInsets.Type.ime()) != 0) {
                         imeAnimating = false
+                        keyboard.alpha = 1f
+                        if (composeFollowDy != 0f) {
+                            composeFollowDy = 0f
+                            composeBar.translationY = 0f
+                        }
+                        // 和下面的边距改动在同一次布局里生效：终端只改一次尺寸
+                        if (imeSwapPending) finishImeSwap()
                         root.requestApplyInsets()
                     }
                 }
@@ -350,7 +398,11 @@ class MainActivity : Activity() {
         // 界面 v1.0：顶栏、底栏和页面同一个底色，靠终端的深色分开，不画分隔线
         column.addView(topBar(), LinearLayout.LayoutParams(MATCH, dp(52)))
         contentArea = content()
-        column.addView(contentArea, LinearLayout.LayoutParams(MATCH, 0, 1f))
+        contentSlot = CappedSlot(this).apply {
+            setBackgroundColor(Palette.TERMINAL_BG)
+            addView(contentArea, FrameLayout.LayoutParams(MATCH, MATCH))
+        }
+        column.addView(contentSlot, LinearLayout.LayoutParams(MATCH, 0, 1f))
         bottomBar = bottomBar()
         // 留着这个占位（键盘展开时和底栏一起藏），高 0 不显示
         bottomDivider = View(this)
@@ -592,9 +644,10 @@ class MainActivity : Activity() {
         (composeSpacer.layoutParams as LinearLayout.LayoutParams).weight = 1f - q
         val editLp = compose.layoutParams as LinearLayout.LayoutParams
         editLp.weight = q
-        // 窄的时候字（和提示）会折成很多行把这一行撑高：动画过程中固定一行高，展开到位再放开
-        editLp.height = if (q > 0.98f) WRAP else dp(44)
-        compose.maxLines = if (q > 0.98f) 4 else 1
+        // 窄的时候字（和提示）会折成很多行把这一行撑高：动画过程中、叠着的时候固定一行高，展开到位且占位后再放开
+        val grow = q > 0.98f && composeDocked
+        editLp.height = if (grow) WRAP else dp(44)
+        compose.maxLines = if (grow) 4 else 1
         compose.alpha = ((q - 0.25f) / 0.75f).coerceIn(0f, 1f)
         // 完全收起时不占位；打开时 setCompose 先把它显示出来才能拿焦点
         compose.visibility = if (q < 0.01f && !composeOpen) View.GONE else View.VISIBLE
@@ -628,11 +681,15 @@ class MainActivity : Activity() {
         kbIcon.alpha = q
         imeIcon.rotation = 90f * q
         kbIcon.rotation = -90f * (1f - q)
-        // 收起时整行不画底色、不占高度（负的上边距让它叠在终端底部），只剩按钮本身
+        // 不占位时（收成按钮、切换途中）整行叠在终端底部：负的上边距等于这一行的高度。
+        // 高度按子视图算出来（不用上一帧量的），这样终端的尺寸在动画过程中一点都不变
         val pad0 = dp(8)
         val pad = pad0 + ((dp(10) - pad0) * q).toInt()
         composeBar.setPadding(dp(12), pad, dp(12), pad)
-        (composeBar.layoutParams as LinearLayout.LayoutParams).topMargin = -((small + 2 * pad0) * (1 - q)).toInt()
+        var inner = size
+        if (compose.visibility == View.VISIBLE || composeSend.visibility == View.VISIBLE) inner = maxOf(inner, row)
+        (composeBar.layoutParams as LinearLayout.LayoutParams).topMargin = if (composeDocked) 0 else -(inner + 2 * pad)
+        // 收起时不画底色，只剩按钮本身
         composeBar.setBackgroundColor((Palette.SCREEN and 0x00FFFFFF) or ((255 * q).toInt() shl 24))
         composeSwitch.contentDescription = getString(if (composeOpen) R.string.main_switch_builtin_keyboard else R.string.kb_switch_ime)
         composeBar.requestLayout()
@@ -653,28 +710,116 @@ class MainActivity : Activity() {
             // 只在输入行打开期间放开系统输入法
             window.clearFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
             bottomBar.visibility = View.GONE
-            keyboard.visibility = View.GONE
             composeBar.visibility = View.VISIBLE
             compose.visibility = View.VISIBLE
-            if (fromKeyboard) composeSpring.animateTo(1f, COMPOSE_OMEGA) else { composeSpring.snapTo(1f); layoutCompose(1f) }
+            if (fromKeyboard && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                // 内置键盘先留着，输入行叠在终端上展开；输入法升起来盖住内置键盘后再一次换掉（finishImeSwap）
+                composeDocked = false
+                imeSwapPending = true
+                composeBar.removeCallbacks(imeSwapTimeout)
+                composeBar.postDelayed(imeSwapTimeout, IME_SWAP_TIMEOUT_MS)
+                composeSpring.animateTo(1f, COMPOSE_OMEGA)
+            } else {
+                keyboard.visibility = View.GONE
+                keyboard.alpha = 1f
+                composeDocked = true
+                if (fromKeyboard) composeSpring.animateTo(1f, COMPOSE_OMEGA) else { composeSpring.snapTo(1f); layoutCompose(1f) }
+            }
             compose.requestFocus()
             compose.post { imm.showSoftInput(compose, InputMethodManager.SHOW_IMPLICIT) }
         } else {
             composeFromKeyboard = false
+            val swapping = imeSwapPending
+            imeSwapPending = false
+            composeBar.removeCallbacks(imeSwapTimeout)
+            val imeShown = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                rootLayout.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == true
             imm.hideSoftInputFromWindow(compose.windowToken, 0)
             // 设置里关掉了「屏蔽系统输入法」时，终端本来就接系统输入法，不用加回去
             if (blockIme) window.addFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
+            contentSlot.cap = 0
             if (toKeyboard) {
+                val from = composeBar.top + composeBar.translationY
+                if (imeShown) {
+                    // 内置键盘马上铺好（先透明），输入法降下去时露出来并淡入；终端只改这一次尺寸
+                    imeLeaving = true
+                    if (!swapping) keyboard.alpha = 0f
+                    rootLayout.setPadding(sysInsetLeft, sysInsetTop, sysInsetRight, sysInsetBottom)
+                } else {
+                    keyboard.alpha = 1f
+                }
+                composeDocked = false
                 composeSpring.animateTo(0f, COMPOSE_OMEGA)
-                showKeyboard()
+                // 回到切换前的样子（接着实体键盘时也可能是展开的完整键盘）
+                showKeyboard(forceFull = !keyboard.barOnly)
+                slideComposeFrom(from, followIme = imeShown)
             } else {
-                composeBar.visibility = View.GONE
-                composeSpring.snapTo(0f)
-                layoutCompose(0f)
+                resetComposeBar()
                 bottomBar.visibility = View.VISIBLE
             }
             activeTerminalView().requestFocus()
         }
+    }
+
+    /** 输入法升到位（或等不到它）：藏起内置键盘、输入行占位，终端只改这一次尺寸；输入行从原处滑到输入法上方。 */
+    private fun finishImeSwap() {
+        if (!imeSwapPending) return
+        imeSwapPending = false
+        composeBar.removeCallbacks(imeSwapTimeout)
+        if (!composeOpen) return
+        val from = composeBar.top + composeBar.translationY
+        // 终端高度锁在内置键盘时的高度：输入法那块比内置键盘矮时不给终端加行（加行会让文字整体往下跳、shell 重画），
+        // 比它高时照常缩（CappedSlot 取两者较小的）。收起输入行时解开
+        contentSlot.cap = contentSlot.height
+        keyboard.visibility = View.GONE
+        keyboard.alpha = 1f
+        composeDocked = true
+        layoutCompose(composeSpring.value)
+        slideComposeFrom(from)
+    }
+
+    /**
+     * 下一次布局后输入行换了位置：先停在原来看到的位置 [from]，再滑到新位置，不跳。
+     * [followIme]：跟着系统输入法下降的进度滑（输入法要过一会儿才开始降，按时间滑会在它动起来之前就走完）。
+     */
+    private fun slideComposeFrom(from: Float, followIme: Boolean = false) {
+        composeBar.animate().cancel()
+        composeFollowDy = 0f
+        val bar = composeBar
+        bar.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                if (bar.viewTreeObserver.isAlive) bar.viewTreeObserver.removeOnPreDrawListener(this)
+                val dy = from - bar.top
+                if (bar.visibility != View.VISIBLE || kotlin.math.abs(dy) < 1f || !android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                    bar.translationY = 0f
+                    return true
+                }
+                bar.translationY = dy
+                if (followIme) {
+                    composeFollowDy = dy
+                    // 输入法的动画万一没来，也不能一直停在半路
+                    bar.postDelayed({ if (composeFollowDy == dy && !imeAnimating) { composeFollowDy = 0f; bar.translationY = 0f } }, IME_SWAP_TIMEOUT_MS)
+                    return true
+                }
+                bar.animate().translationY(0f).setDuration(COMPOSE_SLIDE_MS)
+                    .setInterpolator(android.view.animation.DecelerateInterpolator(1.6f)).start()
+                return true
+            }
+        })
+    }
+
+    /** 输入行整个藏起（回到底栏、没有会话、收起内置键盘时） */
+    private fun resetComposeBar() {
+        imeSwapPending = false
+        composeBar.removeCallbacks(imeSwapTimeout)
+        composeBar.animate().cancel()
+        composeFollowDy = 0f
+        composeBar.translationY = 0f
+        composeBar.visibility = View.GONE
+        composeDocked = false
+        keyboard.alpha = 1f
+        contentSlot.cap = 0
+        composeSpring.snapTo(0f)
     }
 
     /** 把输入行的文字插到光标处。多行走粘贴（程序开了括号粘贴模式时不会被当成逐行回车执行）。 */
@@ -814,8 +959,7 @@ class MainActivity : Activity() {
         cursorView.visibility = View.GONE
         if (composeOpen) setCompose(false)
         keyboard.visibility = View.GONE
-        composeBar.visibility = View.GONE
-        composeSpring.snapTo(0f)
+        resetComposeBar()
         bottomBar.visibility = View.GONE
         buildEmpty()
         emptyView.visibility = View.VISIBLE
@@ -1602,6 +1746,8 @@ class MainActivity : Activity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        // 旋转、分屏后原来锁的终端高度没意义了
+        contentSlot.cap = 0
         applyWindowMetrics(LayoutMetrics.from(this))
         syncPhysicalKeyboardMode(fromAttachChange = true)
     }
@@ -1622,8 +1768,7 @@ class MainActivity : Activity() {
         }
         if (composeOpen) setCompose(false)
         keyboard.visibility = View.GONE
-        composeBar.visibility = View.GONE
-        composeSpring.snapTo(0f)
+        resetComposeBar()
         bottomBar.visibility = View.VISIBLE
         bottomDivider.visibility = View.VISIBLE
         activeTerminalView().requestFocus()
@@ -1639,6 +1784,7 @@ class MainActivity : Activity() {
         // 打磨稿 01b：键盘直接接在输出区下面，中间没有分隔线
         bottomDivider.visibility = View.GONE
         composeBar.visibility = View.VISIBLE
+        composeDocked = false
         layoutCompose(composeSpring.value)
         activeTerminalView().requestFocus()
     }
@@ -2379,6 +2525,10 @@ class MainActivity : Activity() {
         private const val TAG = "antty"
         /** 输入行展开 / 收回的弹簧角频率（临界阻尼，约 0.25 秒到位） */
         private const val COMPOSE_OMEGA = 22f
+        /** 换到系统输入法时最多等它开始升起多久 */
+        private const val IME_SWAP_TIMEOUT_MS = 800L
+        /** 输入行换位置时滑过去的时长 */
+        private const val COMPOSE_SLIDE_MS = 220L
         private const val PINCH_SAVE_MS = 500L
         private const val STATE_SESSION = "session"
         private const val STATE_KEYBOARD = "keyboard"
@@ -2386,5 +2536,25 @@ class MainActivity : Activity() {
         private const val STATE_EMPTY = "empty"
         private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
         private const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
+    }
+}
+
+/**
+ * 只装输出区的一层：子视图贴顶，高度是自己的高度和 [cap] 里较小的一个（cap = 0 不限）。
+ * 内置键盘和系统输入法互相切换时用它锁住终端的行数。
+ */
+private class CappedSlot(context: android.content.Context) : FrameLayout(context) {
+    var cap = 0
+        set(v) {
+            if (field == v) return
+            field = v
+            requestLayout()
+        }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val h = MeasureSpec.getSize(heightMeasureSpec)
+        val inner = if (cap in 1 until h) MeasureSpec.makeMeasureSpec(cap, MeasureSpec.EXACTLY) else heightMeasureSpec
+        super.onMeasure(widthMeasureSpec, inner)
+        setMeasuredDimension(measuredWidth, resolveSize(h, heightMeasureSpec))
     }
 }
