@@ -307,6 +307,8 @@ async fn run<E: Events>(cfg: Config, events: Arc<Mutex<E>>, mut rx: mpsc::Unboun
     }
 
     let mut exit: Option<u32> = None;
+    // 远端 shell 被信号杀掉时服务器发 exit-signal 而不是 exit-status；这也算正常结束
+    let mut signaled = false;
     loop {
         tokio::select! {
             cmd = rx.recv() => match cmd {
@@ -327,9 +329,18 @@ async fn run<E: Events>(cfg: Config, events: Arc<Mutex<E>>, mut rx: mpsc::Unboun
                 Some(ChannelMsg::Data { data }) => events.lock().unwrap().output(&data),
                 Some(ChannelMsg::ExtendedData { data, .. }) => events.lock().unwrap().output(&data),
                 Some(ChannelMsg::ExitStatus { exit_status }) => exit = Some(exit_status),
-                Some(ChannelMsg::Close) | None => {
+                Some(ChannelMsg::ExitSignal { .. }) => signaled = true,
+                msg @ (Some(ChannelMsg::Close) | None) => {
+                    let close = matches!(msg, Some(ChannelMsg::Close));
                     let _ = session.disconnect(Disconnect::ByApplication, "", "en").await;
-                    return if exit.is_some() || session.is_closed() { End::Exit(exit) } else { End::Exit(None) };
+                    // 正常的远端退出会带 exit-status（或被信号结束的 exit-signal）；
+                    // 都没有就是连接断了（服务端被杀、网络断、保活超时），要报出来，不能当正常退出悄悄关掉
+                    return match exit {
+                        Some(code) => End::Exit(Some(code)),
+                        None if signaled => End::Exit(None),
+                        None if close => End::Failed(Failure::Session, "connection closed".into()),
+                        None => End::Failed(Failure::Session, "connection lost".into()),
+                    };
                 }
                 Some(_) => {}
             },

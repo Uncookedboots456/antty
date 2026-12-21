@@ -767,14 +767,16 @@ internal fun SettingsActivity.textInput(
 }
 
 /**
- * 单行输入框的「完成」：软键盘的完成键（IME_ACTION_DONE），以及实体 / 蓝牙键盘的回车
- * （TextView 交来的是 IME_NULL + 按键事件，按下、抬起各一次，只在按下时做，两次都吃掉）。
+ * 单行输入框的「完成」：软键盘的完成键（IME_ACTION_DONE），以及实体 / 蓝牙键盘的回车。
+ * 软键盘的完成键 ev 是 null；实体键盘的回车 TextView 会带着按键事件回调两次（按下、抬起各一次，
+ * 单行框的 imeOptions 是 DONE 时 id 也是 IME_ACTION_DONE），只在按下时执行，两次都吃掉。
  */
 internal fun android.widget.TextView.onDone(action: () -> Unit) {
     setOnEditorActionListener { _, id, ev ->
+        val isEnter = ev != null && (ev.keyCode == KeyEvent.KEYCODE_ENTER || ev.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER)
         when {
-            id == EditorInfo.IME_ACTION_DONE -> { action(); true }
-            id == EditorInfo.IME_NULL && ev?.keyCode == KeyEvent.KEYCODE_ENTER -> {
+            ev == null -> if (id == EditorInfo.IME_ACTION_DONE) { action(); true } else false
+            isEnter || id == EditorInfo.IME_ACTION_DONE || id == EditorInfo.IME_NULL -> {
                 if (ev.action == KeyEvent.ACTION_DOWN) action()
                 true
             }
