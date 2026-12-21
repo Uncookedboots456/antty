@@ -1,0 +1,391 @@
+//! antty 内置的 SSH 客户端（2026-12-21 用户定：App 内置 Rust 客户端，不依赖任何 Linux 环境；私钥由 App 用
+//! Keystore 加密保存，这里只在内存里拿到解开的 OpenSSH 私钥）。
+//!
+//! 对外是同步接口：[`connect`] 起一个线程，里面跑单线程的 tokio 运行时和 russh；输入、改尺寸、关闭经 [`Conn`]
+//! 的通道送进去，输出、主机公钥确认、结束经 [`Events`] 回调出来（都在连接线程上）。
+//! 首版只做交互式终端：密码（含 keyboard-interactive 里的密码提示）和公钥登录、主机公钥确认；
+//! 端口转发、ProxyJump、agent 转发以后再说。
+
+use std::io::{self, Read};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use russh::client::{self, KeyboardInteractiveAuthResponse};
+use russh::keys::ssh_key::{self, LineEnding};
+use russh::keys::{HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
+use russh::{ChannelMsg, Disconnect};
+use tokio::sync::mpsc;
+
+/// 连接参数
+#[derive(Clone)]
+pub struct Config {
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    pub auth: Auth,
+    pub cols: u16,
+    pub rows: u16,
+    /// 告诉服务器的 TERM
+    pub term: String,
+}
+
+/// 登录方式
+#[derive(Clone)]
+pub enum Auth {
+    Password(String),
+    /// 解开的 OpenSSH 私钥（`-----BEGIN OPENSSH PRIVATE KEY-----`，不带口令）
+    Key(String),
+}
+
+/// 服务器的主机公钥
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostKey {
+    /// 算法名，如 `ssh-ed25519`
+    pub algorithm: String,
+    /// `SHA256:…`（和 OpenSSH 显示的一样）
+    pub fingerprint: String,
+    /// 一行 OpenSSH 公钥（`ssh-ed25519 AAAA…`），存进已知主机
+    pub openssh: String,
+}
+
+/// 连接为什么结束
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum End {
+    /// 远端 shell 退出（退出码；被信号结束时是 None）
+    Exit(Option<u32>),
+    /// 本端关闭
+    Closed,
+    Failed(Failure, String),
+}
+
+/// 失败的种类（机器码，界面按它翻译；后面的字符串是英文细节）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Failure {
+    /// 连不上（DNS、拒绝、超时）
+    Connect,
+    /// 用户没有信任主机公钥
+    HostKeyRejected,
+    /// 密码 / 密钥不对
+    Auth,
+    /// 连上之后出错（协议、断线）
+    Session,
+}
+
+impl Failure {
+    pub fn code(self) -> &'static str {
+        match self {
+            Failure::Connect => "connect",
+            Failure::HostKeyRejected => "host_key",
+            Failure::Auth => "auth",
+            Failure::Session => "session",
+        }
+    }
+}
+
+/// 连接线程上的回调
+pub trait Events: Send + 'static {
+    /// 服务器给出主机公钥：返回是否信任（可以阻塞等用户决定）
+    fn host_key(&mut self, key: &HostKey) -> bool;
+    /// 远端输出（stdout 和 stderr 都在这里）
+    fn output(&mut self, data: &[u8]);
+    /// 连接结束（只调一次，之后不再有回调）
+    fn closed(&mut self, end: End);
+}
+
+enum Cmd {
+    Data(Vec<u8>),
+    Resize(u16, u16, u16, u16),
+    Close,
+}
+
+/// 一个连接；丢掉它等于关闭
+pub struct Conn {
+    tx: mpsc::UnboundedSender<Cmd>,
+}
+
+impl Conn {
+    /// 发给远端的字节（按键、粘贴、终端查询的回应）
+    pub fn write(&self, bytes: Vec<u8>) {
+        if !bytes.is_empty() {
+            let _ = self.tx.send(Cmd::Data(bytes));
+        }
+    }
+
+    pub fn resize(&self, cols: u16, rows: u16, px_w: u16, px_h: u16) {
+        let _ = self.tx.send(Cmd::Resize(cols, rows, px_w, px_h));
+    }
+
+    pub fn close(&self) {
+        let _ = self.tx.send(Cmd::Close);
+    }
+}
+
+impl Drop for Conn {
+    fn drop(&mut self) {
+        let _ = self.tx.send(Cmd::Close);
+    }
+}
+
+/// 起连接线程。返回后立即可以写（连上之前写的字节先排队，连上后发出去）。
+pub fn connect<E: Events>(cfg: Config, events: E) -> io::Result<Conn> {
+    let (tx, rx) = mpsc::unbounded_channel();
+    std::thread::Builder::new().name("antty-ssh".into()).spawn(move || {
+        let events = Arc::new(Mutex::new(events));
+        let end = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+            Ok(rt) => rt.block_on(run(cfg, events.clone(), rx)),
+            Err(e) => End::Failed(Failure::Connect, e.to_string()),
+        };
+        log::info!("SSH 连接结束：{end:?}");
+        events.lock().unwrap().closed(end);
+    })?;
+    Ok(Conn { tx })
+}
+
+struct Client<E: Events> {
+    events: Arc<Mutex<E>>,
+    rejected: Arc<AtomicBool>,
+}
+
+impl<E: Events> client::Handler for Client<E> {
+    type Error = russh::Error;
+
+    async fn check_server_key(&mut self, key: &PublicKeyOrCertificate) -> Result<bool, Self::Error> {
+        let public = match key {
+            PublicKeyOrCertificate::PublicKey { key, .. } => key.clone(),
+            // 证书：按它签的那把公钥确认（首版不校验 CA）
+            PublicKeyOrCertificate::Certificate(c) => ssh_key::PublicKey::from(c.public_key().clone()),
+        };
+        let Some(host) = host_key_of(&public) else {
+            self.rejected.store(true, Ordering::Release);
+            return Ok(false);
+        };
+        let ok = self.events.lock().unwrap().host_key(&host);
+        if !ok {
+            self.rejected.store(true, Ordering::Release);
+        }
+        Ok(ok)
+    }
+}
+
+fn host_key_of(key: &ssh_key::PublicKey) -> Option<HostKey> {
+    Some(HostKey {
+        algorithm: key.algorithm().as_str().to_string(),
+        fingerprint: key.fingerprint(HashAlg::Sha256).to_string(),
+        openssh: key.to_openssh().ok()?,
+    })
+}
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+/// 等用户确认主机公钥、输入的时间不算在连接超时里，所以握手整体给长一点
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(180);
+
+async fn run<E: Events>(cfg: Config, events: Arc<Mutex<E>>, mut rx: mpsc::UnboundedReceiver<Cmd>) -> End {
+    let config = Arc::new(client::Config {
+        // 手机切网络、休眠时及时发现断线：30 秒一次，连续 3 次没回应算断
+        keepalive_interval: Some(Duration::from_secs(30)),
+        keepalive_max: 3,
+        inactivity_timeout: None,
+        ..Default::default()
+    });
+    let rejected = Arc::new(AtomicBool::new(false));
+    let handler = Client { events: events.clone(), rejected: rejected.clone() };
+
+    // 先建 TCP（单独计时），再握手
+    let tcp = match tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::TcpStream::connect((cfg.host.as_str(), cfg.port))).await {
+        Err(_) => return End::Failed(Failure::Connect, "connection timed out".into()),
+        Ok(Err(e)) => return End::Failed(Failure::Connect, e.to_string()),
+        Ok(Ok(s)) => s,
+    };
+    let _ = tcp.set_nodelay(true);
+    let mut session = match tokio::time::timeout(HANDSHAKE_TIMEOUT, client::connect_stream(config, tcp, handler)).await {
+        Err(_) => return End::Failed(Failure::Connect, "handshake timed out".into()),
+        Ok(Err(e)) => {
+            if rejected.load(Ordering::Acquire) {
+                return End::Failed(Failure::HostKeyRejected, "host key not trusted".into());
+            }
+            return End::Failed(Failure::Connect, e.to_string());
+        }
+        Ok(Ok(s)) => s,
+    };
+
+    let authed = match &cfg.auth {
+        Auth::Password(pw) => match session.authenticate_password(cfg.user.as_str(), pw.as_str()).await {
+            Ok(r) if r.success() => Ok(true),
+            // 很多服务器只开了 keyboard-interactive：遇到不回显的提示就答密码
+            Ok(_) => keyboard_interactive(&mut session, &cfg.user, pw).await,
+            Err(e) => Err(e),
+        },
+        Auth::Key(pem) => match russh::keys::decode_secret_key(pem, None) {
+            Err(e) => return End::Failed(Failure::Auth, format!("private key: {e}")),
+            Ok(key) => {
+                let hash = session.best_supported_rsa_hash().await.ok().flatten().flatten();
+                session
+                    .authenticate_publickey(cfg.user.as_str(), PrivateKeyWithHashAlg::new(Arc::new(key), hash))
+                    .await
+                    .map(|r| r.success())
+            }
+        },
+    };
+    match authed {
+        Ok(true) => {}
+        Ok(false) => return End::Failed(Failure::Auth, "authentication failed".into()),
+        Err(e) => return End::Failed(Failure::Session, e.to_string()),
+    }
+
+    let channel = match session.channel_open_session().await {
+        Ok(c) => c,
+        Err(e) => return End::Failed(Failure::Session, e.to_string()),
+    };
+    if let Err(e) = channel
+        .request_pty(false, &cfg.term, cfg.cols as u32, cfg.rows as u32, 0, 0, &[])
+        .await
+    {
+        return End::Failed(Failure::Session, e.to_string());
+    }
+    if let Err(e) = channel.request_shell(false).await {
+        return End::Failed(Failure::Session, e.to_string());
+    }
+    let (mut read, write) = channel.split();
+
+    let mut exit: Option<u32> = None;
+    loop {
+        tokio::select! {
+            cmd = rx.recv() => match cmd {
+                Some(Cmd::Data(b)) => {
+                    if let Err(e) = write.data(&b[..]).await {
+                        return End::Failed(Failure::Session, e.to_string());
+                    }
+                }
+                Some(Cmd::Resize(c, r, w, h)) => {
+                    let _ = write.window_change(c as u32, r as u32, w as u32, h as u32).await;
+                }
+                Some(Cmd::Close) | None => {
+                    let _ = session.disconnect(Disconnect::ByApplication, "", "en").await;
+                    return End::Closed;
+                }
+            },
+            msg = read.wait() => match msg {
+                Some(ChannelMsg::Data { data }) => events.lock().unwrap().output(&data),
+                Some(ChannelMsg::ExtendedData { data, .. }) => events.lock().unwrap().output(&data),
+                Some(ChannelMsg::ExitStatus { exit_status }) => exit = Some(exit_status),
+                Some(ChannelMsg::Close) | None => {
+                    let _ = session.disconnect(Disconnect::ByApplication, "", "en").await;
+                    return if exit.is_some() || session.is_closed() { End::Exit(exit) } else { End::Exit(None) };
+                }
+                Some(_) => {}
+            },
+        }
+    }
+}
+
+async fn keyboard_interactive<H: client::Handler>(
+    session: &mut client::Handle<H>,
+    user: &str,
+    password: &str,
+) -> Result<bool, russh::Error> {
+    let mut reply = session.authenticate_keyboard_interactive_start(user, None).await?;
+    // 服务器可能连发几轮（含空的一轮）；答过一次密码还在问就是密码不对
+    let mut answered = false;
+    for _ in 0..6 {
+        match reply {
+            KeyboardInteractiveAuthResponse::Success => return Ok(true),
+            KeyboardInteractiveAuthResponse::Failure { .. } => return Ok(false),
+            KeyboardInteractiveAuthResponse::InfoRequest { prompts, .. } => {
+                let secret = prompts.iter().any(|p| !p.echo);
+                if secret && answered {
+                    return Ok(false);
+                }
+                answered |= secret;
+                let answers = prompts.iter().map(|p| if p.echo { String::new() } else { password.to_string() }).collect();
+                reply = session.authenticate_keyboard_interactive_respond(answers).await?;
+            }
+        }
+    }
+    Ok(false)
+}
+
+// ---------- 密钥 ----------
+
+/// 导入 / 生成密钥的结果：解开的 OpenSSH 私钥（App 再用 Keystore 加密保存）和一行公钥
+#[derive(Debug, Clone)]
+pub struct KeyPair {
+    pub private_openssh: String,
+    pub public_openssh: String,
+    pub algorithm: String,
+    pub fingerprint: String,
+}
+
+/// 读私钥失败
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyError {
+    /// 加了口令，要先问口令
+    NeedPassphrase,
+    /// 口令不对
+    BadPassphrase,
+    /// 不是认得的私钥
+    Invalid(String),
+}
+
+impl KeyError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            KeyError::NeedPassphrase => "need_passphrase",
+            KeyError::BadPassphrase => "bad_passphrase",
+            KeyError::Invalid(_) => "invalid",
+        }
+    }
+}
+
+fn pair_of(key: &PrivateKey) -> Result<KeyPair, KeyError> {
+    let private_openssh = key.to_openssh(LineEnding::LF).map_err(|e| KeyError::Invalid(e.to_string()))?.to_string();
+    let public = key.public_key();
+    Ok(KeyPair {
+        private_openssh,
+        public_openssh: public.to_openssh().map_err(|e| KeyError::Invalid(e.to_string()))?,
+        algorithm: public.algorithm().as_str().to_string(),
+        fingerprint: public.fingerprint(HashAlg::Sha256).to_string(),
+    })
+}
+
+/// 新生成一把 Ed25519 密钥
+pub fn generate_ed25519(comment: &str) -> Result<KeyPair, KeyError> {
+    let mut seed = [0u8; 32];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut seed))
+        .map_err(|e| KeyError::Invalid(format!("random: {e}")))?;
+    let pair = ssh_key::private::Ed25519Keypair::from_seed(&seed);
+    seed.fill(0);
+    let mut key = PrivateKey::from(pair);
+    key.set_comment(comment);
+    pair_of(&key)
+}
+
+/// 读用户给的私钥（OpenSSH、PEM / PKCS#8、PuTTY），统一成不带口令的 OpenSSH 格式
+pub fn import_key(text: &str, passphrase: Option<&str>) -> Result<KeyPair, KeyError> {
+    match russh::keys::decode_secret_key(text, passphrase) {
+        Ok(key) => {
+            let key = if key.is_encrypted() {
+                let Some(p) = passphrase else { return Err(KeyError::NeedPassphrase) };
+                key.decrypt(p).map_err(|_| KeyError::BadPassphrase)?
+            } else {
+                key
+            };
+            pair_of(&key)
+        }
+        Err(russh::keys::Error::KeyIsEncrypted) => {
+            Err(if passphrase.is_some() { KeyError::BadPassphrase } else { KeyError::NeedPassphrase })
+        }
+        Err(e) => {
+            // 有口令时解不开多半是口令不对
+            if passphrase.is_some() && (text.contains("ENCRYPTED") || text.contains("OPENSSH")) {
+                Err(KeyError::BadPassphrase)
+            } else {
+                Err(KeyError::Invalid(e.to_string()))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

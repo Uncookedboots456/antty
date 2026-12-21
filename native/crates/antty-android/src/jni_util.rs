@@ -180,6 +180,43 @@ pub unsafe fn call_void(env: *mut JNIEnv, obj: jobject, mid: jmethodID, args: &[
 }
 
 /// # Safety
+/// env 是当前线程的；mid 属于 obj，签名返回 boolean，参数和 args 对得上。出异常算 false
+pub unsafe fn call_boolean(env: *mut JNIEnv, obj: jobject, mid: jmethodID, args: &[jvalue]) -> bool {
+    unsafe {
+        let r = ((**env).v1_1.CallBooleanMethodA)(env, obj, mid, args.as_ptr());
+        !clear_exception(env) && r
+    }
+}
+
+/// 字符串数组（元素可以是 None → null）；失败返回 null
+///
+/// # Safety
+/// env 是当前线程的
+pub unsafe fn to_string_array(env: *mut JNIEnv, items: &[Option<&str>]) -> jobjectArray {
+    unsafe {
+        let class = ((**env).v1_1.FindClass)(env, c"java/lang/String".as_ptr());
+        if class.is_null() {
+            clear_exception(env);
+            return std::ptr::null_mut();
+        }
+        let arr = ((**env).v1_1.NewObjectArray)(env, items.len() as i32, class, std::ptr::null_mut());
+        delete_local(env, class);
+        if arr.is_null() {
+            clear_exception(env);
+            return std::ptr::null_mut();
+        }
+        for (i, it) in items.iter().enumerate() {
+            if let Some(t) = it {
+                let js = to_jstring(env, t);
+                ((**env).v1_1.SetObjectArrayElement)(env, arr, i as i32, js);
+                delete_local(env, js);
+            }
+        }
+        arr
+    }
+}
+
+/// # Safety
 /// env 是当前线程的；mid 属于 obj，签名返回对象，参数和 args 对得上。返回局部引用，调用方负责删
 pub unsafe fn call_object(
     env: *mut JNIEnv,

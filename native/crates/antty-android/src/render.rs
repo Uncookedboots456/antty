@@ -309,7 +309,7 @@ impl RenderCtx {
             .lock()
             .unwrap()
             .resize(grid.0, grid.1, m.width, m.height);
-        let _ = s.pty.resize(
+        s.resize_io(
             grid.0,
             grid.1,
             (grid.0 as u32 * m.width) as u16,

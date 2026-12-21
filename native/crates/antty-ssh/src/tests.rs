@@ -1,0 +1,159 @@
+use super::*;
+use std::process::Command;
+
+fn keygen(dir: &std::path::Path, name: &str, kind: &str, pass: &str) -> String {
+    let path = dir.join(name);
+    let ok = Command::new("ssh-keygen")
+        .args(["-q", "-t", kind, "-N", pass, "-C", "test", "-f"])
+        .arg(&path)
+        .status()
+        .expect("ssh-keygen")
+        .success();
+    assert!(ok);
+    std::fs::read_to_string(path).unwrap()
+}
+
+fn tmpdir(tag: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("antty-ssh-test-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+#[test]
+fn generate_and_reimport() {
+    let k = generate_ed25519("antty").unwrap();
+    assert_eq!(k.algorithm, "ssh-ed25519");
+    assert!(k.public_openssh.starts_with("ssh-ed25519 AAAA"));
+    assert!(k.fingerprint.starts_with("SHA256:"));
+    assert!(k.private_openssh.contains("BEGIN OPENSSH PRIVATE KEY"));
+    let again = import_key(&k.private_openssh, None).unwrap();
+    assert_eq!(again.public_openssh, k.public_openssh);
+    // 两次生成不一样
+    assert_ne!(generate_ed25519("antty").unwrap().public_openssh, k.public_openssh);
+}
+
+#[test]
+fn import_passphrase_keys() {
+    let d = tmpdir("keys");
+    for kind in ["ed25519", "rsa", "ecdsa"] {
+        let text = keygen(&d, &format!("{kind}_enc"), kind, "secret");
+        assert_eq!(import_key(&text, None).unwrap_err(), KeyError::NeedPassphrase, "{kind}");
+        assert_eq!(import_key(&text, Some("wrong")).unwrap_err(), KeyError::BadPassphrase, "{kind}");
+        let k = import_key(&text, Some("secret")).unwrap();
+        // 导出的是不带口令的私钥，再读不要口令
+        let plain = import_key(&k.private_openssh, None).unwrap();
+        assert_eq!(plain.fingerprint, k.fingerprint, "{kind}");
+        let pubfile = std::fs::read_to_string(d.join(format!("{kind}_enc.pub"))).unwrap();
+        assert!(pubfile.starts_with(&k.public_openssh.split(' ').take(2).collect::<Vec<_>>().join(" ")), "{kind}");
+
+        let text = keygen(&d, &format!("{kind}_plain"), kind, "");
+        assert!(import_key(&text, None).is_ok(), "{kind}");
+    }
+    assert!(matches!(import_key("not a key", None), Err(KeyError::Invalid(_))));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+// ---------- 对着真的 sshd（tools/terminal/ssh-test.sh 起好后设环境变量再跑） ----------
+
+struct Rec {
+    trust: bool,
+    seen: Arc<Mutex<Vec<HostKey>>>,
+    out: Arc<Mutex<Vec<u8>>>,
+    end: std::sync::mpsc::Sender<End>,
+}
+
+impl Events for Rec {
+    fn host_key(&mut self, key: &HostKey) -> bool {
+        self.seen.lock().unwrap().push(key.clone());
+        self.trust
+    }
+    fn output(&mut self, data: &[u8]) {
+        self.out.lock().unwrap().extend_from_slice(data);
+    }
+    fn closed(&mut self, end: End) {
+        let _ = self.end.send(end);
+    }
+}
+
+struct Server {
+    port: u16,
+    user: String,
+    key: String,
+    host_pub: String,
+}
+
+fn server() -> Option<Server> {
+    let port = std::env::var("ANTTY_SSH_TEST_PORT").ok()?.parse().ok()?;
+    let dir = std::path::PathBuf::from(std::env::var("ANTTY_SSH_TEST_DIR").ok()?);
+    Some(Server {
+        port,
+        user: std::env::var("USER").unwrap_or_default(),
+        key: std::fs::read_to_string(dir.join("user")).ok()?,
+        host_pub: std::fs::read_to_string(dir.join("host.pub")).ok()?,
+    })
+}
+
+#[allow(clippy::type_complexity)]
+fn session(s: &Server, auth: Auth, trust: bool, port: u16) -> (Conn, std::sync::mpsc::Receiver<End>, Arc<Mutex<Vec<HostKey>>>, Arc<Mutex<Vec<u8>>>) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let out = Arc::new(Mutex::new(Vec::new()));
+    let cfg = Config { host: "127.0.0.1".into(), port, user: s.user.clone(), auth, cols: 80, rows: 24, term: "xterm-256color".into() };
+    let conn = connect(cfg, Rec { trust, seen: seen.clone(), out: out.clone(), end: tx }).unwrap();
+    (conn, rx, seen, out)
+}
+
+const WAIT: Duration = Duration::from_secs(20);
+
+#[test]
+#[ignore]
+fn live_key_login_runs_shell() {
+    let Some(s) = server() else { panic!("先跑 tools/terminal/ssh-test.sh") };
+    let (conn, end, seen, out) = session(&s, Auth::Key(s.key.clone()), true, s.port);
+    conn.write(b"stty size; echo $TERM; echo $((6*7)); exit 3\n".to_vec());
+    assert_eq!(end.recv_timeout(WAIT).unwrap(), End::Exit(Some(3)));
+    let text = String::from_utf8_lossy(&out.lock().unwrap()).to_string();
+    assert!(text.contains("24 80"), "{text}");
+    assert!(text.contains("xterm-256color"), "{text}");
+    assert!(text.contains("42"), "{text}");
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].algorithm, "ssh-ed25519");
+    // 和 host.pub 的前两段相同
+    let want: Vec<&str> = s.host_pub.split_whitespace().take(2).collect();
+    assert_eq!(seen[0].openssh.split_whitespace().take(2).collect::<Vec<_>>(), want);
+}
+
+#[test]
+#[ignore]
+fn live_resize_and_close() {
+    let Some(s) = server() else { panic!("先跑 tools/terminal/ssh-test.sh") };
+    let (conn, end, _, out) = session(&s, Auth::Key(s.key.clone()), true, s.port);
+    conn.resize(100, 30, 0, 0);
+    conn.write(b"sleep 0.3; stty size\n".to_vec());
+    let deadline = std::time::Instant::now() + WAIT;
+    while !String::from_utf8_lossy(&out.lock().unwrap()).contains("30 100") {
+        assert!(std::time::Instant::now() < deadline, "{}", String::from_utf8_lossy(&out.lock().unwrap()));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    conn.close();
+    assert_eq!(end.recv_timeout(WAIT).unwrap(), End::Closed);
+}
+
+#[test]
+#[ignore]
+fn live_failures() {
+    let Some(s) = server() else { panic!("先跑 tools/terminal/ssh-test.sh") };
+    let other = generate_ed25519("x").unwrap().private_openssh;
+    let (_c, end, _, _) = session(&s, Auth::Key(other), true, s.port);
+    assert!(matches!(end.recv_timeout(WAIT).unwrap(), End::Failed(Failure::Auth, _)));
+    let (_c, end, _, _) = session(&s, Auth::Password("nope".into()), true, s.port);
+    assert!(matches!(end.recv_timeout(WAIT).unwrap(), End::Failed(Failure::Auth, _)));
+    let (_c, end, seen, _) = session(&s, Auth::Key(s.key.clone()), false, s.port);
+    assert!(matches!(end.recv_timeout(WAIT).unwrap(), End::Failed(Failure::HostKeyRejected, _)));
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    // 没人监听的端口
+    let (_c, end, _, _) = session(&s, Auth::Key(s.key.clone()), true, 1);
+    assert!(matches!(end.recv_timeout(WAIT).unwrap(), End::Failed(Failure::Connect, _)));
+}

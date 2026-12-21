@@ -147,6 +147,121 @@ pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_sessionStart(
     }
 }
 
+/// `sshStart(host, port, user, password, keyPem, cols, rows, scrollback, fg, bg, cursor, ansi16, listener): Long`：
+/// 内置 SSH 客户端开一个会话（连接在后台进行）。password / keyPem 恰好给一个（另一个 null）。失败返回 0。
+/// listener 除了 onOutput / onExit 还要有 `onHostKey(algorithm, fingerprint, openssh): Boolean`（在连接线程上阻塞调用）。
+///
+/// # Safety
+/// 只由 JVM 调用；参数类型照 NativeEngine.kt 的声明。
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_sshStart(
+    env: *mut JNIEnv,
+    _this: jobject,
+    host: jstring,
+    port: jint,
+    user: jstring,
+    password: jstring,
+    key_pem: jstring,
+    cols: jint,
+    rows: jint,
+    scrollback_rows: jint,
+    fg: jint,
+    bg: jint,
+    cursor: jint,
+    ansi: jintArray,
+    listener: jobject,
+) -> jlong {
+    unsafe {
+        let auth = if !key_pem.is_null() {
+            antty_ssh::Auth::Key(from_jstring(env, key_pem))
+        } else {
+            antty_ssh::Auth::Password(from_jstring(env, password))
+        };
+        let cfg = antty_ssh::Config {
+            host: from_jstring(env, host),
+            port: port.clamp(1, 65535) as u16,
+            user: from_jstring(env, user),
+            auth,
+            cols: cols.clamp(1, 1000) as u16,
+            rows: rows.clamp(1, 1000) as u16,
+            term: "xterm-256color".into(),
+        };
+        let theme = theme(env, fg, bg, cursor, ansi);
+        match session::start_ssh(cfg, scrollback_rows.clamp(100, 50_000) as usize, &theme, listener) {
+            Ok(s) => session::into_handle(s),
+            Err(e) => {
+                log::error!("SSH 会话启动失败：{e}");
+                0
+            }
+        }
+    }
+}
+
+/// `sessionExitReason(h): String?`：SSH 会话失败的原因 `failed:<机器码>:<英文细节>`（机器码 connect / host_key / auth / session）；
+/// 其余情况 null。
+///
+/// # Safety
+/// 只由 JVM 调用；调用方持有 h 的一份引用。
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_sessionExitReason(
+    env: *mut JNIEnv,
+    _this: jobject,
+    h: jlong,
+) -> jstring {
+    match unsafe { session::borrow(h) }.and_then(|s| s.exit_reason()) {
+        Some(r) => unsafe { to_jstring(env, &r) },
+        None => std::ptr::null_mut(),
+    }
+}
+
+fn key_result(env: *mut JNIEnv, r: Result<antty_ssh::KeyPair, antty_ssh::KeyError>) -> jobjectArray {
+    // ["ok", 私钥, 公钥, 算法, 指纹] 或 ["err", 机器码, 细节]
+    unsafe {
+        match r {
+            Ok(k) => jni_util::to_string_array(env, &[Some("ok"), Some(&k.private_openssh), Some(&k.public_openssh), Some(&k.algorithm), Some(&k.fingerprint)]),
+            Err(e) => {
+                let detail = match &e {
+                    antty_ssh::KeyError::Invalid(d) => d.clone(),
+                    _ => String::new(),
+                };
+                jni_util::to_string_array(env, &[Some("err"), Some(e.code()), Some(&detail)])
+            }
+        }
+    }
+}
+
+/// `sshGenerateKey(comment): Array<String?>`：新的 Ed25519 密钥，结果格式见 key_result
+///
+/// # Safety
+/// 只由 JVM 调用。
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_sshGenerateKey(
+    env: *mut JNIEnv,
+    _this: jobject,
+    comment: jstring,
+) -> jobjectArray {
+    let comment = unsafe { from_jstring(env, comment) };
+    key_result(env, antty_ssh::generate_ed25519(&comment))
+}
+
+/// `sshImportKey(text, passphrase): Array<String?>`：读用户给的私钥（passphrase 可以是 null），结果格式见 key_result；
+/// 机器码 need_passphrase / bad_passphrase / invalid
+///
+/// # Safety
+/// 只由 JVM 调用。
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_sshImportKey(
+    env: *mut JNIEnv,
+    _this: jobject,
+    text: jstring,
+    passphrase: jstring,
+) -> jobjectArray {
+    let text = unsafe { from_jstring(env, text) };
+    let pass = (!passphrase.is_null()).then(|| unsafe { from_jstring(env, passphrase) });
+    key_result(env, antty_ssh::import_key(&text, pass.as_deref()))
+}
+
 /// `sessionKey(h, keyCode, meta, text, unshifted, down, repeat, composing): Boolean`。
 /// text 为当前布局产出的 UTF-8 字符串（null / 空串表示没有），unshifted 为不带修饰键时的标量码点（0 表示没有）。
 ///

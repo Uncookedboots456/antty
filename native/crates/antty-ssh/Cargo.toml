@@ -1,0 +1,17 @@
+[package]
+name = "antty-ssh"
+version = "0.1.0"
+description = "antty 内置 SSH 客户端（russh），不依赖 Android"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+log = "0.4.35"
+# 加密后端用 ring（aws-lc-rs 要 cmake 交叉编译，NDK 上麻烦）；不要 DH 组交换以外的冷门算法
+russh = { version = "0.66.2", default-features = false, features = [
+    "ring", "flate2", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh",
+    "key-ecdsa", "key-rsa", "key-encryption", "hash-sha1",
+] }
+tokio = { version = "1.54.1", features = ["rt", "net", "time", "sync", "macros"] }

@@ -4,10 +4,11 @@
 #   antty-term      安全封装：终端、渲染快照、PTY。不依赖 Android
 #   antty-host      桥接在宿主上起命令的 JNI，编成 libantty_host.so（App 和特权 helper 进程都加载）
 #   antty-sign      minisign 签名验证（发行版目录），antty-host 的 JNI 调它
+#   antty-ssh       内置 SSH 客户端（russh + ring），新引擎的 SSH 会话用它
 #   antty-android   JNI 入口，编成 libantty_engine.so
 [workspace]
 resolver = "3"
-members = ["crates/ghostty-vt-sys", "crates/antty-proc", "crates/antty-term", "crates/antty-render", "crates/antty-android", "crates/antty-host", "crates/antty-sign", "crates/antty-desktop"]
+members = ["crates/ghostty-vt-sys", "crates/antty-proc", "crates/antty-term", "crates/antty-render", "crates/antty-android", "crates/antty-host", "crates/antty-sign", "crates/antty-ssh", "crates/antty-desktop"]
 
 [workspace.package]
 edition = "2024"

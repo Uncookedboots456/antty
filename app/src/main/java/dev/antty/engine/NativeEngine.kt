@@ -39,6 +39,11 @@ object NativeEngine {
         fun onExit(code: Int)
     }
 
+    /** SSH 会话的监听者：多一个主机公钥确认（在连接线程上阻塞调用，返回是否信任） */
+    interface SshListener : SessionListener {
+        fun onHostKey(algorithm: String, fingerprint: String, openssh: String): Boolean
+    }
+
     /** 引擎和 libghostty-vt 的版本 */
     external fun version(): String
 
@@ -51,6 +56,25 @@ object NativeEngine {
         cols: Int, rows: Int, scrollbackRows: Int, fg: Int, bg: Int, cursor: Int, ansi: IntArray,
         listener: SessionListener,
     ): Long
+
+    /**
+     * 内置 SSH 客户端开一个会话（连接在后台进行，连上前按的键排队）。[password] 和 [keyPem]（解开的 OpenSSH 私钥）给一个。
+     * 失败返回 0。连接失败时 onExit(-1)，原因用 [sessionExitReason] 读。
+     */
+    external fun sshStart(
+        host: String, port: Int, user: String, password: String?, keyPem: String?,
+        cols: Int, rows: Int, scrollbackRows: Int, fg: Int, bg: Int, cursor: Int, ansi: IntArray,
+        listener: SshListener,
+    ): Long
+
+    /** SSH 会话失败的原因 `failed:<connect|host_key|auth|session>:<英文细节>`，其余 null */
+    external fun sessionExitReason(h: Long): String?
+
+    /** 新的 Ed25519 密钥：`["ok", 私钥, 公钥, 算法, 指纹]` 或 `["err", 机器码, 细节]` */
+    external fun sshGenerateKey(comment: String): Array<String?>?
+
+    /** 读私钥（OpenSSH / PEM / PuTTY），格式同 [sshGenerateKey]；机器码 need_passphrase / bad_passphrase / invalid */
+    external fun sshImportKey(text: String, passphrase: String?): Array<String?>?
 
     /** 一次按键。[text] 是输入字符（null 表示没有），[unshifted] 是不带修饰键的码点（0 表示没有），[composing] 表示死键组合中。返回 false 表示没处理。 */
     external fun sessionKey(

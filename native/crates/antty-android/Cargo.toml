@@ -13,6 +13,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 antty-render = { version = "0.1.0", path = "../antty-render" }
+antty-ssh = { path = "../antty-ssh" }
 antty-term = { path = "../antty-term" }
 jni-sys = "0.4.1"
 log = "0.4.35"

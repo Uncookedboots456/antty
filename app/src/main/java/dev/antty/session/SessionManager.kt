@@ -397,10 +397,16 @@ class SessionManager private constructor(context: Context) {
     class Entry private constructor(
         val id: String,
         val name: String,
+        /** 会话所在的环境；SSH 会话是空串（不属于任何环境） */
         val envId: String,
         val session: TerminalSession?,
         engineHandle: Long,
+        /** SSH 会话连的主机（[dev.antty.ssh.SshHost.id]）；本地会话是 null */
+        val sshHostId: String? = null,
     ) {
+        /** SSH 会话失败的原因（`failed:<机器码>:<细节>`），会话结束后读 */
+        @Volatile var exitReason: String? = null
+
         val isNewEngine: Boolean get() = session == null
 
         private val handleLock = Any()
@@ -464,6 +470,7 @@ class SessionManager private constructor(context: Context) {
         companion object {
             fun classic(id: String, session: TerminalSession, name: String, envId: String) = Entry(id, name, envId, session, 0L)
             fun engine(id: String, name: String, envId: String) = Entry(id, name, envId, null, 0L)
+            fun ssh(id: String, name: String, hostId: String) = Entry(id, name, "", null, 0L, hostId)
         }
     }
 
@@ -540,6 +547,74 @@ class SessionManager private constructor(context: Context) {
         return entry
     }
 
+    // ---------- SSH ----------
+
+    /** SSH 主机、密钥、已知主机（App 私有目录，不进环境） */
+    val ssh: dev.antty.ssh.SshStore by lazy {
+        dev.antty.ssh.SshStore(java.io.File(appContext.filesDir, "private/ssh"), dev.antty.ssh.KeystoreCipher())
+    }
+
+    /** 服务器的主机公钥是新的或变了，要人确认。[respond] 只调一次（任何线程） */
+    class HostKeyRequest(
+        val host: dev.antty.ssh.SshHost,
+        val status: dev.antty.ssh.HostKeyStatus,
+        val algorithm: String,
+        val fingerprint: String,
+        val respond: (Boolean) -> Unit,
+    )
+
+    /** 主屏在前台时设置：把主机公钥确认交给它显示。没有人接时一律不信任。 */
+    @Volatile var hostKeyPrompt: ((HostKeyRequest) -> Unit)? = null
+
+    /**
+     * 开一个 SSH 会话（新引擎）。[password] 给密码登录用；主机配了密钥时用密钥（Keystore 解开，只在内存里交给 native）。
+     * 主机公钥：已知且一致直接连；新的或变了交给 [hostKeyPrompt]，等人决定（最多 [HOST_KEY_WAIT_S] 秒），信任了才记住。
+     * 返回 null 表示没开起来（私钥解不开、native 失败）。
+     */
+    fun openSsh(host: dev.antty.ssh.SshHost, password: String?): Entry? {
+        val keyPem = host.keyId?.let { ssh.privateKey(it) ?: return null }
+        val id = UUID.randomUUID().toString().take(8)
+        val t = settings.settings.value.terminal
+        val entry = synchronized(_sessions) {
+            Entry.ssh(id, SessionNames.next(host.name, _sessions.map { it.name }), host.id)
+        }
+        val h = NativeEngine.sshStart(
+            host.host, host.port, host.user, if (keyPem == null) password.orEmpty() else null, keyPem,
+            80, 24, t.scrollbackRows, Palette.TERMINAL_FG, Palette.TERMINAL_BG, Palette.CURSOR, Palette.ANSI,
+            object : NativeEngine.SshListener {
+                override fun onOutput() {
+                    entry.onEngineOutput?.invoke()
+                }
+
+                override fun onExit(code: Int) {
+                    finishEngine(entry, code)
+                }
+
+                override fun onHostKey(algorithm: String, fingerprint: String, openssh: String): Boolean {
+                    val status = ssh.check(host.host, host.port, openssh)
+                    if (status == dev.antty.ssh.HostKeyStatus.KNOWN) return true
+                    val prompt = hostKeyPrompt ?: return false
+                    val latch = java.util.concurrent.CountDownLatch(1)
+                    val answer = java.util.concurrent.atomic.AtomicBoolean(false)
+                    val once = java.util.concurrent.atomic.AtomicBoolean(false)
+                    prompt(HostKeyRequest(host, status, algorithm, fingerprint) { ok ->
+                        if (once.compareAndSet(false, true)) {
+                            answer.set(ok)
+                            latch.countDown()
+                        }
+                    })
+                    if (!latch.await(HOST_KEY_WAIT_S, java.util.concurrent.TimeUnit.SECONDS)) return false
+                    if (answer.get()) ssh.trust(host.host, host.port, algorithm, fingerprint, openssh)
+                    return answer.get()
+                }
+            },
+        )
+        if (h == 0L || !entry.setInitialEngineHandle(h)) return null
+        synchronized(_sessions) { _sessions += entry }
+        changed()
+        return entry
+    }
+
     /** 环境的显示名（清单里的 name），读不到时用发行版名。 */
     fun envName(env: EnvDirs): String = envs.get(env.id)?.name ?: dev.antty.sandbox.RootfsInstaller.DISTRO_NAME
 
@@ -568,6 +643,7 @@ class SessionManager private constructor(context: Context) {
     }
 
     private fun finishEngine(entry: Entry, code: Int) {
+        if (entry.sshHostId != null) entry.exitReason = entry.withEngineHandle { NativeEngine.sessionExitReason(it) }
         val removed = synchronized(_sessions) { _sessions.remove(entry) }
         bridge.closeSession(entry.id)
         entry.releaseOwnerHandle()
@@ -624,6 +700,9 @@ class SessionManager private constructor(context: Context) {
     companion object {
         @Volatile private var instance: SessionManager? = null
         private val initializing = ThreadLocal<Boolean>()
+
+        /** 等人确认 SSH 主机公钥的最长时间（秒），超时算不信任 */
+        private const val HOST_KEY_WAIT_S = 120L
 
         private const val COMPAT_ASSET = "compat.json"
         private const val DISTROS_ASSET = "distros.json"

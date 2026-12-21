@@ -1,4 +1,5 @@
-//! 一个新引擎会话：libghostty 终端 + PTY（里面跑 proot）+ 读线程。
+//! 一个新引擎会话：libghostty 终端 + 传输层（[`Io`]：PTY 里跑 proot，或者内置 SSH 客户端的连接）+ 读线程。
+//! SSH 会话没有读写线程：antty-ssh 的连接线程直接把输出喂给终端、按键字节经 `Conn::write` 排进它的通道。
 //! 读线程把输出喂给终端、把查询的回应写回 PTY，然后通知 Kotlin 的监听者（`onOutput()`：该画了；`onExit(int)`：程序结束了）。
 //! 终端状态和界面无关：界面关掉、Surface 没了，会话照样跑；渲染器有 Surface 时再接上来读快照。
 //! 写给程序的字节（按键、粘贴、查询的回应）都交给专门的写线程：程序不读输入时 PTY 会写满，
@@ -17,13 +18,21 @@ use jni_sys::{jmethodID, jobject, jvalue};
 use crate::jni_util::{self, GlobalRef};
 use crate::keymap;
 
+/// 会话的另一头
+pub enum Io {
+    Pty(Pty),
+    Ssh(antty_ssh::Conn),
+}
+
 pub struct Shared {
     pub term: Mutex<Terminal>,
-    pub pty: Pty,
+    pub io: Io,
+    /// SSH 会话失败的原因（`failed:<机器码>:<英文细节>`），给 Kotlin 在 onExit 后读
+    exit_reason: Mutex<Option<String>>,
     encoder: Mutex<KeyEncoder>,
     mouse_encoder: Mutex<MouseEncoder>,
-    /// 交给写线程的字节；Shared 释放时发送端随之关闭，写线程退出
-    writer: Mutex<Sender<Vec<u8>>>,
+    /// 交给写线程的字节（只有 PTY 会话有）；Shared 释放时发送端随之关闭，写线程退出
+    writer: Mutex<Option<Sender<Vec<u8>>>>,
     /// 有新输出、渲染线程还没画：避免大量输出时每次 read 都通知 Kotlin
     pub pending: AtomicBool,
     listener: GlobalRef,
@@ -37,9 +46,32 @@ unsafe impl Sync for Shared {}
 
 impl Shared {
     fn send(&self, bytes: Vec<u8>) {
-        if !bytes.is_empty() {
-            let _ = self.writer.lock().unwrap().send(bytes);
+        if bytes.is_empty() {
+            return;
         }
+        match &self.io {
+            Io::Ssh(c) => c.write(bytes),
+            Io::Pty(_) => {
+                if let Some(w) = self.writer.lock().unwrap().as_ref() {
+                    let _ = w.send(bytes);
+                }
+            }
+        }
+    }
+
+    /// 改远端的窗口尺寸（PTY 的 TIOCSWINSZ / SSH 的 window-change）
+    pub fn resize_io(&self, cols: u16, rows: u16, px_w: u16, px_h: u16) {
+        match &self.io {
+            Io::Pty(p) => {
+                let _ = p.resize(cols, rows, px_w, px_h);
+            }
+            Io::Ssh(c) => c.resize(cols, rows, px_w, px_h),
+        }
+    }
+
+    /// SSH 会话失败的原因；PTY 会话和正常结束都是 None
+    pub fn exit_reason(&self) -> Option<String> {
+        self.exit_reason.lock().unwrap().clone()
     }
 
     fn notify_output(&self) {
@@ -196,10 +228,11 @@ pub unsafe fn start(
         .map_err(|e| e.to_string())?;
     let shared = Arc::new(Shared {
         term: Mutex::new(term),
-        pty,
+        io: Io::Pty(pty),
+        exit_reason: Mutex::new(None),
         encoder: Mutex::new(KeyEncoder::new().map_err(|e| e.to_string())?),
         mouse_encoder: Mutex::new(MouseEncoder::new().map_err(|e| e.to_string())?),
-        writer: Mutex::new(tx),
+        writer: Mutex::new(Some(tx)),
         pending: AtomicBool::new(false),
         // SAFETY: env 是当前线程的
         listener: unsafe { GlobalRef::new(env, listener) },
@@ -217,16 +250,26 @@ pub unsafe fn start(
 impl Shared {
     /// 结束程序：先 SIGHUP（shell 能正常退出、存历史），1 秒后还没退就 SIGKILL。
     /// proot 带 --kill-on-exit，它一死环境里的程序都会被结束。读线程读到结束后回调 onExit。
+    /// SSH 会话：断开连接，连接线程收尾后回调 onExit。
     pub fn close(self: &Arc<Self>) {
-        self.pty.hangup();
+        let pty = match &self.io {
+            Io::Ssh(c) => {
+                c.close();
+                return;
+            }
+            Io::Pty(p) => p,
+        };
+        pty.hangup();
         let s = self.clone();
         let _ = std::thread::Builder::new()
             .name("antty-pty-kill".into())
             .spawn(move || {
                 std::thread::sleep(std::time::Duration::from_secs(1));
-                if !s.pty.exited() {
+                if let Io::Pty(p) = &s.io
+                    && !p.exited()
+                {
                     log::warn!("程序没响应 SIGHUP，改用 SIGKILL");
-                    s.pty.kill();
+                    p.kill();
                 }
             });
     }
@@ -434,9 +477,10 @@ impl Shared {
 
 fn read_loop(s: Arc<Shared>) {
     let attached = jni_util::attach_daemon().is_some();
+    let Io::Pty(pty) = &s.io else { return };
     let mut buf = vec![0u8; 64 * 1024];
     loop {
-        let n = match s.pty.read(&mut buf) {
+        let n = match pty.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => n,
             Err(e) => {
@@ -452,7 +496,7 @@ fn read_loop(s: Arc<Shared>) {
         s.send(responses);
         s.notify_output();
     }
-    let code = s.pty.wait().unwrap_or(-1);
+    let code = pty.wait().unwrap_or(-1);
     log::info!("会话结束，退出码 {code}");
     if let Some(env) = jni_util::current_env() {
         // SAFETY: 当前线程挂在 JVM 上；onExit(I)V
@@ -519,6 +563,135 @@ fn compute_consumed(
         alt: alt_consumed,
         ..Mods::default()
     }
+}
+
+// ---------- SSH 会话 ----------
+
+/// 连接线程拿到 Shared 之前（connect 返回之后才建得出 Shared）先在这里等
+type Slot = (Mutex<Option<Arc<Shared>>>, std::sync::Condvar);
+
+struct SshEvents {
+    slot: Arc<Slot>,
+    on_host_key: jmethodID,
+    attached: bool,
+}
+
+// SAFETY: jmethodID 在进程里全局有效
+unsafe impl Send for SshEvents {}
+
+impl SshEvents {
+    fn shared(&self) -> Arc<Shared> {
+        let (m, cv) = &*self.slot;
+        let mut g = m.lock().unwrap();
+        while g.is_none() {
+            g = cv.wait(g).unwrap();
+        }
+        g.as_ref().unwrap().clone()
+    }
+
+    /// 连接线程第一次回调 Java 时挂到 JVM 上（守护线程），结束时摘下
+    fn env(&mut self) -> Option<*mut jni_sys::JNIEnv> {
+        if !self.attached {
+            self.attached = jni_util::attach_daemon().is_some();
+        }
+        jni_util::current_env()
+    }
+}
+
+impl antty_ssh::Events for SshEvents {
+    fn host_key(&mut self, key: &antty_ssh::HostKey) -> bool {
+        let s = self.shared();
+        let Some(env) = self.env() else { return false };
+        // SAFETY: 当前线程挂在 JVM 上；onHostKey(String,String,String)Z
+        unsafe {
+            let a = jni_util::to_jstring(env, &key.algorithm);
+            let f = jni_util::to_jstring(env, &key.fingerprint);
+            let o = jni_util::to_jstring(env, &key.openssh);
+            let ok = jni_util::call_boolean(env, s.listener.get(), self.on_host_key, &[jvalue { l: a }, jvalue { l: f }, jvalue { l: o }]);
+            jni_util::delete_local(env, a);
+            jni_util::delete_local(env, f);
+            jni_util::delete_local(env, o);
+            ok
+        }
+    }
+
+    fn output(&mut self, data: &[u8]) {
+        let s = self.shared();
+        self.env();
+        let responses = {
+            let mut t = s.term.lock().unwrap();
+            t.write(data);
+            t.take_responses()
+        };
+        s.send(responses);
+        s.notify_output();
+    }
+
+    fn closed(&mut self, end: antty_ssh::End) {
+        let s = self.shared();
+        let code = match &end {
+            antty_ssh::End::Exit(Some(c)) => *c as i32,
+            antty_ssh::End::Exit(None) | antty_ssh::End::Closed => 0,
+            antty_ssh::End::Failed(kind, detail) => {
+                *s.exit_reason.lock().unwrap() = Some(format!("failed:{}:{detail}", kind.code()));
+                -1
+            }
+        };
+        if let Some(env) = self.env() {
+            // SAFETY: 当前线程挂在 JVM 上；onExit(I)V
+            unsafe { jni_util::call_void(env, s.listener.get(), s.on_exit, &[jvalue { i: code }]) };
+        }
+        // 放掉连接线程手里的引用（析构 GlobalRef 要在挂着的时候），再摘下
+        drop(s);
+        self.slot.0.lock().unwrap().take();
+        if self.attached {
+            jni_util::detach();
+            self.attached = false;
+        }
+    }
+}
+
+/// 开一个 SSH 会话（连接在后台进行；连上之前按的键排队）。
+///
+/// # Safety
+/// 在挂在 JVM 上的线程调用；listener 有 `onOutput()V`、`onExit(I)V` 和 `onHostKey(String,String,String)Z`
+pub unsafe fn start_ssh(
+    cfg: antty_ssh::Config,
+    scrollback_rows: usize,
+    theme: &Theme,
+    listener: jobject,
+) -> Result<Arc<Shared>, String> {
+    let env = jni_util::current_env().ok_or("当前线程没有挂在 JVM 上")?;
+    let (on_output, on_exit, on_host_key) = unsafe {
+        (
+            jni_util::method(env, listener, "onOutput", "()V").ok_or("监听者没有 onOutput()")?,
+            jni_util::method(env, listener, "onExit", "(I)V").ok_or("监听者没有 onExit(int)")?,
+            jni_util::method(env, listener, "onHostKey", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Z")
+                .ok_or("监听者没有 onHostKey(String, String, String)")?,
+        )
+    };
+    let mut term = Terminal::new(cfg.cols, cfg.rows).map_err(|e| e.to_string())?;
+    let _ = term.set_scrollback_max_lines(scrollback_rows);
+    term.set_theme(theme).map_err(|e| e.to_string())?;
+    let slot: Arc<Slot> = Arc::new((Mutex::new(None), std::sync::Condvar::new()));
+    let conn = antty_ssh::connect(cfg, SshEvents { slot: slot.clone(), on_host_key, attached: false })
+        .map_err(|e| e.to_string())?;
+    let shared = Arc::new(Shared {
+        term: Mutex::new(term),
+        io: Io::Ssh(conn),
+        exit_reason: Mutex::new(None),
+        encoder: Mutex::new(KeyEncoder::new().map_err(|e| e.to_string())?),
+        mouse_encoder: Mutex::new(MouseEncoder::new().map_err(|e| e.to_string())?),
+        writer: Mutex::new(None),
+        pending: AtomicBool::new(false),
+        // SAFETY: env 是当前线程的
+        listener: unsafe { GlobalRef::new(env, listener) },
+        on_output,
+        on_exit,
+    });
+    *slot.0.lock().unwrap() = Some(shared.clone());
+    slot.1.notify_all();
+    Ok(shared)
 }
 
 #[cfg(test)]
