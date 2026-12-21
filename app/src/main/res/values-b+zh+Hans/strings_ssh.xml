@@ -35,6 +35,7 @@
     <string name="ssh_import_need_pass">这把密钥有口令保护。</string>
     <string name="ssh_import_bad_pass">口令不对</string>
     <string name="ssh_import_invalid">读不出私钥</string>
+    <string name="ssh_import_duplicate">已经导入过，名字是「%1$s」</string>
     <string name="ssh_forget_title">忘记 %1$s？</string>
     <string name="ssh_forget_msg">下次连接时会再请你确认主机公钥。</string>
     <string name="ssh_forget">忘记</string>

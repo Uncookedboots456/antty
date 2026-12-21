@@ -211,9 +211,16 @@ private fun SettingsActivity.importKey() {
         } else {
             val cm = getSystemService(ClipboardManager::class.java)
             val t = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
-            if (t.isBlank()) toast(getString(R.string.ssh_import_empty)) else importKeyText(t, null)
+            if (t.isBlank()) toast(getString(R.string.ssh_import_empty)) else importKeyText(t, null, fromClipboard = true)
         }
     }
+}
+
+/** 剪贴板里还是这段私钥就清掉（用户已经复制了别的就不动） */
+private fun SettingsActivity.clearClipboardIf(text: String) {
+    val cm = getSystemService(ClipboardManager::class.java) ?: return
+    val now = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString()
+    if (now == text) runCatching { cm.clearPrimaryClip() }
 }
 
 /** 文件选择器选好了私钥文件（最多读 64 KiB） */
@@ -242,24 +249,32 @@ private fun java.io.InputStream.readNBytesCompat(max: Int): ByteArray {
     return out.toByteArray()
 }
 
-/** 解析私钥；要口令就问，口令错了再问。成功后问名字再存。 */
-private fun SettingsActivity.importKeyText(text: String, passphrase: String?) {
+/** 解析私钥；要口令就问，口令错了再问。成功后问名字再存；从剪贴板来的，存好后清掉剪贴板（输入法会把它当候选给出）。 */
+private fun SettingsActivity.importKeyText(text: String, passphrase: String?, fromClipboard: Boolean = false) {
     ui.launch {
         val r = withContext(Dispatchers.IO) { NativeEngine.sshImportKey(text, passphrase) }
         when {
             r == null -> toast(getString(R.string.ssh_import_invalid))
             r[0] == "ok" -> {
+                // 同一把钥（指纹相同）不再存第二份
+                val same = withContext(Dispatchers.IO) { manager.ssh.keys() }.firstOrNull { it.fingerprint == r[4] }
+                if (same != null) {
+                    if (fromClipboard) clearClipboardIf(text)
+                    toast(getString(R.string.ssh_import_duplicate, same.name))
+                    return@launch
+                }
                 val comment = r[2]!!.trim().split(Regex("\\s+")).drop(2).joinToString(" ")
                 textInput(getString(R.string.common_import), r[4], comment.ifEmpty { defaultKeyName() }, getString(R.string.ssh_key_name),
                     getString(R.string.common_save), mono = true,
                     validate = { if (it.isBlank()) getString(R.string.ssh_key_name) else null }) { name ->
                     ui.launch { withContext(Dispatchers.IO) { manager.ssh.addKey(name.trim(), r[1]!!, r[2]!!, r[3]!!, r[4]!!) } }
+                    if (fromClipboard) clearClipboardIf(text)
                 }
             }
             r[1] == "need_passphrase" || r[1] == "bad_passphrase" -> {
                 val msg = getString(if (r[1] == "bad_passphrase") R.string.ssh_import_bad_pass else R.string.ssh_import_need_pass)
                 textInput(getString(R.string.ssh_import_passphrase), msg, "", getString(R.string.ssh_import_passphrase),
-                    getString(R.string.common_import), password = true, validate = { null }) { importKeyText(text, it) }
+                    getString(R.string.common_import), password = true, validate = { null }) { importKeyText(text, it, fromClipboard) }
             }
             else -> toast(getString(R.string.ssh_import_invalid))
         }

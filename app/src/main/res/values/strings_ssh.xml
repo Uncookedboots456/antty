@@ -35,6 +35,7 @@
     <string name="ssh_import_need_pass">This key is protected by a passphrase.</string>
     <string name="ssh_import_bad_pass">Wrong passphrase</string>
     <string name="ssh_import_invalid">Not a private key antty can read</string>
+    <string name="ssh_import_duplicate">Already imported as “%1$s”</string>
     <string name="ssh_forget_title">Forget %1$s?</string>
     <string name="ssh_forget_msg">You\'ll be asked to confirm its host key again next time.</string>
     <string name="ssh_forget">Forget</string>

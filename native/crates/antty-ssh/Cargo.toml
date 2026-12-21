@@ -9,9 +9,10 @@ publish.workspace = true
 
 [dependencies]
 log = "0.4.35"
-# 加密后端用 ring（aws-lc-rs 要 cmake 交叉编译，NDK 上麻烦）；不要 DH 组交换以外的冷门算法
+# 加密后端用 ring（aws-lc-rs 要 cmake 交叉编译，NDK 上麻烦）；不要 DH 组交换以外的冷门算法。
+# 抗量子密钥交换要开：mlkem768x25519 是 OpenSSH 10 的默认，sntrup761x25519 是 OpenSSH 9.0–9.9 的默认（都是纯 Rust 实现，和 ring 无关）
 russh = { version = "0.66.2", default-features = false, features = [
-    "ring", "flate2", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh",
+    "ring", "flate2", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "kex-mlkem", "kex-sntrup",
     "key-ecdsa", "key-rsa", "key-encryption", "hash-sha1",
 ] }
 tokio = { version = "1.54.1", features = ["rt", "net", "time", "sync", "macros"] }

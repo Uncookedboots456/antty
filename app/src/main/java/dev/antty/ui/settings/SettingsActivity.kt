@@ -139,9 +139,11 @@ class SettingsActivity : Activity() {
     internal val pickFontRequest = 41
     /** 环境：导入 rootfs 选文件、备份建文件的请求码。 */
     internal val pickRootfsRequest = 42
-    internal val pickSshKeyRequest = 44
     internal val backupRequest = 43
+    /** 导出诊断报告：建文件（会写入选中的文件）。 */
     internal val exportDiagRequest = 44
+    /** SSH 导入私钥：选文件。请求码不能和上面重复：44 曾经撞上诊断导出，选中的私钥文件被报告覆盖。 */
+    internal val pickSshKeyRequest = 45
 
     /** 环境详情页看的是哪个环境（id）。 */
     internal var selectedEnv: String? = null
@@ -669,14 +671,14 @@ class SettingsActivity : Activity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == pickFontRequest && resultCode == RESULT_OK) data?.data?.let { importFont(it) }
-        if (requestCode == pickRootfsRequest && resultCode == RESULT_OK) data?.data?.let { onRootfsPicked(it) }
-        if (requestCode == pickSshKeyRequest && resultCode == RESULT_OK) data?.data?.let { onSshKeyPicked(it) }
-        if (requestCode == backupRequest) {
-            if (resultCode == RESULT_OK) data?.data?.let { onBackupTarget(it) } else pendingBackup = null
-        }
-        if (requestCode == exportDiagRequest && resultCode == RESULT_OK) {
-            data?.data?.let { uri ->
+        // 一个请求码只进一个分支（以前是一串 if，请求码撞了会把选中的文件交给两个处理）
+        val uri = data?.data
+        when (requestCode) {
+            pickFontRequest -> if (resultCode == RESULT_OK && uri != null) importFont(uri)
+            pickRootfsRequest -> if (resultCode == RESULT_OK && uri != null) onRootfsPicked(uri)
+            pickSshKeyRequest -> if (resultCode == RESULT_OK && uri != null) onSshKeyPicked(uri)
+            backupRequest -> if (resultCode == RESULT_OK && uri != null) onBackupTarget(uri) else pendingBackup = null
+            exportDiagRequest -> if (resultCode == RESULT_OK && uri != null) {
                 val report = dev.antty.diag.Diagnostics.buildReport(this, manager)
                 val ok = runCatching {
                     contentResolver.openOutputStream(uri)?.use { it.write(report.toByteArray(Charsets.UTF_8)) } ?: error("no stream")
