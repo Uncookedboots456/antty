@@ -737,3 +737,32 @@ fn capslock_ctrl_fallback_locks_altgr_composing_and_numpad_nav() {
         .is_empty()
     );
 }
+
+#[test]
+fn links_osc8_plain_and_wrapped() {
+    let mut t = Terminal::new(20, 6).unwrap();
+    // 第 0 行：OSC 8 超链接，显示文字和地址不一样
+    t.write(b"\x1b]8;;https://example.com/real\x1b\\click here\x1b]8;;\x1b\\ end\r\n");
+    // 第 1 行：普通网址；第 2–3 行：一个长网址软换行成两行
+    t.write(b"see https://a.io/x\r\n");
+    t.write(b"https://abc.example/0123456789 tail\r\n");
+    let l = t.link_at(2, 0).unwrap().unwrap();
+    assert_eq!(l, Link { uri: "https://example.com/real".into(), explicit: true });
+    assert_eq!(t.link_at(12, 0).unwrap(), None, "end 不在链接上");
+    assert_eq!(t.link_at(6, 1).unwrap().unwrap(), Link { uri: "https://a.io/x".into(), explicit: false });
+    assert_eq!(t.link_at(1, 1).unwrap(), None);
+    // 点在换行后的那一半上也认得整条
+    let want = "https://abc.example/0123456789";
+    assert_eq!(t.link_at(3, 3).unwrap().unwrap().uri, want);
+    assert_eq!(t.link_at(3, 2).unwrap().unwrap().uri, want);
+    assert_eq!(t.link_at(15, 3).unwrap(), None, "tail 不是网址");
+}
+
+#[test]
+fn links_next_to_wide_characters() {
+    let mut t = Terminal::new(30, 3).unwrap();
+    t.write("见https://x.cn/a。".as_bytes());
+    // 「见」占第 0、1 格，网址从第 2 格开始
+    assert_eq!(t.link_at(2, 0).unwrap().unwrap().uri, "https://x.cn/a");
+    assert_eq!(t.link_at(1, 0).unwrap(), None);
+}

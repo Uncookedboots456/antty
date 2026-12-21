@@ -33,4 +33,9 @@
     <string name="main_empty_title">没有会话</string>
     <string name="main_empty_new">新建 %1$s 会话</string>
     <string name="main_empty_hint">在会话里运行 antty --help 查看用法</string>
+    <string name="main_link_title">打开这个链接？</string>
+    <string name="main_link_title_copy">链接</string>
+    <string name="main_link_open">打开</string>
+    <string name="main_link_copied">已复制链接</string>
+    <string name="main_link_no_app">没有能打开这个链接的应用</string>
 </resources>

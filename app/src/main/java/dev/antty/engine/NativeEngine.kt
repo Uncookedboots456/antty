@@ -86,6 +86,8 @@ object NativeEngine {
 
     /** 选区：按词选中 / 指定范围 / 全选 / 拖动起止端（返回是否发生交叉交换）/ 清空 / 取文本 / 取视口端点坐标 */
     external fun sessionSelectWord(h: Long, col: Int, row: Int): Boolean
+    /** 视口 (col, row) 上的链接地址（OSC 8 超链接或认出来的网址），不在链接上返回 null */
+    external fun sessionLinkAt(h: Long, col: Int, row: Int): String?
     external fun sessionSelectRange(h: Long, startCol: Int, startRow: Int, endCol: Int, endRow: Int): Boolean
     external fun sessionSelectAll(h: Long): Boolean
     external fun sessionUpdateSelection(h: Long, isStart: Boolean, col: Int, row: Int): Boolean

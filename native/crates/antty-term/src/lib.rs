@@ -13,6 +13,7 @@ use core::fmt;
 pub use ghostty_vt_sys as sys;
 
 mod keys;
+mod link;
 mod mouse;
 mod palette;
 mod pty;
@@ -25,7 +26,7 @@ pub use mouse::{MouseAction, MouseButton, MouseEncoder, MouseSize};
 pub use palette::xterm_palette;
 pub use pty::{Pty, PtyWriter, SpawnSpec};
 pub use render::{CellView, ColorRef, Cursor, CursorShape, RenderState, Wide};
-pub use terminal::{SelectionBounds, Terminal, Theme};
+pub use terminal::{Link, SelectionBounds, Terminal, Theme};
 
 /// libghostty-vt 返回的错误码（`GhosttyResult` 里除 SUCCESS 以外的值）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

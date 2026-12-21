@@ -371,6 +371,11 @@ impl Shared {
         ok
     }
 
+    /// 视口 (col, row) 上的链接地址（OSC 8 或认出来的网址）
+    pub fn link_at(&self, col: u16, row: u32) -> Option<String> {
+        self.term.lock().unwrap().link_at(col, row).ok().flatten().map(|l| l.uri)
+    }
+
     pub fn select_range(&self, sc: u16, sr: u32, ec: u16, er: u32) -> bool {
         let ok = self
             .term

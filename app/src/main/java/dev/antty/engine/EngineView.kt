@@ -145,6 +145,8 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
     var onError: ((String) -> Unit)? = null
     var onGridChanged: ((cols: Int, rows: Int) -> Unit)? = null
     var onTap: ((MotionEvent) -> Unit)? = null
+    /** 点到了链接（终端程序没开鼠标上报时）：交给界面确认后再打开 */
+    var onLink: ((String) -> Unit)? = null
     /** 双指缩放回调：传入累积比例，返回重置后的累积比例（和 TerminalViewClient.onScale 约定一致） */
     var onScale: ((scale: Float) -> Float)? = null
     /** 选区端点变化回调（null 表示已退出选区） */
@@ -223,8 +225,17 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
                 return true
             }
             requestFocus()
-            onTap?.invoke(e)
             val h = uiSession
+            // 程序没要鼠标事件时，点到链接就问要不要打开（不弹输入法）；程序要鼠标时点击照常交给它
+            if (h != 0L && onLink != null && !NativeEngine.sessionMouseTracking(h)) {
+                val (col, row) = pixelToCell(e.x, e.y)
+                val uri = NativeEngine.sessionLinkAt(h, col, row)
+                if (uri != null) {
+                    onLink?.invoke(uri)
+                    return true
+                }
+            }
+            onTap?.invoke(e)
             if (h != 0L && NativeEngine.sessionMouseTracking(h) &&
                 (!e.isFromSource(InputDevice.SOURCE_MOUSE) || (e.buttonState and MotionEvent.BUTTON_PRIMARY) != 0)
             ) {

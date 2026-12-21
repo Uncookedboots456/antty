@@ -420,6 +420,7 @@ class MainActivity : Activity() {
                 }
             }
             onMiddleClickPaste = { KeyboardListener().onPaste() }
+            onLink = { uri -> showLink(uri) }
         }
         frame.addView(engineView, FrameLayout.LayoutParams(MATCH, MATCH))
         selectionOverlay = SelectionOverlay(context, engineView) { text -> copyToClipboard(text) }
@@ -984,38 +985,90 @@ class MainActivity : Activity() {
     }
 
     private fun confirmClose(entry: SessionManager.Entry) {
+        showDialog(getString(R.string.main_close_title, entry.name), getString(R.string.main_close_body), mono = false,
+            DialogButton(getString(R.string.common_cancel), DialogStyle.NEUTRAL) {},
+            DialogButton(getString(R.string.main_close_session), DialogStyle.DANGER) { closeSession(entry) })
+    }
+
+    /**
+     * 点到了终端里的链接：先确认再打开。链接来自终端输出（可能是 Agent 写的，OSC 8 显示的文字也可以和地址不一样），
+     * 所以框里显示完整地址；只有 http(s) 和 mailto 能直接打开，别的（file:// 等）只能复制。
+     */
+    private fun showLink(uri: String) {
+        val scheme = uri.substringBefore(':').lowercase(java.util.Locale.ROOT)
+        val openable = scheme in setOf("http", "https", "mailto")
+        val buttons = buildList {
+            add(DialogButton(getString(R.string.common_copy), if (openable) DialogStyle.NEUTRAL else DialogStyle.PRIMARY) {
+                copyToClipboard(uri)
+                Toast.makeText(this@MainActivity, getString(R.string.main_link_copied), Toast.LENGTH_SHORT).show()
+            })
+            if (openable) add(DialogButton(getString(R.string.main_link_open), DialogStyle.PRIMARY) {
+                val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(uri)).addCategory(Intent.CATEGORY_BROWSABLE)
+                runCatching { startActivity(intent) }.onFailure {
+                    Toast.makeText(this@MainActivity, getString(R.string.main_link_no_app), Toast.LENGTH_SHORT).show()
+                }
+            })
+        }
+        showDialog(getString(if (openable) R.string.main_link_title else R.string.main_link_title_copy), uri, mono = true, *buttons.toTypedArray())
+    }
+
+    private enum class DialogStyle { NEUTRAL, PRIMARY, DANGER }
+    private class DialogButton(val label: String, val style: DialogStyle, val onClick: () -> Unit)
+
+    /** 主屏的居中对话框（关会话确认、链接）：OVERLAY 底、圆角 20，按钮一排平分。 */
+    private fun showDialog(title: String, body: String, mono: Boolean, vararg buttons: DialogButton) {
+        closeDialog?.dismiss()
         val dialog = android.app.Dialog(this, android.R.style.Theme_DeviceDefault_Dialog_NoActionBar)
-        fun button(label: String, danger: Boolean, onClick: () -> Unit) = TextView(this).apply {
-            text = label
+        fun button(b: DialogButton) = TextView(this).apply {
+            text = b.label
             textSize = 15f
             gravity = Gravity.CENTER
             minHeight = dp(44)
-            setTextColor(if (danger) Palette.ON_DANGER else Palette.TEXT)
-            typeface = if (danger) dev.antty.ui.UiType.SEMIBOLD else dev.antty.ui.UiType.MEDIUM
-            background = if (danger) rounded(Palette.DANGER, 12f) else rounded(Palette.FILL_2, 12f)
-            setOnClickListener { dialog.dismiss(); onClick() }
+            maxLines = 1
+            setTextColor(when (b.style) {
+                DialogStyle.DANGER -> Palette.ON_DANGER
+                DialogStyle.PRIMARY -> Palette.ON_PRIMARY
+                DialogStyle.NEUTRAL -> Palette.TEXT
+            })
+            typeface = if (b.style == DialogStyle.NEUTRAL) dev.antty.ui.UiType.MEDIUM else dev.antty.ui.UiType.SEMIBOLD
+            background = rounded(when (b.style) {
+                DialogStyle.DANGER -> Palette.DANGER
+                DialogStyle.PRIMARY -> Palette.PRIMARY
+                DialogStyle.NEUTRAL -> Palette.FILL_2
+            }, 12f)
+            setOnClickListener { dialog.dismiss(); b.onClick() }
         }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = rounded(Palette.OVERLAY, 20f)
             setPadding(dp(24), dp(24), dp(24), dp(20))
             addView(TextView(context).apply {
-                text = getString(R.string.main_close_title, entry.name)
+                text = title
                 textSize = 18f
                 setTextColor(Palette.TEXT)
                 typeface = dev.antty.ui.UiType.SEMIBOLD
                 isAccessibilityHeading = true
             })
             addView(TextView(context).apply {
-                text = getString(R.string.main_close_body)
-                textSize = 14f
-                setTextColor(Palette.TEXT_DIM)
-                setLineSpacing(0f, 1.4f)
+                text = body
+                setTextColor(if (mono) Palette.TEXT else Palette.TEXT_DIM)
+                if (mono) {
+                    textSize = 13f
+                    typeface = dev.antty.ui.Fonts.mono(context)
+                    // 长地址最多显示 6 行，中间省略；完整地址在复制里
+                    maxLines = 6
+                    ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
+                    setTextIsSelectable(true)
+                } else {
+                    textSize = 14f
+                }
+                setLineSpacing(0f, if (mono) 1.25f else 1.4f)
             }, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) })
             addView(LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
-                addView(button(getString(R.string.common_cancel), false) {}, LinearLayout.LayoutParams(0, WRAP, 1f))
-                addView(button(getString(R.string.main_close_session), true) { closeSession(entry) }, LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginStart = dp(8) })
+                buttons.forEachIndexed { i, b ->
+                    addView(button(b), LinearLayout.LayoutParams(0, WRAP, 1f).apply { if (i > 0) marginStart = dp(8) })
+                }
             }, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(20) })
         }
         dialog.setContentView(android.widget.FrameLayout(this).apply {

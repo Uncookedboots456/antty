@@ -436,6 +436,24 @@ pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_sessionSelectWo
         .is_some_and(|s| s.select_word(col.max(0) as u16, row.max(0) as u32))
 }
 
+/// `sessionLinkAt(h, col, row): String?`：视口 (col, row) 上的链接地址，不在链接上返回 null
+///
+/// # Safety
+/// 只由 JVM 调用；调用方持有 h 的一份引用。
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_sessionLinkAt(
+    env: *mut JNIEnv,
+    _this: jobject,
+    h: jlong,
+    col: jint,
+    row: jint,
+) -> jstring {
+    let Some(uri) = unsafe { session::borrow(h) }.and_then(|s| s.link_at(col.max(0) as u16, row.max(0) as u32)) else {
+        return std::ptr::null_mut();
+    };
+    unsafe { to_jstring(env, &uri) }
+}
+
 /// `sessionSelectRange(h, startCol, startRow, endCol, endRow): Boolean`
 ///
 /// # Safety

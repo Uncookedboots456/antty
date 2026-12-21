@@ -4,6 +4,14 @@ use core::ptr;
 
 use crate::{Error, Rgb, check, sized, sys};
 
+/// 点到的链接
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Link {
+    pub uri: String,
+    /// 程序用 OSC 8 标的超链接（显示的文字和地址可能不一样）；false 是从文字里认出来的网址
+    pub explicit: bool,
+}
+
 /// 选区两端在当前视口中的坐标（列, 行）。某端滚出视口外时为 None。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SelectionBounds {
@@ -464,6 +472,102 @@ impl Terminal {
         }
         self.set_selection(Some(&sel))?;
         Ok(swapped)
+    }
+
+    /// 视口 (col, row) 上的链接：先看 OSC 8 超链接（`explicit` 为真），没有再在这一行（连同软换行接上的前后行）
+    /// 的文字里找普通网址。不在链接上返回 None。
+    pub fn link_at(&self, col: u16, row: u32) -> Result<Option<Link>, Error> {
+        let gr = self.grid_ref_viewport(col, row)?;
+        if let Some(uri) = self.hyperlink_uri(&gr)? {
+            return Ok(Some(Link { uri, explicit: true }));
+        }
+        let (cols, rows) = self.size()?;
+        let rows = rows as u32;
+        // 往上找这一行的开头：上一行软换行接下来的就并进来；最多看 8 行
+        let mut first = row.min(rows.saturating_sub(1));
+        while first > 0 && row - first < 8 && self.row_wraps(first - 1)? {
+            first -= 1;
+        }
+        let mut last = first;
+        while last + 1 < rows && last - first < 8 && self.row_wraps(last)? {
+            last += 1;
+        }
+        let mut chars = Vec::new();
+        let mut at = None;
+        for r in first..=last {
+            for c in 0..cols {
+                if r == row && c == col {
+                    at = Some(chars.len());
+                }
+                let gr = self.grid_ref_viewport(c, r)?;
+                let mut cell = MaybeUninit::<sys::GhosttyCell>::zeroed();
+                let mut wide = sys::GhosttyCellWide::GHOSTTY_CELL_WIDE_NARROW;
+                // SAFETY: gr 来自本终端，输出指针有效
+                unsafe {
+                    check(sys::ghostty_grid_ref_cell(&gr, cell.as_mut_ptr()))?;
+                    check(sys::ghostty_cell_get(
+                        cell.assume_init(),
+                        sys::GhosttyCellData::GHOSTTY_CELL_DATA_WIDE,
+                        &mut wide as *mut _ as *mut c_void,
+                    ))?;
+                }
+                // 宽字符的第二格不出字：点在它上面算点在前一格的字上
+                if matches!(
+                    wide,
+                    sys::GhosttyCellWide::GHOSTTY_CELL_WIDE_SPACER_TAIL | sys::GhosttyCellWide::GHOSTTY_CELL_WIDE_SPACER_HEAD
+                ) {
+                    if r == row && c == col {
+                        at = Some(chars.len().saturating_sub(1));
+                    }
+                    continue;
+                }
+                let mut buf = [0u32; 16];
+                let mut n = 0usize;
+                // SAFETY: 缓冲区长度如实传入
+                let res = unsafe { sys::ghostty_grid_ref_graphemes(&gr, buf.as_mut_ptr(), buf.len(), &mut n) };
+                let first_cp = if res == sys::GhosttyResult::GHOSTTY_SUCCESS && n > 0 { char::from_u32(buf[0]) } else { None };
+                // 空格子当空格；多码点的字素只取第一个（网址里不会有）
+                chars.push(first_cp.unwrap_or(' '));
+            }
+        }
+        Ok(at.and_then(|i| crate::link::find_url(&chars, i)).map(|uri| Link { uri, explicit: false }))
+    }
+
+    fn hyperlink_uri(&self, gr: &sys::GhosttyGridRef) -> Result<Option<String>, Error> {
+        let mut buf = vec![0u8; 2048];
+        loop {
+            let mut n = 0usize;
+            // SAFETY: 缓冲区长度如实传入
+            let r = unsafe { sys::ghostty_grid_ref_hyperlink_uri(gr, buf.as_mut_ptr(), buf.len(), &mut n) };
+            match r {
+                sys::GhosttyResult::GHOSTTY_SUCCESS if n == 0 => return Ok(None),
+                sys::GhosttyResult::GHOSTTY_SUCCESS => {
+                    buf.truncate(n);
+                    return Ok(Some(String::from_utf8_lossy(&buf).into_owned()));
+                }
+                sys::GhosttyResult::GHOSTTY_NO_VALUE => return Ok(None),
+                // 放不下：按它说的长度再来一次（超链接最长 64 KiB，再大就不要了）
+                sys::GhosttyResult::GHOSTTY_OUT_OF_SPACE if n > buf.len() && n <= 65536 => buf.resize(n, 0),
+                other => return Err(Error(other.0)),
+            }
+        }
+    }
+
+    /// 视口第 `row` 行是不是软换行（内容接到下一行）
+    fn row_wraps(&self, row: u32) -> Result<bool, Error> {
+        let gr = self.grid_ref_viewport(0, row)?;
+        let mut r = MaybeUninit::<sys::GhosttyRow>::zeroed();
+        let mut wrap = false;
+        // SAFETY: gr 来自本终端，输出指针有效
+        unsafe {
+            check(sys::ghostty_grid_ref_row(&gr, r.as_mut_ptr()))?;
+            check(sys::ghostty_row_get(
+                r.assume_init(),
+                sys::GhosttyRowData::GHOSTTY_ROW_DATA_WRAP,
+                &mut wrap as *mut bool as *mut c_void,
+            ))?;
+        }
+        Ok(wrap)
     }
 
     /// 清除选区

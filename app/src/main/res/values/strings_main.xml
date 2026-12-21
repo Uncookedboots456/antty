@@ -33,4 +33,9 @@
     <string name="main_empty_title">No sessions</string>
     <string name="main_empty_new">New %1$s session</string>
     <string name="main_empty_hint">Run antty --help in a session for usage</string>
+    <string name="main_link_title">Open this link?</string>
+    <string name="main_link_title_copy">Link</string>
+    <string name="main_link_open">Open</string>
+    <string name="main_link_copied">Link copied</string>
+    <string name="main_link_no_app">No app can open this link</string>
 </resources>
