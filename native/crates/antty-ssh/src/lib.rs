@@ -127,17 +127,55 @@ impl Drop for Conn {
     }
 }
 
+/// 连接线程的名字。panic 钩子按它认出 SSH 线程：这里的 panic 只结束这一条连接，不结束整个 App。
+pub const THREAD_NAME: &str = "antty-ssh";
+
+thread_local! {
+    /// 本线程上发生过的 panic（钩子记下）。russh 的会话跑在 tokio 任务里，任务里的 panic 被 tokio 接住，
+    /// 外面只看到连接断了；靠它把「断了」改报成内部错误。
+    static PANICKED: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// panic 钩子在 SSH 线程上调用：记下消息（之后照常展开，由 [`guard`] 报成会话出错）
+pub fn record_panic(message: &str) {
+    PANICKED.with(|p| *p.borrow_mut() = Some(message.to_string()));
+}
+
+/// 跑完连接：panic（直接展开上来的，或 tokio 任务里被接住、经 [`record_panic`] 记下的）都报成 `Failed(Session, "internal error: …")`。
+/// 远端恶意或出错的数据只能让这一条连接失败，不连累别的会话。
+fn guard(f: impl FnOnce() -> End) -> End {
+    PANICKED.with(|p| p.borrow_mut().take());
+    let end = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(end) => end,
+        Err(payload) => {
+            let msg = payload
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "panic".into());
+            PANICKED.with(|p| p.borrow_mut().get_or_insert(msg).clone());
+            End::Closed
+        }
+    };
+    match PANICKED.with(|p| p.borrow_mut().take()) {
+        Some(msg) if !matches!(end, End::Failed(..)) => End::Failed(Failure::Session, format!("internal error: {msg}")),
+        _ => end,
+    }
+}
+
 /// 起连接线程。返回后立即可以写（连上之前写的字节先排队，连上后发出去）。
 pub fn connect<E: Events>(cfg: Config, events: E) -> io::Result<Conn> {
     let (tx, rx) = mpsc::unbounded_channel();
-    std::thread::Builder::new().name("antty-ssh".into()).spawn(move || {
+    std::thread::Builder::new().name(THREAD_NAME.into()).spawn(move || {
         let events = Arc::new(Mutex::new(events));
-        let end = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
-            Ok(rt) => rt.block_on(run(cfg, events.clone(), rx)),
+        let ev = events.clone();
+        let end = guard(move || match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+            Ok(rt) => rt.block_on(run(cfg, ev, rx)),
             Err(e) => End::Failed(Failure::Connect, e.to_string()),
-        };
+        });
         log::info!("SSH 连接结束：{end:?}");
-        events.lock().unwrap().closed(end);
+        // panic 可能发生在回调里、锁还拿着：毒化了也照样通知结束
+        events.lock().unwrap_or_else(|e| e.into_inner()).closed(end);
     })?;
     Ok(Conn { tx })
 }

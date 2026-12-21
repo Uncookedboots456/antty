@@ -29,7 +29,9 @@ use jni_sys::{
 
 use jni_util::{from_byte_array, from_jstring, from_string_array, to_jstring};
 
-/// 库加载时：记下 JavaVM，日志接到 Logcat，panic 打到 Logcat（release 是 panic=abort）
+/// 库加载时：记下 JavaVM，日志接到 Logcat，panic 打到 Logcat。
+/// release 是 panic=unwind，但只有 SSH 连接线程上的 panic 展开（只结束那一条连接，报「会话出错」）；
+/// 别的线程（渲染、PTY 读写、JNI 调用）照旧立即 abort，不让它们半死不活。
 #[unsafe(no_mangle)]
 pub extern "system" fn JNI_OnLoad(vm: *mut JavaVM, _reserved: *mut std::ffi::c_void) -> jint {
     jni_util::set_vm(vm);
@@ -39,7 +41,14 @@ pub extern "system" fn JNI_OnLoad(vm: *mut JavaVM, _reserved: *mut std::ffi::c_v
             .with_tag("antty-engine")
             .with_max_level(log::LevelFilter::Info),
     );
-    std::panic::set_hook(Box::new(|info| log::error!("panic：{info}")));
+    std::panic::set_hook(Box::new(|info| {
+        log::error!("panic：{info}");
+        if std::thread::current().name() == Some(antty_ssh::THREAD_NAME) {
+            antty_ssh::record_panic(&info.to_string());
+        } else {
+            std::process::abort();
+        }
+    }));
     JNI_VERSION_1_6
 }
 

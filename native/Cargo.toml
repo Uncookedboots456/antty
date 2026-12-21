@@ -17,7 +17,9 @@ license = "GPL-3.0-or-later"
 publish = false
 
 [profile.release]
-panic = "abort"
+# 2026-12-21 从 abort 改成 unwind：SSH 连接线程要能接住 panic（恶意服务器只能弄断那一条连接）。
+# 别的线程仍由 antty-android 的 panic 钩子立即 abort；展开到 extern "C" / "system" 边界时 Rust 也会 abort。
+panic = "unwind"
 lto = true
 codegen-units = 1
 strip = true

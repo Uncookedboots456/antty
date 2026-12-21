@@ -157,3 +157,33 @@ fn live_failures() {
     let (_c, end, _, _) = session(&s, Auth::Key(s.key.clone()), true, 1);
     assert!(matches!(end.recv_timeout(WAIT).unwrap(), End::Failed(Failure::Connect, _)));
 }
+
+#[test]
+fn guard_turns_panic_into_session_failure() {
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let end = guard(|| panic!("boom"));
+    std::panic::set_hook(prev);
+    assert_eq!(end, End::Failed(Failure::Session, "internal error: boom".into()));
+}
+
+#[test]
+fn guard_reports_panic_recorded_in_task() {
+    // tokio 任务里的 panic：钩子记下了，外面只看到连接断了
+    let end = guard(|| {
+        record_panic("task boom");
+        End::Closed
+    });
+    assert_eq!(end, End::Failed(Failure::Session, "internal error: task boom".into()));
+    // 下一条连接不受上一条的影响
+    assert_eq!(guard(|| End::Exit(Some(0))), End::Exit(Some(0)));
+}
+
+#[test]
+fn guard_keeps_real_failure() {
+    let end = guard(|| {
+        record_panic("late");
+        End::Failed(Failure::Auth, "denied".into())
+    });
+    assert_eq!(end, End::Failed(Failure::Auth, "denied".into()));
+}
