@@ -237,8 +237,23 @@ async fn run<E: Events>(cfg: Config, events: Arc<Mutex<E>>, mut rx: mpsc::Unboun
         Ok(c) => c,
         Err(e) => return End::Failed(Failure::Session, e.to_string()),
     };
+    // 连接、登录期间界面多半已经发来真实的尺寸：先收下排着的命令，按最新的尺寸要 PTY（欢迎词不会按 80 列排版再折行），
+    // 先按的键等 shell 起来再发
+    let (mut cols, mut rows, mut px) = (cfg.cols, cfg.rows, (0u16, 0u16));
+    let mut early: Vec<Vec<u8>> = Vec::new();
+    loop {
+        match rx.try_recv() {
+            Ok(Cmd::Resize(c, r, w, h)) => (cols, rows, px) = (c, r, (w, h)),
+            Ok(Cmd::Data(b)) => early.push(b),
+            Ok(Cmd::Close) | Err(mpsc::error::TryRecvError::Disconnected) => {
+                let _ = session.disconnect(Disconnect::ByApplication, "", "en").await;
+                return End::Closed;
+            }
+            Err(mpsc::error::TryRecvError::Empty) => break,
+        }
+    }
     if let Err(e) = channel
-        .request_pty(false, &cfg.term, cfg.cols as u32, cfg.rows as u32, 0, 0, &[])
+        .request_pty(false, &cfg.term, cols as u32, rows as u32, px.0 as u32, px.1 as u32, &[])
         .await
     {
         return End::Failed(Failure::Session, e.to_string());
@@ -247,6 +262,11 @@ async fn run<E: Events>(cfg: Config, events: Arc<Mutex<E>>, mut rx: mpsc::Unboun
         return End::Failed(Failure::Session, e.to_string());
     }
     let (mut read, write) = channel.split();
+    for b in early {
+        if let Err(e) = write.data(&b[..]).await {
+            return End::Failed(Failure::Session, e.to_string());
+        }
+    }
 
     let mut exit: Option<u32> = None;
     loop {

@@ -657,8 +657,9 @@ internal fun SettingsActivity.hexInput(
         textCursorDrawable = rounded(Palette.ACCENT_FG, 0f).apply { setSize(dp(2), 0) }
         background = rounded(Palette.TERMINAL_BG, 12f, Palette.ACCENT_FG, strokeDp = 2f)
         setPadding(dp(12), 0, dp(12), 0)
-        minHeight = dp(44)
         isSingleLine = true
+        // setSingleLine 会把最小高度改回一行，所以放在它后面
+        minHeight = dp(44)
         filters = arrayOf(InputFilter.LengthFilter(7))
         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN
@@ -715,7 +716,7 @@ internal fun SettingsActivity.hexInput(
  */
 internal fun SettingsActivity.textInput(
     title: String, message: CharSequence?, initial: String, hint: String, action: String,
-    mono: Boolean = false, validate: (String) -> String?, onSubmit: (String) -> Unit,
+    mono: Boolean = false, password: Boolean = false, validate: (String) -> String?, onSubmit: (String) -> Unit,
 ) {
     val sheet = Sheet(this, bottom = false).title(title)
     if (message != null) sheet.message(message)
@@ -732,10 +733,11 @@ internal fun SettingsActivity.textInput(
         textCursorDrawable = rounded(Palette.ACCENT_FG, 0f).apply { setSize(dp(2), 0) }
         background = rounded(Palette.FILL, 12f, Palette.ACCENT_FG, strokeDp = 2f)
         setPadding(dp(12), 0, dp(12), 0)
-        minHeight = dp(44)
         isSingleLine = true
+        // setSingleLine 会把最小高度改回一行，所以放在它后面
+        minHeight = dp(44)
         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or
-            (if (mono) InputType.TYPE_TEXT_VARIATION_URI else 0)
+            (if (password) InputType.TYPE_TEXT_VARIATION_PASSWORD else if (mono) InputType.TYPE_TEXT_VARIATION_URI else 0)
         imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN
         contentDescription = title
         tag = "input:$title"

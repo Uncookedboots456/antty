@@ -56,7 +56,7 @@ internal fun SettingsActivity.buildHome(body: LinearLayout) {
         addRow(g, r(R.string.home_row_env, Icon.Kind.LAYERS, manager.envs.get(manager.defaultEnv().id)?.name ?: "${RootfsInstaller.DISTRO_NAME} 13") { push(Screen.ENV) })
         // 进会话守护页，直接滚到 CLI 那一节（run / split / capture / events 在那里各自标还没做）
         addRow(g, r(R.string.home_row_cli, Icon.Kind.CODE) { push(Screen.DAEMON, CLI_ANCHOR) })
-        addRow(g, r(R.string.home_row_ssh, Icon.Kind.KEY, todo = true))
+        addRow(g, r(R.string.home_row_ssh, Icon.Kind.KEY, value = manager.ssh.hosts().size.takeIf { it > 0 }?.toString()) { push(Screen.SSH) })
     }
 
     section(body, getString(R.string.home_sec_system))
@@ -206,7 +206,7 @@ private val ENTRIES = listOf(
     Entry(R.string.home_e_browser, intArrayOf(R.string.home_sec_session, R.string.home_row_daemon), "共享 浏览器 tailscale 局域网", todo = true),
     Entry(R.string.home_row_cli, intArrayOf(R.string.home_sec_session), "antty cli 命令 自动化 run split capture events") { push(Screen.DAEMON, CLI_ANCHOR) },
     Entry(R.string.home_row_env, intArrayOf(R.string.home_sec_session), "linux debian trixie apt glibc proot 发行版 rootfs 环境 插件 ubuntu alpine arch oci docker import backup clone 导入 镜像 备份 克隆 匯入 映像 備份 複製", action = go(Screen.ENV)),
-    Entry(R.string.home_row_ssh, intArrayOf(R.string.home_sec_session), "ssh key 密钥 主机", todo = true),
+    Entry(R.string.home_row_ssh, intArrayOf(R.string.home_sec_session), "ssh key known_hosts 密钥 主机 金鑰 主機", action = go(Screen.SSH)),
     Entry(R.string.home_e_android_shell, intArrayOf(R.string.home_sec_session, R.string.home_row_env), "插件 shell", todo = true),
     Entry(R.string.home_e_vm, intArrayOf(R.string.home_sec_session, R.string.home_row_env), "avf vm 插件", todo = true),
 

@@ -59,6 +59,7 @@ internal enum class Screen(val titleRes: Int) {
     BRIDGE(R.string.settings_title_bridge),
     REPAIR(R.string.settings_title_repair),
     ABOUT(R.string.settings_title_about),
+    SSH(R.string.home_row_ssh),
 }
 
 /**
@@ -138,6 +139,7 @@ class SettingsActivity : Activity() {
     internal val pickFontRequest = 41
     /** 环境：导入 rootfs 选文件、备份建文件的请求码。 */
     internal val pickRootfsRequest = 42
+    internal val pickSshKeyRequest = 44
     internal val backupRequest = 43
     internal val exportDiagRequest = 44
 
@@ -167,6 +169,9 @@ class SettingsActivity : Activity() {
         query = savedInstanceState?.getString(KEY_QUERY).orEmpty()
         selectedEnv = savedInstanceState?.getString(KEY_ENV)
         pendingBackup = savedInstanceState?.getString(KEY_BACKUP)
+        // 主屏直接打开某一页（只有进程内的 intent 能到这里：Activity 没导出）
+        if (saved == null) intent.getStringExtra(EXTRA_SCREEN)?.let { n -> Screen.entries.firstOrNull { it.name == n } }
+            ?.takeIf { it != Screen.HOME }?.let { stack += it; scrolls += 0; focuses += null }
         build()
 
         // 任何一项状态变了就重画当前页；连着变几次只画一次
@@ -187,6 +192,7 @@ class SettingsActivity : Activity() {
         manager.router.sources.forEach { src -> ui.launch { src.status.collect { requestRender() } } }
         ui.launch { manager.jobs.state.collect { requestRender() } }
         ui.launch { manager.envsVersion.collect { requestRender() } }
+        ui.launch { manager.ssh.version.collect { requestRender() } }
         // 主屏还没查过（比如直接从设置进来）就在这里查
         manager.checkEnvOnce()
     }
@@ -486,6 +492,7 @@ class SettingsActivity : Activity() {
             Screen.BRIDGE -> buildBridge(body)
             Screen.REPAIR -> buildRepair(body)
             Screen.ABOUT -> buildAbout(body)
+            Screen.SSH -> buildSsh(body)
         }
         scroll.scrollTo(0, scrollY)
         scroll.post { scroll.scrollTo(0, scrollY) }
@@ -664,6 +671,7 @@ class SettingsActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == pickFontRequest && resultCode == RESULT_OK) data?.data?.let { importFont(it) }
         if (requestCode == pickRootfsRequest && resultCode == RESULT_OK) data?.data?.let { onRootfsPicked(it) }
+        if (requestCode == pickSshKeyRequest && resultCode == RESULT_OK) data?.data?.let { onSshKeyPicked(it) }
         if (requestCode == backupRequest) {
             if (resultCode == RESULT_OK) data?.data?.let { onBackupTarget(it) } else pendingBackup = null
         }
@@ -708,6 +716,8 @@ class SettingsActivity : Activity() {
         private const val KEY_QUERY = "query"
         private const val KEY_ENV = "env"
         private const val KEY_BACKUP = "backup"
+        /** 主屏打开设置时直接进的页（[Screen] 的名字） */
+        const val EXTRA_SCREEN = "dev.antty.extra.SCREEN"
         private val NAV_KEYS = setOf(
             KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_LEFT,
             KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_TAB,

@@ -569,9 +569,10 @@ class SessionManager private constructor(context: Context) {
     /**
      * 开一个 SSH 会话（新引擎）。[password] 给密码登录用；主机配了密钥时用密钥（Keystore 解开，只在内存里交给 native）。
      * 主机公钥：已知且一致直接连；新的或变了交给 [hostKeyPrompt]，等人决定（最多 [HOST_KEY_WAIT_S] 秒），信任了才记住。
+     * [cols] / [rows] 是界面上终端现在的大小（远端第一屏的欢迎词按它排版，免得接上界面后再折行）。
      * 返回 null 表示没开起来（私钥解不开、native 失败）。
      */
-    fun openSsh(host: dev.antty.ssh.SshHost, password: String?): Entry? {
+    fun openSsh(host: dev.antty.ssh.SshHost, password: String?, cols: Int = 80, rows: Int = 24): Entry? {
         val keyPem = host.keyId?.let { ssh.privateKey(it) ?: return null }
         val id = UUID.randomUUID().toString().take(8)
         val t = settings.settings.value.terminal
@@ -580,7 +581,7 @@ class SessionManager private constructor(context: Context) {
         }
         val h = NativeEngine.sshStart(
             host.host, host.port, host.user, if (keyPem == null) password.orEmpty() else null, keyPem,
-            80, 24, t.scrollbackRows, Palette.TERMINAL_FG, Palette.TERMINAL_BG, Palette.CURSOR, Palette.ANSI,
+            cols, rows, t.scrollbackRows, Palette.TERMINAL_FG, Palette.TERMINAL_BG, Palette.CURSOR, Palette.ANSI,
             object : NativeEngine.SshListener {
                 override fun onOutput() {
                     entry.onEngineOutput?.invoke()

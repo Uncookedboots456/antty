@@ -47,6 +47,10 @@ class PlusMenu(
     private val envs: () -> List<Pair<String, String>>,
     /** 新建会话：null 是默认环境（点按），否则是选单里选的环境。 */
     private val onNew: (String?) -> Unit,
+    /** 存好的 SSH 主机（id → 名字），展开时取一次 */
+    private val sshHosts: () -> List<Pair<String, String>>,
+    private val onSshHost: (String) -> Unit,
+    /** 「SSH 主机」：打开设置里的主机与密钥 */
     private val onSsh: () -> Unit,
 ) : FrameLayout(context) {
 
@@ -228,7 +232,7 @@ class PlusMenu(
     }
 
     /**
-     * 按当前的环境列表重建选项：每个环境一项（默认的排第一、图标是强调色），最后是还没做的 SSH。
+     * 按当前的环境列表重建选项：每个环境一项（默认的排第一、图标是强调色），接着是存好的 SSH 主机，最后是「SSH 主机」（打开设置里的主机与密钥）。
      * 选单高度跟着项数变，屏幕放不下时封顶、选项可以滚。
      */
     private fun rebuildItems() {
@@ -239,10 +243,16 @@ class PlusMenu(
             if (i == 0) firstItem = v
             items.addView(v, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(ITEM_H)))
         }
-        val ssh = item(Icon.Kind.KEY, context.getString(R.string.main_ssh_host), todo = true) { collapse(); onSsh() }
-        if (list.isEmpty()) firstItem = ssh
+        val hosts = sshHosts()
+        hosts.forEachIndexed { i, (id, label) ->
+            val v = item(Icon.Kind.KEY, label, todo = false) { collapse(); onSshHost(id) }
+            if (list.isEmpty() && i == 0) firstItem = v
+            items.addView(v, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(ITEM_H)))
+        }
+        val ssh = item(Icon.Kind.SLIDERS, context.getString(R.string.main_ssh_host), todo = false) { collapse(); onSsh() }
+        if (list.isEmpty() && hosts.isEmpty()) firstItem = ssh
         items.addView(ssh, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(ITEM_H)))
-        val count = list.size + 1
+        val count = list.size + hosts.size + 1
         val full = dp(BOX_PAD + ITEM_H * count)
         val room = if (height > 0) height - dp(TOP) - dp(24) else full
         boxH = full.coerceAtMost(room.coerceAtLeast(dp(BOX_PAD + ITEM_H)))

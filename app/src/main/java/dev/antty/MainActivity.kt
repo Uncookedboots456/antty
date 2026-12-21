@@ -205,6 +205,7 @@ class MainActivity : Activity() {
             dev.antty.diag.Diagnostics.markBootStarted(this)
         }
         manager = SessionManager.get(this)
+        manager.hostKeyPrompt = hostKeyPrompt
         metrics = LayoutMetrics.from(this)
         val settings = manager.settings.settings.value
         // SessionManager 在后台协程里更新配色，这里先按最新的设置同步一次（相同时什么也不做）
@@ -359,7 +360,10 @@ class MainActivity : Activity() {
                 val def = manager.defaultEnv().id
                 manager.envs.list().sortedBy { if (it.id == def) 0 else 1 }.map { it.id to it.name }
             },
-            onNew = { id -> newSession(id) }, onSsh = { notYet(getString(R.string.main_ssh_host)) }).apply {
+            onNew = { id -> newSession(id) },
+            sshHosts = { manager.ssh.hosts().map { it.id to it.name } },
+            onSshHost = { id -> connectSsh(id) },
+            onSsh = { openSshSettings() }).apply {
             onCollapsed = { restoreTerminalFocus() }
         }
         root.addView(plusMenu, FrameLayout.LayoutParams(MATCH, MATCH))
@@ -845,9 +849,10 @@ class MainActivity : Activity() {
         envs.take(4).forEachIndexed { i, env ->
             emptyView.addView(action(getString(R.string.main_empty_new, env.name), i == 0) { newSession(env.id) }, lp(if (i == 0) 20 else 8))
         }
-        emptyView.addView(action(getString(R.string.main_item_not_yet_desc, getString(R.string.main_ssh_host)), false) {
-            notYet(getString(R.string.main_ssh_host))
-        }.apply { setTextColor(Palette.TEXT_3) }, lp(8))
+        manager.ssh.hosts().take(3).forEach { h ->
+            emptyView.addView(action(getString(R.string.ssh_connect_to, h.name), false) { connectSsh(h.id) }, lp(8))
+        }
+        emptyView.addView(action(getString(R.string.main_ssh_host), false) { openSshSettings() }, lp(8))
         emptyView.addView(action(getString(R.string.main_settings), false) {
             startActivity(Intent(this, SettingsActivity::class.java))
         }, lp(8))
@@ -914,7 +919,10 @@ class MainActivity : Activity() {
         val onExit: (Int) -> Unit = {
             runOnUiThread {
                 boundEngineEntries.remove(entry)
-                if (!isDestroyed) onSessionFinishedUi()
+                if (!isDestroyed) {
+                    onSessionFinishedUi()
+                    entry.exitReason?.let { showSshFailure(entry, it) }
+                }
             }
         }
         entry.onEngineOutput = onOut
@@ -1130,9 +1138,13 @@ class MainActivity : Activity() {
     private class DialogButton(val label: String, val style: DialogStyle, val onClick: () -> Unit)
 
     /** 主屏的居中对话框（关会话确认、链接）：OVERLAY 底、圆角 20，按钮一排平分。 */
-    private fun showDialog(title: String, body: String, mono: Boolean, vararg buttons: DialogButton) {
+    private fun showDialog(
+        title: String, body: String, mono: Boolean, vararg buttons: DialogButton,
+        lead: String? = null, extra: View? = null, onCancel: (() -> Unit)? = null,
+    ): android.app.Dialog {
         closeDialog?.dismiss()
         val dialog = android.app.Dialog(this, android.R.style.Theme_DeviceDefault_Dialog_NoActionBar)
+        var decided = false
         fun button(b: DialogButton) = TextView(this).apply {
             text = b.label
             textSize = 15f
@@ -1150,7 +1162,7 @@ class MainActivity : Activity() {
                 DialogStyle.PRIMARY -> Palette.PRIMARY
                 DialogStyle.NEUTRAL -> Palette.FILL_2
             }, 12f)
-            setOnClickListener { dialog.dismiss(); b.onClick() }
+            setOnClickListener { decided = true; dialog.dismiss(); b.onClick() }
         }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1163,7 +1175,13 @@ class MainActivity : Activity() {
                 typeface = dev.antty.ui.UiType.SEMIBOLD
                 isAccessibilityHeading = true
             })
-            addView(TextView(context).apply {
+            if (lead != null) addView(TextView(context).apply {
+                text = lead
+                textSize = 14f
+                setTextColor(Palette.TEXT_DIM)
+                setLineSpacing(0f, 1.4f)
+            }, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) })
+            if (body.isNotEmpty()) addView(TextView(context).apply {
                 text = body
                 setTextColor(if (mono) Palette.TEXT else Palette.TEXT_DIM)
                 if (mono) {
@@ -1177,7 +1195,8 @@ class MainActivity : Activity() {
                     textSize = 14f
                 }
                 setLineSpacing(0f, if (mono) 1.25f else 1.4f)
-            }, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) })
+            }, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(if (lead != null) 12 else 8) })
+            if (extra != null) addView(extra, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(16) })
             addView(LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 buttons.forEachIndexed { i, b ->
@@ -1192,6 +1211,7 @@ class MainActivity : Activity() {
         dialog.setCanceledOnTouchOutside(true)
         dialog.setOnDismissListener {
             if (closeDialog === dialog) closeDialog = null
+            if (!decided) onCancel?.invoke()
             restoreTerminalFocus()
         }
         dialog.window?.apply {
@@ -1201,6 +1221,93 @@ class MainActivity : Activity() {
         closeDialog = dialog
         dialog.show()
         updateCloseDialogWidth(dialog)
+        return dialog
+    }
+
+    // ---------- SSH ----------
+
+    /** 打开设置里的「SSH 主机与密钥」 */
+    private fun openSshSettings() {
+        startActivity(Intent(this, SettingsActivity::class.java).putExtra(SettingsActivity.EXTRA_SCREEN, "SSH"))
+    }
+
+    /** 连一台 SSH 主机：用密钥的直接连，密码登录的先问密码（不保存） */
+    private fun connectSsh(hostId: String) {
+        val host = manager.ssh.host(hostId) ?: return
+        if (host.keyId != null) {
+            if (manager.ssh.privateKey(host.keyId) == null) {
+                Toast.makeText(this, getString(R.string.ssh_key_locked), Toast.LENGTH_SHORT).show()
+                return
+            }
+            startSsh(host, null)
+            return
+        }
+        val input = android.widget.EditText(this).apply {
+            textSize = 15f
+            setTextColor(Palette.TEXT)
+            typeface = dev.antty.ui.Fonts.mono(context)
+            background = rounded(Palette.FILL, 12f)
+            setPadding(dp(12), 0, dp(12), 0)
+            isSingleLine = true
+            // setSingleLine 会把最小高度改回一行，所以放在它后面
+            minHeight = dp(44)
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_GO or android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI
+            contentDescription = getString(R.string.ssh_password_title, host.address)
+        }
+        val dialog = showDialog(getString(R.string.ssh_password_title, host.address), "", mono = false,
+            DialogButton(getString(R.string.common_cancel), DialogStyle.NEUTRAL) {},
+            DialogButton(getString(R.string.ssh_connect), DialogStyle.PRIMARY) { startSsh(host, input.text.toString()) },
+            extra = input)
+        input.setOnEditorActionListener { _, _, _ ->
+            val pw = input.text.toString()
+            dialog.dismiss()
+            startSsh(host, pw)
+            true
+        }
+        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
+        input.requestFocus()
+    }
+
+    private fun startSsh(host: dev.antty.ssh.SshHost, password: String?) {
+        val entry = manager.openSsh(host, password, engineView.gridCols, engineView.gridRows)
+        if (entry == null) {
+            Toast.makeText(this, getString(R.string.ssh_start_failed), Toast.LENGTH_SHORT).show()
+            return
+        }
+        bindSessionCallbacks(entry)
+        show(entry)
+    }
+
+    /** 主机公钥要人确认（连接线程在等）：新的用主按钮，变了的用危险色。关掉对话框算拒绝。 */
+    private fun showHostKeyPrompt(req: SessionManager.HostKeyRequest) {
+        if (isFinishing || isDestroyed) { req.respond(false); return }
+        val changed = req.status == dev.antty.ssh.HostKeyStatus.CHANGED
+        val addr = req.host.address
+        showDialog(
+            getString(if (changed) R.string.ssh_hostkey_changed_title else R.string.ssh_hostkey_new_title, addr),
+            "${req.algorithm}\n${req.fingerprint}", mono = true,
+            DialogButton(getString(R.string.common_deny), DialogStyle.NEUTRAL) { req.respond(false) },
+            DialogButton(getString(if (changed) R.string.ssh_hostkey_replace else R.string.ssh_hostkey_trust),
+                if (changed) DialogStyle.DANGER else DialogStyle.PRIMARY) { req.respond(true) },
+            lead = getString(if (changed) R.string.ssh_hostkey_changed_lead else R.string.ssh_hostkey_new_lead),
+            onCancel = { req.respond(false) },
+        )
+    }
+
+    /** SSH 会话失败：按机器码给一句话，细节（英文）放在下面 */
+    private fun showSshFailure(entry: SessionManager.Entry, reason: String) {
+        val parts = reason.split(":", limit = 3)
+        val msg = when (parts.getOrNull(1)) {
+            "connect" -> R.string.ssh_fail_connect
+            "host_key" -> R.string.ssh_fail_host_key
+            "auth" -> R.string.ssh_fail_auth
+            else -> R.string.ssh_fail_session
+        }
+        showDialog(getString(R.string.ssh_failed_title), parts.getOrNull(2).orEmpty(), mono = true,
+            DialogButton(getString(R.string.common_close), DialogStyle.NEUTRAL) {},
+            DialogButton(getString(R.string.common_retry), DialogStyle.PRIMARY) { entry.sshHostId?.let { connectSsh(it) } },
+            lead = getString(msg))
     }
 
     private fun approvalCardHostWidth(): Int =
@@ -1975,6 +2082,8 @@ class MainActivity : Activity() {
         if (checkPalette()) return
         // 回到前台才闪烁（设置里关了闪烁时光标常亮）
         cursorView.active = true
+        // 引导页上的 SSH 主机可能在设置里改过
+        if (showingEmpty) buildEmpty()
         if (card.visibility != View.VISIBLE) restoreTerminalFocus()
         maybeShowStartupIssue()
     }
@@ -2076,7 +2185,11 @@ class MainActivity : Activity() {
         super.onStop()
     }
 
+    /** 交给 SessionManager 的主机公钥确认（任何线程调，转到界面线程） */
+    private val hostKeyPrompt: (SessionManager.HostKeyRequest) -> Unit = { req -> runOnUiThread { showHostKeyPrompt(req) } }
+
     override fun onDestroy() {
+        if (manager.hostKeyPrompt === hostKeyPrompt) manager.hostKeyPrompt = null
         ui.cancel()
         getSystemService(InputManager::class.java)?.unregisterInputDeviceListener(inputDeviceListener)
         // 解绑新引擎会话上指向本界面的回调，避免会话后台继续运行时泄漏旧 Activity
