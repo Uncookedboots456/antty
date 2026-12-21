@@ -8,6 +8,7 @@ pub mod atlas;
 pub mod cursor;
 pub mod cursor_fx;
 pub mod raster;
+pub mod sprite;
 mod shaders;
 
 use std::time::{Duration, Instant};

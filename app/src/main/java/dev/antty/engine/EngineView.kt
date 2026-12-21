@@ -2,6 +2,7 @@ package dev.antty.engine
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.text.Editable
@@ -14,6 +15,7 @@ import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
+import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.inputmethod.BaseInputConnection
@@ -48,11 +50,51 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
         if (renderer != 0L && hasSurface) {
             // 返回 <0：不用再画；0：下一个 vsync；>0：过这么多毫秒再画（闪烁平台期、低帧率特效）
             val next = NativeEngine.rendererFrame(renderer)
+            // 光标动画在跑，或者连续出帧（大量输出、飞滑）：申请屏幕的最高刷新率；停下来一阵后撤回
+            val now = System.nanoTime()
+            val busy = next == 0L || now - lastFrameNs < BUSY_GAP_NS
+            lastFrameNs = now
+            if (busy) wantHighRate() else if (highRate) dropRateLater()
             when {
                 next == 0L -> schedule()
                 next > 0L -> scheduleAfter(next)
             }
         }
+    }
+
+    // ---------- 刷新率（只在渲染线程上读写） ----------
+    /** 当前 Surface（申请刷新率用）；没有 Surface 时为 null */
+    private var surface: Surface? = null
+    private var highRate = false
+    private var lastFrameNs = 0L
+    /** 屏幕支持的最高刷新率（UI 线程在 Surface 建好时取，0 = 不知道） */
+    @Volatile private var maxRefreshRate = 0f
+    private val dropRate = Runnable { setRate(false) }
+
+    private fun wantHighRate() {
+        handler.removeCallbacks(dropRate)
+        if (!highRate) setRate(true)
+    }
+
+    private fun dropRateLater() {
+        handler.removeCallbacks(dropRate)
+        handler.postDelayed(dropRate, RATE_HOLD_MS)
+    }
+
+    /** 投票：动画时要最高刷新率，闲下来撤回（0 = 没有偏好，交给系统）。只在不会闪屏的情况下切换。 */
+    private fun setRate(high: Boolean) {
+        highRate = high
+        val s = surface ?: return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || !s.isValid) return
+        val rate = if (high) maxRefreshRate else 0f
+        if (high && rate <= 0f) return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                s.setFrameRate(rate, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT, Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS)
+            } else {
+                s.setFrameRate(rate, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
+            }
+        }.onFailure { Log.w(TAG, "setFrameRate failed", it) }
     }
 
     /** 定时唤醒：到点再排一帧。同一时刻只挂一个。 */
@@ -535,9 +577,17 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
     override fun surfaceCreated(holder: SurfaceHolder) {
         val surface = holder.surface
         val raster = rasterizer()
+        // 同分辨率下屏幕支持的最高刷新率（动画时申请它）
+        maxRefreshRate = display?.let { d ->
+            val cur = d.mode
+            d.supportedModes.filter { it.physicalWidth == cur.physicalWidth && it.physicalHeight == cur.physicalHeight }
+                .maxOfOrNull { it.refreshRate }
+        } ?: 0f
         handler.post {
             val err = NativeEngine.rendererSurfaceCreated(renderer, surface, raster)
             hasSurface = err == null
+            this.surface = if (err == null) surface else null
+            highRate = false
             if (err != null) {
                 Log.e(TAG, "Surface init failed: $err")
                 error = err
@@ -563,6 +613,9 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
         val done = CountDownLatch(1)
         val posted = handler.post {
             hasSurface = false
+            handler.removeCallbacks(dropRate)
+            surface = null
+            highRate = false
             NativeEngine.rendererSurfaceDestroyed(renderer)
             done.countDown()
         }
@@ -594,6 +647,7 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
             }
             Choreographer.getInstance().removeFrameCallback(frame)
             handler.removeCallbacks(wake)
+            handler.removeCallbacks(dropRate)
             wakePending = false
             after()
         }
@@ -660,6 +714,10 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
 
     companion object {
         private const val TAG = "antty-engine"
+        /** 两帧相隔不到这么久就算在连续出帧（大量输出、飞滑），要高刷新率 */
+        private const val BUSY_GAP_NS = 50_000_000L
+        /** 停下来多久后撤回高刷新率的申请 */
+        private const val RATE_HOLD_MS = 1000L
 
         /**
          * 全进程共用一个渲染线程，一直留着：避免每个视图建退 Choreographer / Looper 泄漏 vsync socket 和 eventfd。

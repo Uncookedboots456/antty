@@ -113,7 +113,11 @@ impl Atlas {
         if let Some(g) = self.cache.get(key) {
             return *g;
         }
-        let glyph = raster.rasterize(&key.text, key.style, key.cells);
+        // 框线、方块、盲文等按格子画，不交给字体（字体里的接不上）
+        let glyph = match crate::sprite::draw(&key.text, key.cells, raster.metrics()) {
+            Some(g) => g,
+            None => raster.rasterize(&key.text, key.style, key.cells),
+        };
         let placed = glyph.and_then(|g| self.place(gl, g));
         self.cache.insert(key.clone(), placed);
         placed
