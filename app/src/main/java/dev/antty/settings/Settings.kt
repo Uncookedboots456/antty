@@ -52,8 +52,11 @@ data class Settings(
          * 关掉后程序会退回 256 色。只对新会话生效。
          */
         val trueColor: Boolean = true,
-        /** 终端引擎：`classic`（Termux）或 `new`（libghostty-vt + GLES 3）。只对新开的会话生效。 */
-        val engine: Engine = Engine.CLASSIC,
+        /**
+         * 终端引擎：`new`（libghostty-vt + GLES 3，2026-12-21 起默认）或 `classic`（Termux）。只对新开的会话生效。
+         * 新引擎起不来时 MainActivity 回退到经典。已有的 settings.json 里写着 classic 的保持不变。
+         */
+        val engine: Engine = Engine.NEW,
     )
 
     /** 终端引擎（新旧并存期间由用户在设置里切换，新开的会话生效）。 */
