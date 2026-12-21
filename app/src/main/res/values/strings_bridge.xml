@@ -73,4 +73,9 @@
     <string name="bridge_sources_note">A compromised environment can use these grants.</string>
     <string name="bridge_tag_prefix">Prefix</string>
     <string name="bridge_tag_read_only">Read-only</string>
+    <string name="bridge_vendor_background">Background activity (ColorOS)</string>
+    <string name="bridge_source_no_root_restart">No root · granted just now? Restart antty</string>
+    <string name="bridge_restart">Restart</string>
+    <string name="bridge_restart_title">Restart antty?</string>
+    <string name="bridge_restart_body">All sessions will end.</string>
 </resources>

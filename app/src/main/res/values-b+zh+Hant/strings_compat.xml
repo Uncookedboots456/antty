@@ -60,4 +60,7 @@
     <string name="compat_arch_aarch64_title">架構不符</string>
     <string name="compat_arch_aarch64_cause">antty 只執行 aarch64（arm64）程式，沒有模擬器。</string>
     <string name="compat_arch_aarch64_fix">改用 arm64 版本的映像檔或套件。</string>
+    <string name="compat_background_freeze_title">切到背景後工作階段停住</string>
+    <string name="compat_background_freeze_cause">電池最佳化開著時，Android 和部分系統（ColorOS / OxygenOS）會在背景凍結或結束應用程式。</string>
+    <string name="compat_background_freeze_fix">把 antty 的電池最佳化設為「不受限」；ColorOS / OxygenOS 還要允許背景活動。</string>
 </resources>

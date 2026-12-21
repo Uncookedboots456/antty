@@ -60,4 +60,7 @@
     <string name="compat_arch_aarch64_title">架构不对</string>
     <string name="compat_arch_aarch64_cause">antty 只跑 aarch64（arm64）程序，没有模拟器。</string>
     <string name="compat_arch_aarch64_fix">换成 arm64 的镜像或包。</string>
+    <string name="compat_background_freeze_title">切到后台后会话停住</string>
+    <string name="compat_background_freeze_cause">电池优化开着时，Android 和部分系统（ColorOS / OxygenOS）会在后台冻结或结束应用。</string>
+    <string name="compat_background_freeze_fix">把 antty 的电池优化设为「不受限」；ColorOS / OxygenOS 还要允许后台行为。</string>
 </resources>

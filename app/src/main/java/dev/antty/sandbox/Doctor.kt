@@ -27,6 +27,8 @@ class Doctor(
         val resolves: (String) -> Boolean,
         /** EnvDoctor 的检查结果（dpkg 数据库、断掉的假硬链接）；null 表示没查。 */
         val dpkg: () -> EnvDoctor.Report?,
+        /** App 是否不受电池优化限制：true 不受限，false 受限，null 读不到。 */
+        val batteryUnrestricted: Boolean? = null,
     )
 
     /** [status]：ok / warn / fail / info。[fix] 只在有问题时给。 */
@@ -78,6 +80,12 @@ class Doctor(
             facts.sdk < 31 -> ok(e, "No phantom process limit before Android 12")
             facts.phantomMonitorDisabled == true -> ok(e, "Child process restrictions are disabled")
             else -> Result(e.id, WARN, "Android may kill background processes beyond its limit", e.fix)
+        }
+        "background-freeze" -> when (facts.batteryUnrestricted) {
+            true -> ok(e, "antty is exempt from battery optimization")
+            false -> Result(e.id, WARN,
+                "antty is under battery optimization: Android may freeze or kill sessions while the app is in the background", e.fix)
+            null -> Result(e.id, INFO, "Not checked")
         }
         else -> null
     }

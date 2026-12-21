@@ -290,6 +290,9 @@ class SessionManager private constructor(context: Context) {
         val facts = Doctor.Facts(
             sdk = android.os.Build.VERSION.SDK_INT,
             phantomMonitorDisabled = phantomMonitorDisabled(),
+            batteryUnrestricted = runCatching {
+                appContext.getSystemService(android.os.PowerManager::class.java).isIgnoringBatteryOptimizations(appContext.packageName)
+            }.getOrNull(),
             resolves = ::resolves,
             dpkg = {
                 if (env.manifest.packageManager != "apt") null

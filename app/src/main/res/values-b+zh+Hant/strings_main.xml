@@ -30,4 +30,7 @@
     <string name="main_diag_boot_title">上次啟動未正常完成</string>
     <string name="main_diag_msg">antty 已在本機記錄去識別化診斷資訊（不含指令歷史、權杖或環境內檔案）。你可以複製或儲存報告，方便回報問題。</string>
     <string name="main_diag_continue">繼續</string>
+    <string name="main_empty_title">沒有工作階段</string>
+    <string name="main_empty_new">新增 %1$s 工作階段</string>
+    <string name="main_empty_hint">在工作階段裡執行 antty --help 查看用法</string>
 </resources>

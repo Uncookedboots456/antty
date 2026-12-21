@@ -99,6 +99,8 @@ class MainActivity : Activity() {
     private lateinit var engineView: EngineView
     private lateinit var selectionOverlay: SelectionOverlay
     private lateinit var installStatus: TextView
+    /** 没有会话时盖在输出区上的引导（新建会话、SSH、设置），关掉最后一个会话后留在主屏显示它。 */
+    private lateinit var emptyView: LinearLayout
     private lateinit var tabs: LinearLayout
     private lateinit var tabScroller: HorizontalScrollView
     private lateinit var plusMenu: PlusMenu
@@ -159,6 +161,8 @@ class MainActivity : Activity() {
     private var pendingCommand: String? = null
     /** 界面重建前显示的会话，接上会话时优先回到它。 */
     private var restoreSessionId: String? = null
+    /** 主屏正显示「没有会话」的引导（界面重建时保留）。 */
+    private var showingEmpty = false
     /** 最近一次点在终端上的位置，「复制」键从这里开始选择。 */
     private var lastTap: Pair<Float, Float>? = null
     /** 会话 id → 顶栏标签。会话增减时只增删对应的标签，不整排重建。 */
@@ -214,6 +218,7 @@ class MainActivity : Activity() {
         // 首次打开按设置决定键盘展开与否；界面重建时保持原样
         if (savedInstanceState?.getBoolean(STATE_KEYBOARD) ?: settings.keyboard.showOnStart) setKeyboard(true)
         restoreSessionId = savedInstanceState?.getString(STATE_SESSION)
+        showingEmpty = savedInstanceState?.getBoolean(STATE_EMPTY) ?: false
         // 重建时 getIntent 还是原来那个，只在第一次创建时看它；没做完的「打开配置文件」从存档里接着做
         if (savedInstanceState == null) handleIntent(intent)
         else pendingCommand = savedInstanceState.getString(STATE_PENDING_COMMAND)
@@ -429,6 +434,15 @@ class MainActivity : Activity() {
             setBackgroundColor(Palette.TERMINAL_BG)
         }
         frame.addView(installStatus, FrameLayout.LayoutParams(MATCH, MATCH))
+        emptyView = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(Palette.TERMINAL_BG)
+            visibility = View.GONE
+            // 盖住下面已结束的终端：点空白处不落到终端上
+            isClickable = true
+        }
+        frame.addView(emptyView, FrameLayout.LayoutParams(MATCH, MATCH))
         addView(frame, FrameLayout.LayoutParams(MATCH, MATCH))
 
         // 列×行：双指缩放时在终端上方居中浮出一下
@@ -646,8 +660,89 @@ class MainActivity : Activity() {
             runPendingCommand()
         } else {
             val sessions = manager.sessions
-            show(sessions.firstOrNull { it.id == restoreSessionId } ?: sessions.firstOrNull() ?: createSession())
+            val restore = sessions.firstOrNull { it.id == restoreSessionId } ?: sessions.firstOrNull()
+            when {
+                restore != null -> show(restore)
+                // 界面重建（换主题、换语言）前已经是空的：仍显示引导，不替用户开会话
+                showingEmpty -> showEmpty()
+                else -> show(createSession())
+            }
         }
+    }
+
+    /**
+     * 没有会话时的引导：新建默认环境（和其他环境）的会话、SSH（还没做）、设置，底下一行 `antty --help`。
+     * 终端、底栏、键盘都收起来；会话守护里没有会话、界面重建时也显示它。
+     */
+    private fun showEmpty() {
+        current = null
+        showingEmpty = true
+        engineView.attach(0L)
+        if (engineView.visibility == View.VISIBLE) {
+            engineView.visibility = View.GONE
+            selectionOverlay.refresh(null)
+        }
+        terminal.visibility = View.GONE
+        cursorView.visibility = View.GONE
+        if (composeBar.visibility == View.VISIBLE) setCompose(false)
+        keyboard.visibility = View.GONE
+        bottomBar.visibility = View.GONE
+        buildEmpty()
+        emptyView.visibility = View.VISIBLE
+        refreshTabs()
+        emptyView.getChildAt(1)?.requestFocus()
+    }
+
+    private fun buildEmpty() {
+        emptyView.removeAllViews()
+        fun action(label: String, primary: Boolean, onClick: () -> Unit) = TextView(this).apply {
+            text = label
+            textSize = 15f
+            gravity = Gravity.CENTER
+            minHeight = dp(48)
+            setPadding(dp(20), 0, dp(20), 0)
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setTextColor(if (primary) Palette.ON_PRIMARY else Palette.TEXT)
+            typeface = if (primary) dev.antty.ui.UiType.SEMIBOLD else dev.antty.ui.UiType.MEDIUM
+            isFocusable = true
+            background = android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(Palette.RIPPLE),
+                rounded(if (primary) Palette.PRIMARY else Palette.RAISED, 12f), null)
+            setOnClickListener { onClick() }
+        }
+        val width = dp(minOf(320, metrics.widthDp - 48))
+        fun lp(top: Int) = LinearLayout.LayoutParams(width, WRAP).apply { topMargin = dp(top) }
+        emptyView.addView(TextView(this).apply {
+            text = getString(R.string.main_empty_title)
+            textSize = 18f
+            gravity = Gravity.CENTER
+            setTextColor(Palette.TEXT)
+            typeface = dev.antty.ui.UiType.SEMIBOLD
+            isAccessibilityHeading = true
+        }, LinearLayout.LayoutParams(width, WRAP))
+        // 默认环境排第一（强调色），其余装好的环境跟在后面，最多再列三个
+        val def = manager.defaultEnv().id
+        val envs = manager.envs.list().filter { manager.envs.isReady(it.dirs) }.sortedBy { if (it.id == def) 0 else 1 }
+        if (envs.isEmpty()) {
+            emptyView.addView(action(getString(R.string.main_new_session), true) { newSession() }, lp(20))
+        }
+        envs.take(4).forEachIndexed { i, env ->
+            emptyView.addView(action(getString(R.string.main_empty_new, env.name), i == 0) { newSession(env.id) }, lp(if (i == 0) 20 else 8))
+        }
+        emptyView.addView(action(getString(R.string.main_item_not_yet_desc, getString(R.string.main_ssh_host)), false) {
+            notYet(getString(R.string.main_ssh_host))
+        }.apply { setTextColor(Palette.TEXT_3) }, lp(8))
+        emptyView.addView(action(getString(R.string.main_settings), false) {
+            startActivity(Intent(this, SettingsActivity::class.java))
+        }, lp(8))
+        emptyView.addView(TextView(this).apply {
+            text = getString(R.string.main_empty_hint)
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setTextColor(Palette.TEXT_3)
+            setLineSpacing(0f, 1.3f)
+        }, lp(20))
     }
 
     /**
@@ -713,12 +808,12 @@ class MainActivity : Activity() {
     }
 
     private fun onSessionFinishedUi() {
-        // 重置环境时是我们自己关的会话；有启动异常弹窗待处理时也先留着主屏，避免把诊断提示一起关掉
-        if (resetting || startupIssue != null) return
+        // 重置环境时是我们自己关的会话，重置完会接上新会话
+        if (resetting) return
         val next = manager.sessions.firstOrNull()
         if (next == null) {
-            engineView.attach(0L)
-            finish()
+            // 关掉最后一个会话不退出主屏，显示引导（2026-12-12 用户定）
+            showEmpty()
         } else {
             if (current == null || manager.sessions.none { it === current }) show(next)
             else refreshTabs()
@@ -765,6 +860,7 @@ class MainActivity : Activity() {
         current?.let { outState.putString(STATE_SESSION, it.id) }
         outState.putBoolean(STATE_KEYBOARD, keyboard.visibility == View.VISIBLE)
         outState.putString(STATE_PENDING_COMMAND, pendingCommand)
+        outState.putBoolean(STATE_EMPTY, current == null && showingEmpty)
     }
 
     /** 新开会话：[envId] 为空是默认环境（「+」点按），否则是选单里选的环境。 */
@@ -781,6 +877,11 @@ class MainActivity : Activity() {
     private fun show(entry: SessionManager.Entry) {
         current = entry
         deadAccent = 0
+        showingEmpty = false
+        if (emptyView.visibility == View.VISIBLE) {
+            emptyView.visibility = View.GONE
+            if (keyboard.visibility != View.VISIBLE) bottomBar.visibility = View.VISIBLE
+        }
         if (entry.isNewEngine) {
             terminal.visibility = View.GONE
             cursorView.visibility = View.GONE
@@ -961,7 +1062,7 @@ class MainActivity : Activity() {
         closeDialog?.let { updateCloseDialogWidth(it) }
     }
 
-    /** 结束会话的进程；结束后切到下一个会话（没有了就退出主屏）。 */
+    /** 结束会话的进程；结束后切到下一个会话（没有了就显示引导）。 */
     private fun closeSession(entry: SessionManager.Entry) {
         // 确认框开着时会话可能已经自己结束了（exit），那时已经切走，不要再结束一次
         if (manager.sessions.none { it === entry }) return
@@ -1898,6 +1999,7 @@ class MainActivity : Activity() {
         private const val STATE_SESSION = "session"
         private const val STATE_KEYBOARD = "keyboard"
         private const val STATE_PENDING_COMMAND = "pending_command"
+        private const val STATE_EMPTY = "empty"
         private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
         private const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
     }

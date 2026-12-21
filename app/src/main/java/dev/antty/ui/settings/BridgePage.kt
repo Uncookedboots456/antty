@@ -97,13 +97,7 @@ internal fun SettingsActivity.buildBridge(body: LinearLayout) {
 
     section(body, getString(R.string.bridge_section_background))
     group(body).let { g ->
-        val ignoring = runCatching { getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName) }.getOrDefault(false)
-        addRow(g, row(
-            getString(R.string.bridge_battery),
-            if (ignoring) null else getString(R.string.bridge_battery_warn),
-            icon = Icon.Kind.BATTERY,
-            value = getString(if (ignoring) R.string.bridge_battery_unrestricted else R.string.bridge_battery_restricted),
-        ) { openBatterySettings() })
+        addBackgroundRows(g)
         addRow(g, row(getString(R.string.bridge_storage), icon = Icon.Kind.FOLDER, todo = true))
     }
 
@@ -216,6 +210,42 @@ private fun SettingsActivity.disableGlobal() {
     ) { store.updateBridge { it.copy(allowGlobal = false) } }
 }
 
+/**
+ * 后台运行：电池优化（受限时 Android 和厂商系统会在后台冻结、结束环境里的 Agent）。受限时点一下直接弹系统的「不受限」对话框，
+ * 已经不受限时打开系统列表（可以改回去）。ColorOS / OxygenOS 另有「允许后台行为」，读不到状态，只给一行去应用详情。
+ * 「权限与桥接」和「会话守护」两页共用。
+ */
+internal fun SettingsActivity.addBackgroundRows(g: LinearLayout) {
+    val ignoring = runCatching { getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName) }.getOrDefault(false)
+    addRow(g, row(
+        getString(R.string.bridge_battery),
+        if (ignoring) null else getString(R.string.bridge_battery_warn),
+        icon = Icon.Kind.BATTERY,
+        value = getString(if (ignoring) R.string.bridge_battery_unrestricted else R.string.bridge_battery_restricted),
+        key = "row:battery",
+    ) { if (ignoring) openBatterySettings() else requestUnrestricted() })
+    if (isOplus()) addRow(g, row(getString(R.string.bridge_vendor_background), icon = Icon.Kind.DAEMON, key = "row:vendor_background") {
+        openAppDetails()
+    })
+}
+
+private fun isOplus(): Boolean =
+    android.os.Build.MANUFACTURER.lowercase(Locale.ROOT) in setOf("oneplus", "oppo", "realme")
+
+@android.annotation.SuppressLint("BatteryLife")
+private fun SettingsActivity.requestUnrestricted() {
+    val ok = runCatching {
+        startActivity(Intent(SystemSettings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.fromParts("package", packageName, null)))
+    }.isSuccess
+    if (!ok) openBatterySettings()
+}
+
+private fun SettingsActivity.openAppDetails() {
+    runCatching {
+        startActivity(Intent(SystemSettings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+    }.onFailure { toast(getString(R.string.bridge_cannot_open_settings)) }
+}
+
 /** 打开系统的电池优化设置；打不开就退到本应用的详情页。 */
 private fun SettingsActivity.openBatterySettings() {
     val ok = runCatching { startActivity(Intent(SystemSettings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }.isSuccess
@@ -233,7 +263,8 @@ private fun SettingsActivity.sourceRow(src: PrivilegeSource): android.view.View 
         is SourceStatus.Ready -> getString(R.string.bridge_source_ready, ids)
         SourceStatus.Available -> getString(R.string.bridge_source_ids, getString(R.string.bridge_source_available), ids)
         SourceStatus.Connecting -> getString(R.string.bridge_source_connecting)
-        is SourceStatus.Unavailable -> sourceCodeText(st.code)
+        // KernelSU 类授权后要新进程才看得见 su：给一句提示和「重启」
+        is SourceStatus.Unavailable -> if (st.code == "no_root") getString(R.string.bridge_source_no_root_restart) else sourceCodeText(st.code)
     }
     // 没授权 / 被拒绝 / 起不来时可以再试；没装、没运行、没 root 点了也没用
     val canConnect = when (st) {
@@ -244,6 +275,10 @@ private fun SettingsActivity.sourceRow(src: PrivilegeSource): android.view.View 
     val trailing = if (canConnect) button(getString(R.string.bridge_source_connect), sizeSp = 14f) {
         manager.scope.launch {
             runCatching { src.connect(interactive = true) }
+        }
+    } else if (st is SourceStatus.Unavailable && st.code == "no_root") button(getString(R.string.bridge_restart), sizeSp = 14f) {
+        confirm(getString(R.string.bridge_restart_title), getString(R.string.bridge_restart_body), getString(R.string.bridge_restart)) {
+            dev.antty.ui.RestartActivity.restart(this)
         }
     } else null
     return row(name, status, icon = if (src.id == "root") Icon.Kind.SHIELD else Icon.Kind.PHONE, trailing = trailing, key = "row:source:${src.id}")

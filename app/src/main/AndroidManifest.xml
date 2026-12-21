@@ -8,6 +8,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- 设置里「电池优化」直接弹系统的「不受限」对话框（后台冻结会让环境里的 Agent 停住） -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <application
         android:name=".AnttyApp"
@@ -38,6 +40,15 @@
             android:exported="false"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|navigation|smallestScreenSize|density|uiMode"
             android:windowSoftInputMode="adjustResize" />
+
+        <!-- 重启 App（Root 管理器授权后要新进程才认得 su）：单独进程，结束主进程后重新打开主屏 -->
+        <activity
+            android:name=".ui.RestartActivity"
+            android:exported="false"
+            android:process=":restart"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.NoDisplay" />
 
         <!-- 会话守护：界面关掉后 shell 和 Agent 继续运行（画布 09 屏） -->
         <service

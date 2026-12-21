@@ -60,4 +60,7 @@
     <string name="compat_arch_aarch64_title">Wrong architecture</string>
     <string name="compat_arch_aarch64_cause">antty runs only aarch64 (arm64) programs; there is no emulator.</string>
     <string name="compat_arch_aarch64_fix">Use the arm64 build of the image or archive.</string>
+    <string name="compat_background_freeze_title">Sessions pause in the background</string>
+    <string name="compat_background_freeze_cause">Under battery optimization, Android and some ROMs (ColorOS / OxygenOS) freeze or kill apps in the background.</string>
+    <string name="compat_background_freeze_fix">Set antty\'s battery optimization to Unrestricted. On ColorOS / OxygenOS also allow background activity.</string>
 </resources>

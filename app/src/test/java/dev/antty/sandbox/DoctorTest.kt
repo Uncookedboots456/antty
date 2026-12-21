@@ -27,7 +27,8 @@ class DoctorTest {
         phantom: Boolean? = null,
         resolves: Boolean = true,
         dpkg: EnvDoctor.Report? = null,
-    ) = Doctor.Facts(sdk, phantom, { resolves }, { dpkg })
+        battery: Boolean? = null,
+    ) = Doctor.Facts(sdk, phantom, { resolves }, { dpkg }, battery)
 
     private fun overlay(dns: List<String> = listOf("192.168.1.1"), apt: Boolean = true) {
         AnttyOverlay(env.overlay).write(AnttyOverlay.Content("doc", dns = dns))
@@ -99,5 +100,16 @@ class DoctorTest {
         val r = run(facts(sdk = 30, resolves = false))
         assertEquals(Doctor.FAIL, r.getValue("dns").status)
         assertEquals(Doctor.OK, r.getValue("phantom-processes").status)
+    }
+
+    @Test fun batteryOptimization() {
+        overlay()
+        assertEquals(Doctor.OK, run(facts(battery = true)).getValue("background-freeze").status)
+        val restricted = run(facts(battery = false)).getValue("background-freeze")
+        assertEquals(Doctor.WARN, restricted.status)
+        assertTrue(restricted.fix!!.contains("Unrestricted"))
+        assertEquals(Doctor.INFO, run(facts(battery = null)).getValue("background-freeze").status)
+        // 只是提醒，不影响退出码
+        assertEquals(0, Doctor.exitCode(listOf(restricted)))
     }
 }

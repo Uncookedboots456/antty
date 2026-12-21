@@ -72,4 +72,9 @@
     <string name="bridge_sources_note">環境被攻破，這些授權也會被用上。</string>
     <string name="bridge_tag_prefix">前綴</string>
     <string name="bridge_tag_read_only">唯讀</string>
+    <string name="bridge_vendor_background">背景活動（ColorOS）</string>
+    <string name="bridge_source_no_root_restart">沒有 root · 剛授權過就重新啟動 antty</string>
+    <string name="bridge_restart">重新啟動</string>
+    <string name="bridge_restart_title">重新啟動 antty？</string>
+    <string name="bridge_restart_body">所有工作階段都會結束。</string>
 </resources>

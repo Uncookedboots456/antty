@@ -187,6 +187,10 @@ internal fun SettingsActivity.buildDaemon(body: LinearLayout) {
         addRow(g, row(getString(R.string.session_restore_agent), todo = true))
     }
 
+    // 后台冻结会让环境里的 Agent 停住（OPlus 上真机遇到过），和「权限与桥接」那一组同一份
+    section(body, getString(R.string.bridge_section_background))
+    group(body).let { g -> addBackgroundRows(g) }
+
     section(body, getString(R.string.session_sharing))
     group(body).let { g ->
         addRow(g, row(getString(R.string.session_browser_access), todo = true))

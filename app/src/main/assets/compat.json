@@ -78,6 +78,14 @@
       "check": true
     },
     {
+      "id": "background-freeze",
+      "category": "processes",
+      "symptom": "Agents and long-running commands pause or stop while antty is in the background (screen off, another app open)",
+      "cause": "Under battery optimization, Android and some vendor ROMs (ColorOS / OxygenOS in particular) freeze or kill an app's processes in the background, even while antty runs a foreground service",
+      "fix": "antty Settings › Permissions & bridge › Battery optimization: set antty to Unrestricted. On ColorOS / OxygenOS also allow background activity in the app's battery settings",
+      "check": true
+    },
+    {
       "id": "no-namespaces",
       "category": "kernel",
       "symptom": "mount, unshare, chroot, bwrap, Docker, Flatpak or Snap fail",

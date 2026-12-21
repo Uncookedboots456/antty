@@ -30,4 +30,7 @@
     <string name="main_diag_boot_title">上次启动未正常完成</string>
     <string name="main_diag_msg">antty 已在本地记录脱敏诊断信息（不含命令历史、令牌或环境内文件）。你可以复制或保存报告，方便反馈问题。</string>
     <string name="main_diag_continue">继续</string>
+    <string name="main_empty_title">没有会话</string>
+    <string name="main_empty_new">新建 %1$s 会话</string>
+    <string name="main_empty_hint">在会话里运行 antty --help 查看用法</string>
 </resources>
