@@ -41,4 +41,5 @@
     <string name="kb_sym_dollar">美元符号</string>
     <string name="kb_sym_ampersand">与号</string>
     <string name="kb_sym_semicolon">分号</string>
+    <string name="kb_switch_ime">切换到输入法</string>
 </resources>

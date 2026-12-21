@@ -41,4 +41,5 @@
     <string name="kb_sym_dollar">Dollar sign</string>
     <string name="kb_sym_ampersand">Ampersand</string>
     <string name="kb_sym_semicolon">Semicolon</string>
+    <string name="kb_switch_ime">Switch to input method</string>
 </resources>

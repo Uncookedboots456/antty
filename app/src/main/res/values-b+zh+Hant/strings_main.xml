@@ -4,8 +4,8 @@
     <string name="main_ssh_host">SSH 主機</string>
     <string name="main_settings">設定</string>
     <string name="main_toast_engine_init_failed">新引擎初始化失敗：%1$s</string>
-    <string name="main_compose_hint">給 Agent 插一句…</string>
-    <string name="main_compose_desc">給 Agent 插一句</string>
+    <string name="main_compose_hint">使用輸入法輸入…</string>
+    <string name="main_compose_desc">使用輸入法輸入</string>
     <string name="main_keyboard_expand">展開鍵盤</string>
     <string name="main_keyboard_expand_physical">展開功能鍵列（長按展開完整鍵盤）</string>
     <string name="main_insert_at_cursor">插入到游標處</string>
@@ -39,4 +39,5 @@
     <string name="main_link_copied">已複製連結</string>
     <string name="main_link_no_app">沒有能開啟這個連結的應用程式</string>
     <string name="main_a11y_terminal">終端機</string>
+    <string name="main_switch_builtin_keyboard">切換到內建鍵盤</string>
 </resources>

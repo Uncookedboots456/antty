@@ -49,11 +49,13 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
         fun onPaste()
         /** 工具行最后一个键：收起内置键盘。 */
         fun onCollapse()
+        /** 工具行的地球键：换成系统输入法（收起内置键盘，打开输入行）。 */
+        fun onSwitchIme()
     }
 
     internal enum class Mod { CTRL, ALT, SHIFT }
     internal enum class Latch { OFF, ONCE, LOCKED }
-    internal enum class Act { COPY, PASTE, COLLAPSE, TOGGLE_FULL }
+    internal enum class Act { COPY, PASTE, COLLAPSE, TOGGLE_FULL, IME }
 
     /** 键帽样式：工具行透明键、符号行暗色块、字母数字色块、强调色实底的功能键（⇧ ⌫ ⇥ ↵）。 */
     /** 键的样子：工具行（透明）、符号行、字母数字、修饰键（⇧ ⌫ ⇥，中性色）、回车（强调色，界面 v1.0 只有它用强调色）。 */
@@ -281,6 +283,7 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
                     Act.COPY -> listener.onCopy()
                     Act.PASTE -> listener.onPaste()
                     Act.COLLAPSE -> listener.onCollapse()
+                    Act.IME -> listener.onSwitchIme()
                     Act.TOGGLE_FULL -> barOnly = !barOnly
                 }
             },
@@ -640,6 +643,7 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
                 tool("", KeyEvent.KEYCODE_DPAD_UP, R.string.kb_arrow_up, Icon.Kind.CHEVRON_UP, repeat = true),
                 tool("", KeyEvent.KEYCODE_DPAD_DOWN, R.string.kb_arrow_down, Icon.Kind.CHEVRON_DOWN, repeat = true),
                 tool("", KeyEvent.KEYCODE_DPAD_RIGHT, R.string.kb_arrow_right, Icon.Kind.CHEVRON_RIGHT, repeat = true),
+                Key(Does.Action(Act.IME), "", Look.TOOL, "", descRes = R.string.kb_switch_ime, icon = Icon.Kind.GLOBE),
                 Key(Does.Action(Act.COLLAPSE), "", Look.TOOL, "", descRes = R.string.kb_collapse, icon = Icon.Kind.KEYBOARD_HIDE, strong = true),
             ), height = 38, textDp = 11f, gap = 2),
             // 符号行：稍暗的色块

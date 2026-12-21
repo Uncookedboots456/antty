@@ -4,8 +4,8 @@
     <string name="main_ssh_host">SSH 主机</string>
     <string name="main_settings">设置</string>
     <string name="main_toast_engine_init_failed">新引擎初始化失败：%1$s</string>
-    <string name="main_compose_hint">给 Agent 插一句…</string>
-    <string name="main_compose_desc">给 Agent 插一句</string>
+    <string name="main_compose_hint">使用输入法输入…</string>
+    <string name="main_compose_desc">使用输入法输入</string>
     <string name="main_keyboard_expand">展开键盘</string>
     <string name="main_keyboard_expand_physical">展开功能键行（长按展开完整键盘）</string>
     <string name="main_insert_at_cursor">插入到光标处</string>
@@ -39,4 +39,5 @@
     <string name="main_link_copied">已复制链接</string>
     <string name="main_link_no_app">没有能打开这个链接的应用</string>
     <string name="main_a11y_terminal">终端</string>
+    <string name="main_switch_builtin_keyboard">切换到内置键盘</string>
 </resources>
