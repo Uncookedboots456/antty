@@ -66,6 +66,29 @@ JetBrains Mono 2.304 — https://github.com/JetBrains/JetBrainsMono
   (licenses/OFL-1.1-JetBrainsMono.txt). Bundled as app/src/main/assets/fonts/JetBrainsMono-{Regular,Bold}.ttf
   for the terminal.
 
+Maple Mono 7.9 — https://github.com/subframe7536/maple-font
+  Copyright 2022 The Maple Mono Project Authors, SIL Open Font License 1.1 (no Reserved Font Name;
+  licenses/OFL-1.1-MapleMono.txt). Bundled unmodified as app/src/main/assets/fonts/MapleMono-{Regular,Bold}.ttf,
+  a built-in terminal font choice.
+
+OpenMono 1.002 (OpenMono Nerd) — https://github.com/anomalyco/openmono
+  Copyright (c) 2015-2026 Renzhi Li (Belleve Invis), (c) 2025 Ahmed Hatem, (c) 2026 Anomaly;
+  SIL Open Font License 1.1 (no Reserved Font Name; licenses/OFL-1.1-OpenMono.txt). Based on Iosevka.
+  Modified: the Private Use Area icons of OpenMono Nerd were removed with fonttools (pyftsubset) by
+  tools/fonts/build-fonts.sh; the icons come from Symbols Nerd Font Mono below. Bundled as
+  app/src/main/assets/fonts/OpenMono-{Regular,Bold}.ttf, a built-in terminal font choice.
+
+Symbols Nerd Font Mono 3.5.1 — https://github.com/ryanoasis/nerd-fonts
+  Copyright (c) 2014 Ryan L McIntyre, MIT License (licenses/MIT-NerdFonts.txt). Bundled unmodified as
+  app/src/main/assets/fonts/SymbolsNerdFontMono-Regular.ttf; antty uses it as the fallback after every
+  terminal font so Nerd Font icons render. The icons come from these sets, each under its own license
+  (upstream audit: licenses/NerdFonts-license-audit.md):
+    Font Awesome (Fonticons, Inc.) and Codicons (Microsoft): CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/);
+    Material Design Icons (Pictogrammers): Apache License 2.0 (same text as licenses/Apache-2.0-libsu.txt);
+    Devicons, Font Awesome Extension, IEC Power Symbols, Octicons (GitHub), Seti-UI, Powerline Extra Symbols: MIT;
+    Pomicons, Weather Icons: SIL Open Font License 1.1; Powerline Symbols: free license; Font Logos: Unlicense.
+  Logos shown by Font Logos and Devicons are trademarks of their respective owners.
+
 Roboto 3.016 — https://github.com/googlefonts/roboto-3-classic
   Copyright 2011 The Roboto Project Authors, SIL Open Font License 1.1 (licenses/OFL-1.1-Roboto.txt).
   Roboto is a trademark of Google. Bundled unmodified as app/src/main/assets/fonts/Roboto-Bold.ttf

@@ -2,11 +2,15 @@ package dev.antty.ui
 
 import android.content.Context
 import android.graphics.Typeface
+import android.graphics.fonts.Font
+import android.graphics.fonts.FontFamily
+import android.graphics.fonts.FontStyle
 import android.graphics.drawable.GradientDrawable
 import android.util.TypedValue
 import android.view.View
 import dev.antty.settings.Settings
 import dev.antty.settings.SettingsStore
+import java.io.File
 
 /**
  * 界面配色，取自设计稿 v0.4「Tokyo Night × Miku」和 2026-12-08 的界面打磨稿（「配色（代码里的值）」便签）。
@@ -188,18 +192,67 @@ object Fonts {
     fun keyboard(context: Context): Typeface =
         keys ?: load(context, "fonts/Roboto-Bold.ttf", Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)).also { keys = it }
 
-    @Volatile private var imported: Pair<String, Typeface>? = null
+    /** 内置的终端字体（设置值 → 显示名、资源文件）。产物由 tools/fonts/build-fonts.sh 生成，来源和许可见 NOTICE。 */
+    enum class Builtin(val id: String, val label: String, val regular: String, val bold: String) {
+        JETBRAINS_MONO(Settings.FONT_BUILTIN, "JetBrains Mono", "fonts/JetBrainsMono-Regular.ttf", "fonts/JetBrainsMono-Bold.ttf"),
+        MAPLE_MONO(Settings.FONT_MAPLE, "Maple Mono", "fonts/MapleMono-Regular.ttf", "fonts/MapleMono-Bold.ttf"),
+        OPENMONO(Settings.FONT_OPENMONO, "OpenMono", "fonts/OpenMono-Regular.ttf", "fonts/OpenMono-Bold.ttf");
+
+        companion object {
+            fun of(id: String): Builtin? = entries.firstOrNull { it.id == id }
+        }
+    }
+
+    /** Nerd Fonts 的纯图标字体：排在每个终端字体后面（内置和导入的都是），提示符里的图标才不是方块 */
+    private const val SYMBOLS = "fonts/SymbolsNerdFontMono-Regular.ttf"
+
+    /** 建好的终端字体：键（内置 id 或 文件路径:修改时间）→ 常规、粗体。字体页每行用自己的字体写名字，所以留几份 */
+    private val terminalCache = object : LinkedHashMap<String, Pair<Typeface, Typeface>>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Typeface, Typeface>>) = size > 6
+    }
+    @Volatile private var symbols: Font? = null
 
     /**
-     * 终端字体（设置里的 terminal.font）：自带的 JetBrains Mono，或导入到 files/fonts/ 的文件。
-     * 导入的文件不存在或读不了时退回自带字体。键盘不跟它走（见 [keyboard]）。
+     * 终端字体（设置里的 terminal.font）：内置的三款之一，或导入到 files/fonts/ 的文件；
+     * 回退顺序是 它 → Nerd 图标 → 系统（CJK、emoji…）。导入的文件不存在或读不了时退回 JetBrains Mono。键盘不跟它走（见 [keyboard]）。
      */
-    fun terminal(context: Context, store: SettingsStore, name: String): Typeface {
-        val file = store.fontFile(name) ?: return mono(context)
-        imported?.let { (key, tf) -> if (key == file.path + ":" + file.lastModified()) return tf }
-        val tf = runCatching { Typeface.createFromFile(file) }.getOrNull() ?: return mono(context)
-        imported = file.path + ":" + file.lastModified() to tf
-        return tf
+    fun terminal(context: Context, store: SettingsStore, name: String): Typeface = terminalPair(context, store, name).first
+
+    /** 终端字体的粗体：内置字体用自带的粗体文件，导入的字体由系统合成 */
+    fun terminalBold(context: Context, store: SettingsStore, name: String): Typeface = terminalPair(context, store, name).second
+
+    /** 设置值对应的显示名（导入的字体是文件名去掉扩展名；文件没了显示 JetBrains Mono） */
+    fun terminalLabel(store: SettingsStore, name: String): String =
+        Builtin.of(name)?.label ?: store.fontFile(name)?.let { name.substringBeforeLast('.') } ?: Builtin.JETBRAINS_MONO.label
+
+    private fun terminalPair(context: Context, store: SettingsStore, name: String): Pair<Typeface, Typeface> {
+        val file = if (Builtin.of(name) == null) store.fontFile(name) else null
+        val builtin = Builtin.of(name) ?: if (file == null) Builtin.JETBRAINS_MONO else null
+        val key = builtin?.id ?: (file!!.path + ":" + file.lastModified())
+        synchronized(terminalCache) { terminalCache[key] }?.let { return it }
+        val pair = runCatching { buildTerminal(context, builtin, file) }.getOrNull()
+            ?: runCatching { buildTerminal(context, Builtin.JETBRAINS_MONO, null) }.getOrNull()
+            ?: (mono(context) to monoBold(context))
+        synchronized(terminalCache) { terminalCache[key] = pair }
+        return pair
+    }
+
+    private fun buildTerminal(context: Context, builtin: Builtin?, file: File?): Pair<Typeface, Typeface> {
+        val am = context.assets
+        val family = if (builtin != null) {
+            FontFamily.Builder(Font.Builder(am, builtin.regular).setWeight(400).build())
+                .addFont(Font.Builder(am, builtin.bold).setWeight(700).build()).build()
+        } else {
+            FontFamily.Builder(Font.Builder(file!!).build()).build()
+        }
+        val icons = symbols ?: Font.Builder(am, SYMBOLS).build().also { symbols = it }
+        val symbols = FontFamily.Builder(icons).build()
+        fun build(weight: Int) = Typeface.CustomFallbackBuilder(family)
+            .addCustomFallback(symbols)
+            .setSystemFallback("monospace")
+            .setStyle(FontStyle(weight, FontStyle.FONT_SLANT_UPRIGHT))
+            .build()
+        return build(FontStyle.FONT_WEIGHT_NORMAL) to build(FontStyle.FONT_WEIGHT_BOLD)
     }
 
     private fun load(context: Context, asset: String, fallback: Typeface): Typeface =

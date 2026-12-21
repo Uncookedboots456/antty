@@ -130,12 +130,12 @@ class SettingsStore(filesDir: File) {
 
     /** 导入的字体文件；名字不安全或文件不存在时为 null。 */
     fun fontFile(name: String): File? =
-        if (name == Settings.FONT_BUILTIN || !Settings.isSafeFontName(name)) null
+        if (Settings.isBuiltinFont(name) || !Settings.isSafeFontName(name)) null
         else File(fontsDir, name).takeIf { it.isFile }
 
     /** 已导入的字体文件名，按名字排序。 */
     fun importedFonts(): List<String> =
-        fontsDir.listFiles()?.map { it.name }?.filter { Settings.isSafeFontName(it) && it != Settings.FONT_BUILTIN }?.sorted().orEmpty()
+        fontsDir.listFiles()?.map { it.name }?.filter { Settings.isSafeFontName(it) && !Settings.isBuiltinFont(it) }?.sorted().orEmpty()
 
     /** 目录项是否存在（符号链接本身也算，不管它指向哪）。 */
     private fun exists(f: File): Boolean =

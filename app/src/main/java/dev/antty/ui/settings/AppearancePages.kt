@@ -678,10 +678,13 @@ internal fun SettingsActivity.buildFont(body: LinearLayout) {
 
     section(body, getString(R.string.appearance_section_font))
     group(body).let { g ->
-        val builtin = current == Settings.FONT_BUILTIN || store.fontFile(current) == null
-        addRow(g, fontRow("JetBrains Mono", getString(R.string.appearance_font_builtin), builtin, null) { selectFont(Settings.FONT_BUILTIN) })
+        // 导入的文件没了时当作 JetBrains Mono 选中（和终端实际用的一致）
+        val effective = if (Settings.isBuiltinFont(current) || store.fontFile(current) != null) current else Settings.FONT_BUILTIN
+        Fonts.Builtin.entries.forEach { f ->
+            addRow(g, fontRow(f.label, getString(R.string.appearance_font_builtin), f.id == effective, null, f.id) { selectFont(f.id) })
+        }
         store.importedFonts().forEach { name ->
-            addRow(g, fontRow(name.substringBeforeLast('.'), getString(R.string.appearance_font_imported), name == current, name) { selectFont(name) })
+            addRow(g, fontRow(name.substringBeforeLast('.'), getString(R.string.appearance_font_imported), name == effective, name, name) { selectFont(name) })
         }
         addRow(g, row(getString(R.string.appearance_import_font), ".ttf / .otf / .zip") { pickFont() }.apply {
             // 一个强调色的加号，名字也用强调色：这是个动作，不是一项设置
@@ -694,7 +697,7 @@ internal fun SettingsActivity.buildFont(body: LinearLayout) {
             removeViewAt(childCount - 1) // 动作不要箭头
         })
     }
-    if (current != Settings.FONT_BUILTIN && store.fontFile(current) == null) {
+    if (!Settings.isBuiltinFont(current) && store.fontFile(current) == null) {
         note(body, getString(R.string.appearance_font_missing, current))
     }
 
@@ -715,8 +718,8 @@ private fun SettingsActivity.saveFontSize(p: Int) =
 private fun SettingsActivity.selectFont(name: String) =
     updateSettings { it.copy(terminal = it.terminal.copy(font = name)) }
 
-/** 字体一行：单选圈、名字、说明；导入的字体右边有删除按钮。 */
-private fun SettingsActivity.fontRow(title: String, subtitle: String, selected: Boolean, file: String?, onClick: () -> Unit): View {
+/** 字体一行：单选圈、名字（用这款字体写，就是预览）、说明；导入的字体右边有删除按钮。 */
+private fun SettingsActivity.fontRow(title: String, subtitle: String, selected: Boolean, file: String?, fontId: String, onClick: () -> Unit): View {
     val delete = file?.let { name ->
         ImageButton(this).apply {
             setImageDrawable(Icon(Icon.Kind.TRASH, Palette.TEXT_DIM, dp(20), strokeWidth = 1.75f))
@@ -728,6 +731,12 @@ private fun SettingsActivity.fontRow(title: String, subtitle: String, selected: 
     }
     return row(title, subtitle, trailing = delete, selected = selected) { if (!selected) onClick() }.apply {
         addView(radio(selected), 0, lp(dp(22), dp(22), end = dp(14)))
+        ((getChildAt(1) as LinearLayout).getChildAt(0) as TextView).apply {
+            typeface = Fonts.terminal(context, store, fontId)
+            // 各家字体的行高差很多（OpenMono 高一截），固定行高让每行一样高
+            includeFontPadding = false
+            lineHeight = (textSize * 1.3f).toInt()
+        }
         if (delete != null) {
             (delete.layoutParams as LinearLayout.LayoutParams).apply { width = dp(44); height = dp(44); marginEnd = -dp(10) }
         } else {

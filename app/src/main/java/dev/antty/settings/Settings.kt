@@ -258,7 +258,12 @@ data class Settings(
         private val ENV_ID = Regex("[a-z0-9][a-z0-9-]{0,31}")
         const val LANGUAGE_SYSTEM = "system"
         val LANGUAGES = setOf(LANGUAGE_SYSTEM, "en", "zh-Hans", "zh-Hant")
+        /** 内置字体（2026-12-21 加 Maple Mono、OpenMono）：`builtin` 是 JetBrains Mono，沿用旧值，老配置不用改 */
         const val FONT_BUILTIN = "builtin"
+        const val FONT_MAPLE = "builtin:maple-mono"
+        const val FONT_OPENMONO = "builtin:openmono"
+        val BUILTIN_FONTS = listOf(FONT_BUILTIN, FONT_MAPLE, FONT_OPENMONO)
+        fun isBuiltinFont(name: String) = name in BUILTIN_FONTS
         const val SCROLLBACK_MIN = 100
         const val SCROLLBACK_MAX = 50000
         const val FONT_SIZE_MIN = 6
@@ -308,9 +313,9 @@ data class Settings(
 
         fun encode(settings: Settings): String = json.encodeToString(serializer(), settings.normalized()) + "\n"
 
-        /** 导入的字体只能是 fonts/ 目录里的一个普通文件名，不能带路径。 */
+        /** 内置字体的 id，或导入的字体：只能是 fonts/ 目录里的一个普通文件名，不能带路径。 */
         fun isSafeFontName(name: String): Boolean =
-            name == FONT_BUILTIN ||
+            isBuiltinFont(name) ||
                 (name.length in 1..128 && name.none { it == '/' || it == '\\' || it.code < 0x20 } &&
                     '.' in name && name.substringBeforeLast('.').isNotEmpty() &&
                     name.substringAfterLast('.').lowercase() in setOf("ttf", "otf"))

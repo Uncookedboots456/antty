@@ -4,6 +4,7 @@ import android.widget.LinearLayout
 import dev.antty.R
 import dev.antty.settings.Settings
 import dev.antty.sandbox.RootfsInstaller
+import dev.antty.ui.Fonts
 import dev.antty.ui.AppLocale
 import dev.antty.ui.Icon
 import dev.antty.ui.Palette
@@ -101,12 +102,9 @@ internal fun SettingsActivity.cursorLabel(s: Settings): String {
     return if (s.terminal.cursorBlink) getString(R.string.home_cursor_blink_fmt, shape) else shape
 }
 
-/** 首页「字体」一行的值：「JetBrains Mono · 11」或导入的字体名。 */
-internal fun SettingsActivity.fontLabel(s: Settings): String {
-    val name = if (s.terminal.font == Settings.FONT_BUILTIN || store.fontFile(s.terminal.font) == null) "JetBrains Mono"
-    else s.terminal.font.substringBeforeLast('.')
-    return "$name · ${s.terminal.fontSize}"
-}
+/** 首页「字体」一行的值：「JetBrains Mono · 11」、别的内置字体或导入的字体名。 */
+internal fun SettingsActivity.fontLabel(s: Settings): String =
+    "${Fonts.terminalLabel(store, s.terminal.font)} · ${s.terminal.fontSize}"
 
 /** 首页「键盘与输入」一行的值：「实体键盘」或「编程 · 自动实体」。 */
 internal fun SettingsActivity.keyboardLabel(s: Settings): String = getString(

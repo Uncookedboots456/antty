@@ -692,7 +692,7 @@ class MainActivity : Activity() {
         val t = manager.settings.settings.value.terminal
         val sizeDp = pinchDp ?: t.fontSize
         val regular = Fonts.terminal(this, manager.settings, t.font)
-        val bold = if (t.font == Settings.FONT_BUILTIN) Fonts.monoBold(this) else Typeface.create(regular, Typeface.BOLD)
+        val bold = Fonts.terminalBold(this, manager.settings, t.font)
         return GlyphRasterizer(regular, bold, dp(sizeDp).toFloat())
     }
 

@@ -414,4 +414,13 @@ class SettingsTest {
         assertEquals(Settings.CapsLockAction.NONE, k.capsLockAction)
         assertEquals(Settings.MetaKeyMode.SUPER, k.metaKeyMode)
     }
+
+    @Test fun builtinFontIdsSurviveAndUnknownOnesFallBack() {
+        assertEquals(Settings.FONT_MAPLE, parseOk("""{"terminal": {"font": "builtin:maple-mono"}}""").terminal.font)
+        assertEquals(Settings.FONT_OPENMONO, parseOk("""{"terminal": {"font": "builtin:openmono"}}""").terminal.font)
+        assertEquals("Iosevka.ttf", parseOk("""{"terminal": {"font": "Iosevka.ttf"}}""").terminal.font)
+        // 不认识的内置 id、带路径的名字都回到 JetBrains Mono
+        assertEquals(Settings.FONT_BUILTIN, parseOk("""{"terminal": {"font": "builtin:nope"}}""").terminal.font)
+        assertEquals(Settings.FONT_BUILTIN, parseOk("""{"terminal": {"font": "../x.ttf"}}""").terminal.font)
+    }
 }

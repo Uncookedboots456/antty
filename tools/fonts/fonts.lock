@@ -1,0 +1,10 @@
+# 内置终端字体的来源（tools/fonts/build-fonts.sh 按它下载、核对、处理，产物提交在 app/src/main/assets/fonts/）。
+# 换版本时：下载新文件，看许可证（OFL 有没有保留字体名），改这里的版本、URL、SHA-256，重跑脚本。
+#
+# 字段：名称 版本 URL sha256
+maple-mono 7.9 https://github.com/subframe7536/maple-font/releases/download/v7.9/MapleMono-TTF.zip 3a35f8f0669bef3dded9df208cc4526a6f7573210e134816e9084a8981271d75
+openmono-nerd 1.002 https://github.com/anomalyco/openmono/releases/download/v1.002/OpenMonoNerd-1.002.zip 77ecbe3fa29248543b679f8a9dbb16707074343dfe06fb42bd233fb5d11549ea
+nerd-symbols 3.5.1 https://github.com/ryanoasis/nerd-fonts/releases/download/v3.5.1/NerdFontsSymbolsOnly.tar.xz 01172f37db8543edb102e5cb5c64101c9f4686630804d49b419aa07b23a69996
+
+# 去图标用的 fonttools（pyftsubset），装进 build/fonts/venv
+fonttools 4.69.1 - -
