@@ -152,7 +152,52 @@ data class Settings(
         val showOnStart: Boolean = false,
         /** 按键预览：按下时在键上方浮出 T 形气泡，显示实际发出的字符或组合（a、A、^C、M-x）。 */
         val keyPreview: Boolean = true,
+        /** 内置键盘上方的「输入法」按钮（收起时浮在终端右下角，点它展开成输入法输入行）。 */
+        val imeButton: ImeButton = ImeButton(),
     )
+
+    /**
+     * 「输入法」按钮的样子（2026-12-21 用户要求可调）。数值读的时候再夹到范围里（[sizeDpClamped]、[radiusClamped]），
+     * 人手改坏了也不崩。
+     */
+    @Serializable
+    data class ImeButton(
+        val icon: ImeIcon = ImeIcon.GLOBE,
+        val color: ImeColor = ImeColor.ACCENT,
+        /** 边长，dp（[SIZE_MIN]..[SIZE_MAX]） */
+        val sizeDp: Int = 44,
+        /** 圆角，占边长的百分比（0..50，50 是圆） */
+        val radius: Int = 30,
+        val corner: CornerCurve = CornerCurve.SMOOTH,
+    ) {
+        val sizeDpClamped: Int get() = sizeDp.coerceIn(SIZE_MIN, SIZE_MAX)
+        val radiusClamped: Int get() = radius.coerceIn(0, 50)
+
+        companion object {
+            const val SIZE_MIN = 32
+            const val SIZE_MAX = 64
+        }
+    }
+
+    @Serializable
+    enum class ImeIcon {
+        @SerialName("globe") GLOBE,
+        @SerialName("keyboard") KEYBOARD,
+    }
+
+    /** 按钮颜色：强调色实底（默认）/ 中性（分组底色） */
+    @Serializable
+    enum class ImeColor {
+        @SerialName("accent") ACCENT,
+        @SerialName("neutral") NEUTRAL,
+    }
+
+    /** 转角曲线：圆弧（四分之一圆）/ 平滑（连续曲率，像超椭圆） */
+    @Serializable
+    enum class CornerCurve {
+        @SerialName("circular") CIRCULAR,
+        @SerialName("smooth") SMOOTH,
+    }
 
     /** 键盘布局。 */
     @Serializable

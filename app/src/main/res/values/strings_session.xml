@@ -71,4 +71,18 @@
         <item quantity="one">%d session running</item>
         <item quantity="other">%d sessions running</item>
     </plurals>
+    <string name="session_ime_button">Input method button</string>
+    <string name="session_ime_icon">Icon</string>
+    <string name="session_ime_icon_globe">Globe</string>
+    <string name="session_ime_icon_keyboard">Keyboard</string>
+    <string name="session_ime_color">Color</string>
+    <string name="session_ime_color_accent">Accent</string>
+    <string name="session_ime_color_neutral">Neutral</string>
+    <string name="session_ime_corner">Corner curve</string>
+    <string name="session_ime_corner_circular">Circular</string>
+    <string name="session_ime_corner_smooth">Smooth</string>
+    <string name="session_ime_size">Size</string>
+    <string name="session_ime_radius">Corner radius</string>
+    <string name="session_ime_square">Square</string>
+    <string name="session_ime_round">Round</string>
 </resources>

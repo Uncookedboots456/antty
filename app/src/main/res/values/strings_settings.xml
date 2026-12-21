@@ -36,4 +36,8 @@ Using the last working settings. Changing anything here overwrites this file.</s
     <string name="settings_cfg_invalid">Config file has a format error and was not applied: %1$s</string>
     <string name="settings_cfg_write_failed">Failed to write config file: %1$s</string>
     <string name="settings_cfg_read_failed">Can\'t read config file: %1$s</string>
+    <string name="settings_title_about">About antty</string>
+    <string name="about_version">Version %1$s</string>
+    <string name="about_repo">Source code</string>
+    <string name="about_license">License</string>
 </resources>

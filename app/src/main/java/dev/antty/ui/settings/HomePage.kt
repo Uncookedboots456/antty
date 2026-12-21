@@ -65,6 +65,7 @@ internal fun SettingsActivity.buildHome(body: LinearLayout) {
         addRow(g, r(R.string.home_row_repair, Icon.Kind.PULSE, trailing = repairStatusTag()) { push(Screen.REPAIR) })
         addRow(g, r(R.string.home_row_config, Icon.Kind.FILE) { openConfig() })
         addRow(g, r(R.string.home_row_diag, Icon.Kind.INFO) { showDiagnosticReport() })
+        addRow(g, r(R.string.home_row_about, Icon.Kind.TERMINAL) { push(Screen.ABOUT) })
     }
 }
 

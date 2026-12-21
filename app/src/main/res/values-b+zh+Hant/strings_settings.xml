@@ -36,4 +36,8 @@
     <string name="settings_cfg_invalid">設定檔格式錯誤，未生效：%1$s</string>
     <string name="settings_cfg_write_failed">寫入設定檔失敗：%1$s</string>
     <string name="settings_cfg_read_failed">無法讀取設定檔：%1$s</string>
+    <string name="settings_title_about">關於 antty</string>
+    <string name="about_version">版本 %1$s</string>
+    <string name="about_repo">程式碼倉庫</string>
+    <string name="about_license">授權條款</string>
 </resources>

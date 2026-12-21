@@ -93,4 +93,5 @@
     <string name="home_diag_copied">Diagnostic report copied</string>
     <string name="home_diag_saved">Diagnostic report saved</string>
     <string name="home_diag_save_failed">Could not save diagnostic report</string>
+    <string name="home_row_about">About</string>
 </resources>

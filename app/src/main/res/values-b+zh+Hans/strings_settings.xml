@@ -36,4 +36,8 @@
     <string name="settings_cfg_invalid">配置文件格式错误，没有生效：%1$s</string>
     <string name="settings_cfg_write_failed">写配置文件失败：%1$s</string>
     <string name="settings_cfg_read_failed">读不了配置文件：%1$s</string>
+    <string name="settings_title_about">关于 antty</string>
+    <string name="about_version">版本 %1$s</string>
+    <string name="about_repo">代码仓库</string>
+    <string name="about_license">许可证</string>
 </resources>

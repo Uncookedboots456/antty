@@ -63,6 +63,37 @@ internal fun SettingsActivity.buildKeyboard(body: LinearLayout) {
         kb(getString(R.string.session_layout_physical), getString(R.string.session_fnrow), MiniPreview.Kb.PHYSICAL, Settings.KeyboardLayout.PHYSICAL, todo = false),
     ))
 
+    // 「输入法」按钮：内置键盘展开时浮在终端右下角，点它换系统输入法（2026-12-21 用户要求可调）
+    section(body, getString(R.string.session_ime_button))
+    val ib = k.imeButton
+    fun setIme(f: (Settings.ImeButton) -> Settings.ImeButton) =
+        updateSettings { it.copy(keyboard = it.keyboard.copy(imeButton = f(it.keyboard.imeButton))) }
+    val big = ImeButtonPreview(this, ib, fit = false)
+    body.addView(big, lp(MATCH, dp(Settings.ImeButton.SIZE_MAX + 16)))
+    fun card(label: Int, id: String, v: Settings.ImeButton, selected: Boolean) =
+        OptCard(getString(label), "", selected, { ImeButtonPreview(it, v, fit = true) }, id = id) { setIme { v.copy(sizeDp = it.sizeDp, radius = it.radius) } }
+    optionCards(body, getString(R.string.session_ime_icon), listOf(
+        card(R.string.session_ime_icon_globe, "ime_globe", ib.copy(icon = Settings.ImeIcon.GLOBE), ib.icon == Settings.ImeIcon.GLOBE),
+        card(R.string.session_ime_icon_keyboard, "ime_keyboard", ib.copy(icon = Settings.ImeIcon.KEYBOARD), ib.icon == Settings.ImeIcon.KEYBOARD),
+    ), top = 8, showLabel = true, tagKey = "ime_icon")
+    optionCards(body, getString(R.string.session_ime_color), listOf(
+        card(R.string.session_ime_color_accent, "ime_accent", ib.copy(color = Settings.ImeColor.ACCENT), ib.color == Settings.ImeColor.ACCENT),
+        card(R.string.session_ime_color_neutral, "ime_neutral", ib.copy(color = Settings.ImeColor.NEUTRAL), ib.color == Settings.ImeColor.NEUTRAL),
+    ), top = 8, showLabel = true, tagKey = "ime_color")
+    optionCards(body, getString(R.string.session_ime_corner), listOf(
+        card(R.string.session_ime_corner_circular, "ime_circular", ib.copy(corner = Settings.CornerCurve.CIRCULAR), ib.corner == Settings.CornerCurve.CIRCULAR),
+        card(R.string.session_ime_corner_smooth, "ime_smooth", ib.copy(corner = Settings.CornerCurve.SMOOTH), ib.corner == Settings.CornerCurve.SMOOTH),
+    ), top = 8, showLabel = true, tagKey = "ime_corner")
+    group(body, top = 8).let { g ->
+        addRow(g, sliderRow(getString(R.string.session_ime_size), "ime_size", Settings.ImeButton.SIZE_MIN, Settings.ImeButton.SIZE_MAX,
+            ib.sizeDpClamped, { "$it dp" }, live = { v -> big.cfg = big.cfg.copy(sizeDp = v) },
+        ) { v -> setIme { it.copy(sizeDp = v) } })
+        addRow(g, sliderRow(getString(R.string.session_ime_radius), "ime_radius", 0, 50, ib.radiusClamped,
+            { "${it * 2}%" }, scale = getString(R.string.session_ime_square) to getString(R.string.session_ime_round),
+            live = { v -> big.cfg = big.cfg.copy(radius = v) },
+        ) { v -> setIme { it.copy(radius = v) } })
+    }
+
     section(body, getString(R.string.session_behavior))
     group(body).let { g ->
         addRow(g, toggleRow(getString(R.string.session_block_ime), null, k.blockSystemIme) { on ->

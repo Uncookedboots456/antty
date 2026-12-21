@@ -70,4 +70,18 @@
     <plurals name="session_daemon_running">
         <item quantity="other">%d 个会话运行中</item>
     </plurals>
+    <string name="session_ime_button">输入法按钮</string>
+    <string name="session_ime_icon">图标</string>
+    <string name="session_ime_icon_globe">地球</string>
+    <string name="session_ime_icon_keyboard">键盘</string>
+    <string name="session_ime_color">颜色</string>
+    <string name="session_ime_color_accent">强调色</string>
+    <string name="session_ime_color_neutral">中性</string>
+    <string name="session_ime_corner">转角曲线</string>
+    <string name="session_ime_corner_circular">圆弧</string>
+    <string name="session_ime_corner_smooth">平滑</string>
+    <string name="session_ime_size">大小</string>
+    <string name="session_ime_radius">圆角</string>
+    <string name="session_ime_square">方</string>
+    <string name="session_ime_round">圆</string>
 </resources>

@@ -19,7 +19,7 @@ import android.graphics.drawable.Drawable
  * 和 [Kind.TERMINAL_CURSOR]，三者画出来的位置完全一样。
  */
 class Icon(
-    private val kind: Kind,
+    kind: Kind,
     color: Int,
     private val sizePx: Int,
     private val strokeWidth: Float = 2f,
@@ -39,6 +39,10 @@ class Icon(
         // 内置键盘（打磨稿 01b）：工具行的方向键、收起键盘，功能键 ⇧ ⌫ ⇥ ↵
         CHEVRON_LEFT, CHEVRON_UP, KEYBOARD_HIDE, SHIFT, BACKSPACE, TAB, ENTER,
     }
+
+    /** 画哪个图标；改了立刻重画。 */
+    var kind: Kind = kind
+        set(v) { if (field != v) { field = v; invalidateSelf() } }
 
     /** 描边颜色；改了立刻重画。 */
     var color: Int = color

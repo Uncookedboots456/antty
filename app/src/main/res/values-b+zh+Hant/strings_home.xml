@@ -92,4 +92,5 @@
     <string name="home_diag_copied">診斷報告已複製</string>
     <string name="home_diag_saved">診斷報告已儲存</string>
     <string name="home_diag_save_failed">儲存診斷報告失敗</string>
+    <string name="home_row_about">關於</string>
 </resources>

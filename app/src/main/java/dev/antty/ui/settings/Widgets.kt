@@ -369,11 +369,12 @@ internal fun SettingsActivity.sliderRow(
     var tracking = false
     val bar = SeekBar(this).apply {
         tag = "seek:$label"
+        // 先换轨道再设范围和进度：反过来时最小值不为 0 的滑条（如 32..64）填充不刷新
+        progressDrawable = sliderTrack()
+        thumb = sliderThumb()
         this.min = min
         this.max = max
         progress = current.coerceIn(min, max)
-        progressDrawable = sliderTrack()
-        thumb = sliderThumb()
         splitTrack = false
         minHeight = dp(4)
         maxHeight = dp(4)

@@ -61,6 +61,7 @@ import dev.antty.ui.PlusMenu
 import dev.antty.ui.SessionTab
 import dev.antty.ui.SizeChip
 import dev.antty.ui.TerminalCursor
+import dev.antty.ui.UiSpring
 import dev.antty.ui.dp
 import dev.antty.ui.rounded
 import dev.antty.ui.settings.SettingsActivity
@@ -111,6 +112,19 @@ class MainActivity : Activity() {
     private lateinit var keyboardToggleBtn: ImageButton
     private lateinit var composeBar: View
     private lateinit var compose: EditText
+    private lateinit var composeSpacer: View
+    private lateinit var composeSwitch: FrameLayout
+    private lateinit var composeSend: View
+    private lateinit var imeIcon: android.widget.ImageView
+    private lateinit var kbIcon: android.widget.ImageView
+    private lateinit var imeGlyph: Icon
+    private lateinit var kbGlyph: Icon
+    private lateinit var switchShape: dev.antty.ui.CornerShape
+    /** 「输入法」按钮的设置（收起时的样子） */
+    private var imeButtonCfg = Settings.ImeButton()
+    /** 系统输入法输入行展开着（收成按钮贴在内置键盘上方时不算） */
+    private var composeOpen = false
+    private val composeSpring = UiSpring { layoutCompose(it) }
     /** 输入行是从内置键盘的地球键打开的（发送后回到内置键盘；返回键、点别处收起时不回） */
     private var composeFromKeyboard = false
     private lateinit var keyboard: AnttyKeyboard
@@ -402,7 +416,7 @@ class MainActivity : Activity() {
                 Toast.makeText(this@MainActivity, getString(R.string.main_toast_engine_init_failed, it), Toast.LENGTH_LONG).show()
             }
             onTap = {
-                if (composeBar.visibility == View.VISIBLE) setCompose(false)
+                if (composeOpen) setCompose(false)
                 showSystemIme()
             }
             onScale = { scale -> handlePinchScale(scale) }
@@ -497,13 +511,19 @@ class MainActivity : Activity() {
 
     /**
      * 输入法输入行：借用系统输入法（中文、语音输入都能用），点发送后把文字插到终端光标处，不自动回车。
-     * 右边的键盘按钮换回内置键盘（打了一半的字留在输入行里）；内置键盘工具行的地球键换到这里。
+     *
+     * 内置键盘展开时这一行收成右边一个「输入法」按钮（地球），贴在键盘上方；点它这一行向左展开成输入框 + 发送，
+     * 图标转成键盘，内置键盘收起、系统输入法弹出。再点键盘按钮反过来收回。展开程度 [composeSpring] 一个数驱动
+     * 输入框宽度、发送按钮、行高和图标，两个方向同一条弹簧（换向时连续）。
      */
     private fun composeBar(): View = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         setBackgroundColor(Palette.SCREEN)
         setPadding(dp(12), dp(10), dp(12), dp(10))
+        // 输入框收起时让出的空间：权重 1 - 展开程度
+        composeSpacer = View(context)
+        addView(composeSpacer, LinearLayout.LayoutParams(0, 0, 0f))
         compose = EditText(context).apply {
             hint = getString(R.string.main_compose_hint)
             textSize = 15f
@@ -521,52 +541,123 @@ class MainActivity : Activity() {
             // 多行：输入法的回车是换行，发送用右边的按钮
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
             imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN
-            // 焦点离开整条「插一句」输入栏时才收起（Tab 切到右边发送按钮时不关闭）
+            // 焦点离开整条输入栏时才收起（Tab 切到右边的按钮时不关闭）
             setOnFocusChangeListener { _, _ ->
                 composeBar.post {
-                    if (composeBar.visibility == View.VISIBLE && !composeBar.hasFocus()) setCompose(false)
+                    if (composeOpen && !composeBar.hasFocus()) setCompose(false)
                 }
             }
         }
         addView(compose, LinearLayout.LayoutParams(0, WRAP, 1f))
-        addView(iconButton(Icon.Kind.KEYBOARD, getString(R.string.main_switch_builtin_keyboard), tonal = true) { switchToBuiltinKeyboard() },
-            LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginStart = dp(8) })
-        addView(iconButton(Icon.Kind.ARROW_UP, getString(R.string.main_insert_at_cursor), filled = true) { sendCompose() },
-            LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginStart = dp(8) })
+        // 切换按钮：收起时是「输入法」（地球或键盘，设置里选），展开时是「内置键盘」；两个图标交叉淡入、跟着转。
+        // 收起时的颜色、大小、圆角、转角曲线都按设置（keyboard.imeButton），展开时过渡到输入行按钮的样子
+        imeGlyph = Icon(Icon.Kind.GLOBE, Palette.TEXT, dp(22), 1.9f)
+        kbGlyph = Icon(Icon.Kind.KEYBOARD, Palette.TEXT, dp(22), 1.9f)
+        imeIcon = android.widget.ImageView(context).apply { setImageDrawable(imeGlyph); scaleType = android.widget.ImageView.ScaleType.CENTER }
+        kbIcon = android.widget.ImageView(context).apply { setImageDrawable(kbGlyph); scaleType = android.widget.ImageView.ScaleType.CENTER }
+        switchShape = dev.antty.ui.CornerShape(Palette.RAISED, dp(12).toFloat(), smooth = true)
+        composeSwitch = FrameLayout(context).apply {
+            background = android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(Palette.RIPPLE), switchShape, null)
+            clipToOutline = true
+            isClickable = true
+            isFocusable = true
+            addView(imeIcon, FrameLayout.LayoutParams(MATCH, MATCH))
+            addView(kbIcon, FrameLayout.LayoutParams(MATCH, MATCH))
+            setOnClickListener { if (composeOpen) setCompose(false, toKeyboard = true) else setCompose(true) }
+        }
+        addView(composeSwitch, LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginStart = dp(8) })
+        composeSend = iconButton(Icon.Kind.ARROW_UP, getString(R.string.main_insert_at_cursor), filled = true) { sendCompose() }
+        addView(composeSend, LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginStart = dp(8) })
     }
 
-    /** 内置键盘 → 系统输入法：先藏内置键盘（不经过底栏，免得闪一下），再打开输入行；发送后回到内置键盘。 */
-    private fun switchToIme() {
-        composeFromKeyboard = true
-        keyboard.visibility = View.GONE
-        bottomDivider.visibility = View.VISIBLE
-        setCompose(true)
+    /** 按展开程度 [p]（0 = 只有右边的输入法按钮，1 = 整行输入框）摆输入行 */
+    private fun layoutCompose(p: Float) {
+        val q = p.coerceIn(0f, 1f)
+        (composeSpacer.layoutParams as LinearLayout.LayoutParams).weight = 1f - q
+        val editLp = compose.layoutParams as LinearLayout.LayoutParams
+        editLp.weight = q
+        // 窄的时候字（和提示）会折成很多行把这一行撑高：动画过程中固定一行高，展开到位再放开
+        editLp.height = if (q > 0.98f) WRAP else dp(44)
+        compose.maxLines = if (q > 0.98f) 4 else 1
+        compose.alpha = ((q - 0.25f) / 0.75f).coerceIn(0f, 1f)
+        // 完全收起时不占位；打开时 setCompose 先把它显示出来才能拿焦点
+        compose.visibility = if (q < 0.01f && !composeOpen) View.GONE else View.VISIBLE
+        // 按钮：收起时按设置的颜色 / 大小 / 圆角，展开时是输入行的 44dp、圆角 12、分组底色
+        val cfg = imeButtonCfg
+        val row = dp(44)
+        val small = dp(cfg.sizeDpClamped)
+        val size = (small + (row - small) * q).toInt()
+        val (bg, ink) = when (cfg.color) {
+            Settings.ImeColor.ACCENT -> Palette.PRIMARY to Palette.ON_PRIMARY
+            Settings.ImeColor.NEUTRAL -> Palette.RAISED to Palette.TEXT
+        }
+        val switchLp = composeSwitch.layoutParams as LinearLayout.LayoutParams
+        switchLp.width = size
+        switchLp.height = size
+        switchLp.marginStart = (dp(8) * q).toInt()
+        switchShape.color = dev.antty.ui.Themes.blend(bg, Palette.RAISED, q)
+        switchShape.radius = small * cfg.radiusClamped / 100f * (1 - q) + dp(12) * q
+        switchShape.smooth = cfg.corner == Settings.CornerCurve.SMOOTH
+        composeSwitch.invalidateOutline()
+        imeGlyph.color = dev.antty.ui.Themes.blend(ink, Palette.TEXT, q)
+        kbGlyph.color = imeGlyph.color
+        val iconScale = size.toFloat() / row
+        for (v in listOf(imeIcon, kbIcon)) { v.scaleX = iconScale; v.scaleY = iconScale }
+        val sendLp = composeSend.layoutParams as LinearLayout.LayoutParams
+        sendLp.width = (dp(44) * q).toInt()
+        sendLp.marginStart = (dp(8) * q).toInt()
+        composeSend.alpha = q
+        composeSend.visibility = if (q < 0.01f) View.GONE else View.VISIBLE
+        imeIcon.alpha = 1f - q
+        kbIcon.alpha = q
+        imeIcon.rotation = 90f * q
+        kbIcon.rotation = -90f * (1f - q)
+        // 收起时整行不画底色、不占高度（负的上边距让它叠在终端底部），只剩按钮本身
+        val pad0 = dp(8)
+        val pad = pad0 + ((dp(10) - pad0) * q).toInt()
+        composeBar.setPadding(dp(12), pad, dp(12), pad)
+        (composeBar.layoutParams as LinearLayout.LayoutParams).topMargin = -((small + 2 * pad0) * (1 - q)).toInt()
+        composeBar.setBackgroundColor((Palette.SCREEN and 0x00FFFFFF) or ((255 * q).toInt() shl 24))
+        composeSwitch.contentDescription = getString(if (composeOpen) R.string.main_switch_builtin_keyboard else R.string.kb_switch_ime)
+        composeBar.requestLayout()
     }
 
-    /** 系统输入法 → 内置键盘：收起输入行（字留着），展开内置键盘。 */
-    private fun switchToBuiltinKeyboard() {
-        composeFromKeyboard = false
-        setCompose(false, showBottomBar = false)
-        setKeyboard(true)
-    }
-
-    private fun setCompose(open: Boolean, showBottomBar: Boolean = true) {
-        if (open == (composeBar.visibility == View.VISIBLE)) return
+    /**
+     * 打开 / 收起输入法输入行。
+     * - 打开：内置键盘开着时从右边的按钮展开（动画），否则（从底栏点进来）直接展开；
+     * - 收起：[toKeyboard] 时缩回按钮、展开内置键盘，否则整行藏起、回到底栏。
+     */
+    private fun setCompose(open: Boolean, toKeyboard: Boolean = false) {
+        if (open == composeOpen) return
+        composeOpen = open
         val imm = getSystemService(InputMethodManager::class.java)
         if (open) {
+            val fromKeyboard = keyboard.visibility == View.VISIBLE
+            composeFromKeyboard = fromKeyboard
             // 只在输入行打开期间放开系统输入法
             window.clearFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
             bottomBar.visibility = View.GONE
+            keyboard.visibility = View.GONE
             composeBar.visibility = View.VISIBLE
+            compose.visibility = View.VISIBLE
+            if (fromKeyboard) composeSpring.animateTo(1f, COMPOSE_OMEGA) else { composeSpring.snapTo(1f); layoutCompose(1f) }
             compose.requestFocus()
             compose.post { imm.showSoftInput(compose, InputMethodManager.SHOW_IMPLICIT) }
         } else {
-            if (showBottomBar) composeFromKeyboard = false
+            composeFromKeyboard = false
             imm.hideSoftInputFromWindow(compose.windowToken, 0)
-            composeBar.visibility = View.GONE
-            if (showBottomBar) bottomBar.visibility = View.VISIBLE
             // 设置里关掉了「屏蔽系统输入法」时，终端本来就接系统输入法，不用加回去
             if (blockIme) window.addFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
+            if (toKeyboard) {
+                composeSpring.animateTo(0f, COMPOSE_OMEGA)
+                showKeyboard()
+            } else {
+                composeBar.visibility = View.GONE
+                composeSpring.snapTo(0f)
+                layoutCompose(0f)
+                bottomBar.visibility = View.VISIBLE
+            }
             activeTerminalView().requestFocus()
         }
     }
@@ -588,7 +679,7 @@ class MainActivity : Activity() {
         }
         compose.text.clear()
         // 从内置键盘换过来的：发完回到内置键盘
-        if (composeFromKeyboard) switchToBuiltinKeyboard() else setCompose(false)
+        setCompose(false, toKeyboard = composeFromKeyboard)
     }
 
     private fun activeTerminalView(): View = if (current?.isNewEngine == true) engineView else terminal
@@ -706,8 +797,10 @@ class MainActivity : Activity() {
         }
         terminal.visibility = View.GONE
         cursorView.visibility = View.GONE
-        if (composeBar.visibility == View.VISIBLE) setCompose(false)
+        if (composeOpen) setCompose(false)
         keyboard.visibility = View.GONE
+        composeBar.visibility = View.GONE
+        composeSpring.snapTo(0f)
         bottomBar.visibility = View.GONE
         buildEmpty()
         emptyView.visibility = View.VISIBLE
@@ -1263,6 +1356,11 @@ class MainActivity : Activity() {
     }
 
     private fun applyKeyboardSettings(k: Settings.Keyboard) {
+        if (::imeGlyph.isInitialized && k.imeButton != imeButtonCfg) {
+            imeButtonCfg = k.imeButton
+            imeGlyph.kind = if (k.imeButton.icon == Settings.ImeIcon.KEYBOARD) Icon.Kind.KEYBOARD else Icon.Kind.GLOBE
+            if (composeBar.visibility == View.VISIBLE) layoutCompose(composeSpring.value)
+        }
         if (k.capsLockAction != Settings.CapsLockAction.CTRL) remappedCtrlDown = false
         keyboard.haptics = k.haptics
         keyboard.keyPreview = k.keyPreview
@@ -1271,7 +1369,7 @@ class MainActivity : Activity() {
         if (k.blockSystemIme == blockIme) return
         blockIme = k.blockSystemIme
         // 「插一句」开着时窗口本来就放开了系统输入法，收起时按新设置处理
-        if (composeBar.visibility == View.VISIBLE) return
+        if (composeOpen) return
         if (blockIme) {
             // 已经弹出来的系统键盘先收起，再恢复屏蔽
             getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(activeTerminalView().windowToken, 0)
@@ -1309,7 +1407,7 @@ class MainActivity : Activity() {
             if (physical && !wasPhysical) keyboard.barOnly = true
             else if (!physical && wasPhysical) keyboard.barOnly = false
         }
-        if (hw && !blockIme && composeBar.visibility != View.VISIBLE) {
+        if (hw && !blockIme && !composeOpen) {
             getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(activeTerminalView().windowToken, 0)
         }
     }
@@ -1322,28 +1420,44 @@ class MainActivity : Activity() {
 
     /** 不屏蔽系统输入法时，点终端弹出系统键盘（已连接实体键盘、内置键盘展开或输入栏打开时不弹）。 */
     private fun showSystemIme() {
-        if (blockIme || hasHardwareKeyboard || keyboard.visibility == View.VISIBLE || composeBar.visibility == View.VISIBLE) return
+        if (blockIme || hasHardwareKeyboard || keyboard.visibility == View.VISIBLE || composeOpen) return
         getSystemService(InputMethodManager::class.java).showSoftInput(activeTerminalView(), 0)
     }
 
     // ---------- 键盘 ----------
 
     private fun setKeyboard(open: Boolean, forceFull: Boolean = false) {
-        // 展开内置键盘时收起系统键盘（不屏蔽系统输入法时可能开着）
-        if (open && !blockIme) getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(activeTerminalView().windowToken, 0)
         if (open) {
-            keyboard.barOnly = keyboard.physicalMode && !forceFull
+            // 输入法输入行开着：收回成按钮再展开内置键盘
+            if (composeOpen) setCompose(false, toKeyboard = true) else showKeyboard(forceFull)
+            return
         }
-        keyboard.visibility = if (open) View.VISIBLE else View.GONE
-        bottomBar.visibility = if (open) View.GONE else View.VISIBLE
+        if (composeOpen) setCompose(false)
+        keyboard.visibility = View.GONE
+        composeBar.visibility = View.GONE
+        composeSpring.snapTo(0f)
+        bottomBar.visibility = View.VISIBLE
+        bottomDivider.visibility = View.VISIBLE
+        activeTerminalView().requestFocus()
+    }
+
+    /** 展开内置键盘，上方右侧留着收成按钮的输入行（点它换系统输入法） */
+    private fun showKeyboard(forceFull: Boolean = false) {
+        // 展开内置键盘时收起系统键盘（不屏蔽系统输入法时可能开着）
+        if (!blockIme) getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(activeTerminalView().windowToken, 0)
+        keyboard.barOnly = keyboard.physicalMode && !forceFull
+        keyboard.visibility = View.VISIBLE
+        bottomBar.visibility = View.GONE
         // 打磨稿 01b：键盘直接接在输出区下面，中间没有分隔线
-        bottomDivider.visibility = if (open) View.GONE else View.VISIBLE
+        bottomDivider.visibility = View.GONE
+        composeBar.visibility = View.VISIBLE
+        layoutCompose(composeSpring.value)
         activeTerminalView().requestFocus()
     }
 
     private fun restoreTerminalFocus() {
         if (isDestroyed || !envReady) return
-        if (composeBar.visibility == View.VISIBLE || plusMenu.isOpen) return
+        if (composeOpen || plusMenu.isOpen) return
         activeTerminalView().requestFocus()
     }
 
@@ -1358,7 +1472,7 @@ class MainActivity : Activity() {
             engineView.clearSelection()
             restoreTerminalFocus()
         }
-        else if (composeBar.visibility == View.VISIBLE) setCompose(false)
+        else if (composeOpen) setCompose(false)
         else if (keyboard.visibility == View.VISIBLE) setKeyboard(false)
         // 关了「关闭界面后继续运行」：返回就是退出（Android 12 起默认只是退到后台），onDestroy 里结束会话
         else if (!manager.settings.settings.value.session.keepRunning) finish()
@@ -1648,7 +1762,7 @@ class MainActivity : Activity() {
             return true
         }
 
-        if (composeBar.visibility == View.VISIBLE) {
+        if (composeOpen) {
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
                 if (k == KeyEvent.KEYCODE_ESCAPE) {
                     swallowedDownKeys += k
@@ -1820,7 +1934,6 @@ class MainActivity : Activity() {
 
         // 收起键盘在键盘工具行最后一个键（打磨稿 01b）
         override fun onCollapse() = setKeyboard(false)
-        override fun onSwitchIme() = switchToIme()
     }
 
     // ---------- 审批 ----------
@@ -2070,6 +2183,8 @@ class MainActivity : Activity() {
         private const val RESET_SETTLE_MS = 1500L
 
         private const val TAG = "antty"
+        /** 输入行展开 / 收回的弹簧角频率（临界阻尼，约 0.25 秒到位） */
+        private const val COMPOSE_OMEGA = 22f
         private const val PINCH_SAVE_MS = 500L
         private const val STATE_SESSION = "session"
         private const val STATE_KEYBOARD = "keyboard"

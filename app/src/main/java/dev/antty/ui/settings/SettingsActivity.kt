@@ -58,6 +58,7 @@ internal enum class Screen(val titleRes: Int) {
     ENV_COMPAT(R.string.env_compat),
     BRIDGE(R.string.settings_title_bridge),
     REPAIR(R.string.settings_title_repair),
+    ABOUT(R.string.settings_title_about),
 }
 
 /**
@@ -484,6 +485,7 @@ class SettingsActivity : Activity() {
             Screen.ENV_COMPAT -> buildEnvCompat(body)
             Screen.BRIDGE -> buildBridge(body)
             Screen.REPAIR -> buildRepair(body)
+            Screen.ABOUT -> buildAbout(body)
         }
         scroll.scrollTo(0, scrollY)
         scroll.post { scroll.scrollTo(0, scrollY) }
