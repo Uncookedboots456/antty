@@ -371,6 +371,11 @@ impl Shared {
         ok
     }
 
+    /// 视口每一行的文字，用换行连起来（读屏用）
+    pub fn viewport_lines(&self) -> Option<String> {
+        self.term.lock().unwrap().viewport_lines().ok().map(|l| l.join("\n"))
+    }
+
     /// 视口 (col, row) 上的链接地址（OSC 8 或认出来的网址）
     pub fn link_at(&self, col: u16, row: u32) -> Option<String> {
         self.term.lock().unwrap().link_at(col, row).ok().flatten().map(|l| l.uri)

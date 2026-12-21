@@ -88,6 +88,8 @@ object NativeEngine {
     external fun sessionSelectWord(h: Long, col: Int, row: Int): Boolean
     /** 视口 (col, row) 上的链接地址（OSC 8 超链接或认出来的网址），不在链接上返回 null */
     external fun sessionLinkAt(h: Long, col: Int, row: Int): String?
+    /** 视口每一行的文字（`\n` 分隔，读屏用）；会话已经没了返回 null */
+    external fun sessionViewportLines(h: Long): String?
     external fun sessionSelectRange(h: Long, startCol: Int, startRow: Int, endCol: Int, endRow: Int): Boolean
     external fun sessionSelectAll(h: Long): Boolean
     external fun sessionUpdateSelection(h: Long, isStart: Boolean, col: Int, row: Int): Boolean

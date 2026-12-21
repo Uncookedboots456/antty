@@ -38,4 +38,5 @@
     <string name="main_link_open">打开</string>
     <string name="main_link_copied">已复制链接</string>
     <string name="main_link_no_app">没有能打开这个链接的应用</string>
+    <string name="main_a11y_terminal">终端</string>
 </resources>

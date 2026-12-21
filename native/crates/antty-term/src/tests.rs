@@ -766,3 +766,16 @@ fn links_next_to_wide_characters() {
     assert_eq!(t.link_at(2, 0).unwrap().unwrap().uri, "https://x.cn/a");
     assert_eq!(t.link_at(1, 0).unwrap(), None);
 }
+
+#[test]
+fn viewport_lines_for_accessibility() {
+    let mut t = Terminal::new(12, 4).unwrap();
+    t.write("ab  \x1b[1mcd\x1b[0m   \r\n中文x\r\n0123456789abcdef".as_bytes());
+    let lines = t.viewport_lines().unwrap();
+    assert_eq!(lines.len(), 4);
+    assert_eq!(lines[0], "ab  cd");
+    assert_eq!(lines[1], "中文x");
+    // 第 3 行软换行到第 4 行：各念各的
+    assert_eq!(lines[2], "0123456789ab");
+    assert_eq!(lines[3], "cdef");
+}

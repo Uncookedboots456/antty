@@ -436,6 +436,22 @@ pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_sessionSelectWo
         .is_some_and(|s| s.select_word(col.max(0) as u16, row.max(0) as u32))
 }
 
+/// `sessionViewportLines(h): String?`：视口每一行的文字，`\n` 分隔（行里不会有换行）；会话已没了返回 null
+///
+/// # Safety
+/// 只由 JVM 调用；调用方持有 h 的一份引用。
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_sessionViewportLines(
+    env: *mut JNIEnv,
+    _this: jobject,
+    h: jlong,
+) -> jstring {
+    let Some(text) = unsafe { session::borrow(h) }.and_then(|s| s.viewport_lines()) else {
+        return std::ptr::null_mut();
+    };
+    unsafe { to_jstring(env, &text) }
+}
+
 /// `sessionLinkAt(h, col, row): String?`：视口 (col, row) 上的链接地址，不在链接上返回 null
 ///
 /// # Safety

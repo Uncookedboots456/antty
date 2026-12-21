@@ -38,4 +38,5 @@
     <string name="main_link_open">開啟</string>
     <string name="main_link_copied">已複製連結</string>
     <string name="main_link_no_app">沒有能開啟這個連結的應用程式</string>
+    <string name="main_a11y_terminal">終端機</string>
 </resources>

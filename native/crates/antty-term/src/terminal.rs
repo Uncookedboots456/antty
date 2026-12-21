@@ -499,38 +499,69 @@ impl Terminal {
                 if r == row && c == col {
                     at = Some(chars.len());
                 }
-                let gr = self.grid_ref_viewport(c, r)?;
-                let mut cell = MaybeUninit::<sys::GhosttyCell>::zeroed();
-                let mut wide = sys::GhosttyCellWide::GHOSTTY_CELL_WIDE_NARROW;
-                // SAFETY: gr 来自本终端，输出指针有效
-                unsafe {
-                    check(sys::ghostty_grid_ref_cell(&gr, cell.as_mut_ptr()))?;
-                    check(sys::ghostty_cell_get(
-                        cell.assume_init(),
-                        sys::GhosttyCellData::GHOSTTY_CELL_DATA_WIDE,
-                        &mut wide as *mut _ as *mut c_void,
-                    ))?;
-                }
-                // 宽字符的第二格不出字：点在它上面算点在前一格的字上
-                if matches!(
-                    wide,
-                    sys::GhosttyCellWide::GHOSTTY_CELL_WIDE_SPACER_TAIL | sys::GhosttyCellWide::GHOSTTY_CELL_WIDE_SPACER_HEAD
-                ) {
-                    if r == row && c == col {
-                        at = Some(chars.len().saturating_sub(1));
+                match self.cell_text(c, r)? {
+                    // 宽字符的第二格不出字：点在它上面算点在前一格的字上
+                    None => {
+                        if r == row && c == col {
+                            at = Some(chars.len().saturating_sub(1));
+                        }
                     }
-                    continue;
+                    // 空格子当空格；多码点的字素只取第一个（网址里不会有）
+                    Some(t) => chars.push(t.chars().next().unwrap_or(' ')),
                 }
-                let mut buf = [0u32; 16];
-                let mut n = 0usize;
-                // SAFETY: 缓冲区长度如实传入
-                let res = unsafe { sys::ghostty_grid_ref_graphemes(&gr, buf.as_mut_ptr(), buf.len(), &mut n) };
-                let first_cp = if res == sys::GhosttyResult::GHOSTTY_SUCCESS && n > 0 { char::from_u32(buf[0]) } else { None };
-                // 空格子当空格；多码点的字素只取第一个（网址里不会有）
-                chars.push(first_cp.unwrap_or(' '));
             }
         }
         Ok(at.and_then(|i| crate::link::find_url(&chars, i)).map(|uri| Link { uri, explicit: false }))
+    }
+
+    /// 视口里每一行的文字（读屏用）：宽字符只算一次，行尾空白去掉
+    pub fn viewport_lines(&self) -> Result<Vec<String>, Error> {
+        let (cols, rows) = self.size()?;
+        let mut out = Vec::with_capacity(rows as usize);
+        for r in 0..rows as u32 {
+            let mut line = String::new();
+            for c in 0..cols {
+                match self.cell_text(c, r)? {
+                    None => {}
+                    Some(t) if t.is_empty() => line.push(' '),
+                    Some(t) => line.push_str(&t),
+                }
+            }
+            line.truncate(line.trim_end().len());
+            out.push(line);
+        }
+        Ok(out)
+    }
+
+    /// 视口 (col, row) 这一格的字素；空格子是空串，宽字符的第二格（占位）是 None
+    fn cell_text(&self, col: u16, row: u32) -> Result<Option<String>, Error> {
+        let gr = self.grid_ref_viewport(col, row)?;
+        let mut cell = MaybeUninit::<sys::GhosttyCell>::zeroed();
+        let mut wide = sys::GhosttyCellWide::GHOSTTY_CELL_WIDE_NARROW;
+        // SAFETY: gr 来自本终端，输出指针有效
+        unsafe {
+            check(sys::ghostty_grid_ref_cell(&gr, cell.as_mut_ptr()))?;
+            check(sys::ghostty_cell_get(
+                cell.assume_init(),
+                sys::GhosttyCellData::GHOSTTY_CELL_DATA_WIDE,
+                &mut wide as *mut _ as *mut c_void,
+            ))?;
+        }
+        if matches!(
+            wide,
+            sys::GhosttyCellWide::GHOSTTY_CELL_WIDE_SPACER_TAIL | sys::GhosttyCellWide::GHOSTTY_CELL_WIDE_SPACER_HEAD
+        ) {
+            return Ok(None);
+        }
+        let mut buf = [0u32; 32];
+        let mut n = 0usize;
+        // SAFETY: 缓冲区长度如实传入
+        let res = unsafe { sys::ghostty_grid_ref_graphemes(&gr, buf.as_mut_ptr(), buf.len(), &mut n) };
+        if res != sys::GhosttyResult::GHOSTTY_SUCCESS {
+            // 太长的字素（超过 32 个码点）不念，当空格
+            return Ok(Some(String::new()));
+        }
+        Ok(Some(buf[..n.min(buf.len())].iter().filter_map(|&cp| char::from_u32(cp)).collect()))
     }
 
     fn hyperlink_uri(&self, gr: &sys::GhosttyGridRef) -> Result<Option<String>, Error> {

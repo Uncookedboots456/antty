@@ -470,7 +470,7 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
         if (gridCols != prevCols || gridRows != prevRows) {
             val c = gridCols
             val r = gridRows
-            post { onGridChanged?.invoke(c, r) }
+            post { onGridChanged?.invoke(c, r); a11y.contentChanged() }
         }
     }
 
@@ -496,7 +496,15 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
     /** 任何线程都能调：请求画一帧（会话有新输出时） */
     fun requestFrame() {
         if (!released) handler.post { schedule() }
+        a11y.contentChanged()
     }
+
+    // ---------- 读屏 ----------
+    private val a11y by lazy { TerminalA11y(this) { uiSession } }
+
+    override fun getAccessibilityNodeProvider(): android.view.accessibility.AccessibilityNodeProvider = a11y
+
+    override fun dispatchHoverEvent(event: MotionEvent): Boolean = a11y.onHover(event) || super.dispatchHoverEvent(event)
 
     /** 把会话接上来（0 = 断开）。[session] 应为调用方已 retain 的新引用，或直接由本方法独立 retain。 */
     fun attach(session: Long) {
@@ -511,6 +519,7 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
         val oldUi = uiSession
         uiSession = if (session != 0L) NativeEngine.sessionRetain(session) else 0L
         if (oldUi != 0L) NativeEngine.sessionRelease(oldUi)
+        a11y.contentChanged()
 
         val renderRef = if (session != 0L) NativeEngine.sessionRetain(session) else 0L
         handler.post {
