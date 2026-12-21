@@ -187,3 +187,25 @@ fn guard_keeps_real_failure() {
     });
     assert_eq!(end, End::Failed(Failure::Auth, "denied".into()));
 }
+
+#[test]
+fn import_encrypted_pkcs8_asks_for_passphrase() {
+    let d = tmpdir("pkcs8");
+    let path = d.join("k");
+    let ok = Command::new("ssh-keygen")
+        .args(["-q", "-t", "rsa", "-b", "2048", "-m", "PKCS8", "-N", "pk8-pass", "-C", "", "-f"])
+        .arg(&path)
+        .status()
+        .expect("ssh-keygen")
+        .success();
+    assert!(ok);
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("BEGIN ENCRYPTED PRIVATE KEY"));
+    assert!(matches!(import_key(&text, None), Err(KeyError::NeedPassphrase)));
+    assert!(matches!(import_key(&text, Some("nope")), Err(KeyError::BadPassphrase)));
+    let k = import_key(&text, Some("pk8-pass")).unwrap();
+    assert_eq!(k.algorithm, "ssh-rsa");
+    let fp = Command::new("ssh-keygen").arg("-lf").arg(d.join("k.pub")).output().unwrap();
+    assert!(String::from_utf8_lossy(&fp.stdout).contains(&k.fingerprint));
+    let _ = std::fs::remove_dir_all(&d);
+}

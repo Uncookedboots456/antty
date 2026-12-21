@@ -36,6 +36,7 @@
     <string name="ssh_import_bad_pass">口令不对</string>
     <string name="ssh_import_invalid">读不出私钥</string>
     <string name="ssh_import_duplicate">已经导入过，名字是「%1$s」</string>
+    <string name="ssh_import_public">这是公钥。要导入的是私钥（同名、不带 .pub 的那个文件）</string>
     <string name="ssh_forget_title">忘记 %1$s？</string>
     <string name="ssh_forget_msg">下次连接时会再请你确认主机公钥。</string>
     <string name="ssh_forget">忘记</string>

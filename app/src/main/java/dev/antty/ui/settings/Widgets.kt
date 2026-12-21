@@ -20,6 +20,7 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.KeyEvent
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.ImageView
@@ -685,7 +686,7 @@ internal fun SettingsActivity.hexInput(
             onSave(c)
         }
     }
-    input.setOnEditorActionListener { _, id, _ -> if (id == EditorInfo.IME_ACTION_DONE) { save(); true } else false }
+    input.onDone { save() }
 
     sheet.content.addView(LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
@@ -753,7 +754,7 @@ internal fun SettingsActivity.textInput(
             onSubmit(v)
         }
     }
-    input.setOnEditorActionListener { _, id, _ -> if (id == EditorInfo.IME_ACTION_DONE) { submit(); true } else false }
+    input.onDone { submit() }
     sheet.content.addView(input, lp(top = dp(16)))
     sheet.content.addView(error, lp(top = dp(6)))
     val buttons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END }
@@ -763,4 +764,21 @@ internal fun SettingsActivity.textInput(
     sheet.dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
     input.requestFocus()
     sheet.show()
+}
+
+/**
+ * 单行输入框的「完成」：软键盘的完成键（IME_ACTION_DONE），以及实体 / 蓝牙键盘的回车
+ * （TextView 交来的是 IME_NULL + 按键事件，按下、抬起各一次，只在按下时做，两次都吃掉）。
+ */
+internal fun android.widget.TextView.onDone(action: () -> Unit) {
+    setOnEditorActionListener { _, id, ev ->
+        when {
+            id == EditorInfo.IME_ACTION_DONE -> { action(); true }
+            id == EditorInfo.IME_NULL && ev?.keyCode == KeyEvent.KEYCODE_ENTER -> {
+                if (ev.action == KeyEvent.ACTION_DOWN) action()
+                true
+            }
+            else -> false
+        }
+    }
 }

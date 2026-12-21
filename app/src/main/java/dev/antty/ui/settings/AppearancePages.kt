@@ -507,8 +507,7 @@ private fun SettingsActivity.openAccentPicker() {
             sv.refresh(); hue.refresh()
         }
     })
-    input.setOnEditorActionListener { _, id, _ ->
-        if (id != EditorInfo.IME_ACTION_DONE) return@setOnEditorActionListener false
+    input.onDone {
         if (Settings.parseHexColor(input.text.toString()) == null) {
             error.text = getString(R.string.appearance_hex_error)
             error.visibility = View.VISIBLE
@@ -516,7 +515,6 @@ private fun SettingsActivity.openAccentPicker() {
             getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(input.windowToken, 0)
             input.clearFocus()
         }
-        true
     }
     sheet.content.addView(LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL

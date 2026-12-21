@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.provider.OpenableColumns
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
@@ -49,7 +50,7 @@ internal fun SettingsActivity.buildSsh(body: LinearLayout) {
     group(body).let { g ->
         if (keys.isEmpty()) addRow(g, row(getString(R.string.ssh_no_keys), key = "row:ssh_no_keys"))
         keys.forEach { k ->
-            addRow(g, row(k.name, icon = Icon.Kind.KEY, value = k.algorithm.removePrefix("ssh-"),
+            addRow(g, row(k.name, icon = Icon.Kind.KEY, value = SshStore.shortAlgorithm(k.algorithm),
                 key = "row:ssh_key:${k.id}") { keyActions(k.id) })
         }
         addRow(g, row(getString(R.string.common_import), icon = Icon.Kind.FILE, key = "row:ssh_import") { importKey() })
@@ -103,7 +104,11 @@ private fun SettingsActivity.editHost(h: SshHost?) {
     // 登录方式：密码 + 每把密钥，单选
     sheet.content.addView(text(getString(R.string.ssh_field_auth), 13f, Palette.TEXT_DIM, weight = 500), lp(top = dp(14)))
     var keyId = h?.keyId?.takeIf { id -> keys.any { it.id == id } }
-    val options = listOf(null to getString(R.string.ssh_auth_password)) + keys.map { it.id to it.name }
+    // 同名的密钥加上指纹尾巴，才分得清
+    val options = listOf(null to getString(R.string.ssh_auth_password)) + keys.map { k ->
+        val same = keys.count { it.name == k.name } > 1
+        k.id to if (same) "${k.name} · …${k.fingerprint.takeLast(6)}" else k.name
+    }
     val optionViews = mutableListOf<TextView>()
     fun paint() = optionViews.forEachIndexed { i, v ->
         val on = options[i].first == keyId
@@ -226,15 +231,21 @@ private fun SettingsActivity.clearClipboardIf(text: String) {
 /** 文件选择器选好了私钥文件（最多读 64 KiB） */
 internal fun SettingsActivity.onSshKeyPicked(uri: Uri) {
     ui.launch {
-        val t = withContext(Dispatchers.IO) {
-            runCatching {
+        val (t, fileName) = withContext(Dispatchers.IO) {
+            val text = runCatching {
                 contentResolver.openInputStream(uri)?.use { s ->
                     val buf = s.readNBytesCompat(64 * 1024)
                     String(buf)
                 }
             }.getOrNull()
+            val name = runCatching {
+                contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) c.getString(0) else null
+                }
+            }.getOrNull()
+            text to name
         }
-        if (t.isNullOrBlank()) toast(getString(R.string.ssh_import_invalid)) else importKeyText(t, null)
+        if (t.isNullOrBlank()) toast(getString(R.string.ssh_import_invalid)) else importKeyText(t, null, fileName = fileName)
     }
 }
 
@@ -250,7 +261,17 @@ private fun java.io.InputStream.readNBytesCompat(max: Int): ByteArray {
 }
 
 /** 解析私钥；要口令就问，口令错了再问。成功后问名字再存；从剪贴板来的，存好后清掉剪贴板（输入法会把它当候选给出）。 */
-private fun SettingsActivity.importKeyText(text: String, passphrase: String?, fromClipboard: Boolean = false) {
+private fun SettingsActivity.importKeyText(
+    text: String,
+    passphrase: String?,
+    fromClipboard: Boolean = false,
+    fileName: String? = null,
+) {
+    // 选成了公钥（常见：id_ed25519.pub）：直接说清楚，不报笼统的「读不出」
+    if (SshStore.looksLikePublicKey(text)) {
+        toast(getString(R.string.ssh_import_public))
+        return
+    }
     ui.launch {
         val r = withContext(Dispatchers.IO) { NativeEngine.sshImportKey(text, passphrase) }
         when {
@@ -264,7 +285,10 @@ private fun SettingsActivity.importKeyText(text: String, passphrase: String?, fr
                     return@launch
                 }
                 val comment = r[2]!!.trim().split(Regex("\\s+")).drop(2).joinToString(" ")
-                textInput(getString(R.string.common_import), r[4], comment.ifEmpty { defaultKeyName() }, getString(R.string.ssh_key_name),
+                // 默认名字：私钥里的注释；没有注释（PEM、PKCS#8）用文件名，再没有用本机型号
+                val fallback = fileName?.substringBeforeLast('.')?.trim()?.takeIf { it.isNotEmpty() && !it.startsWith(".") }
+                    ?: fileName?.trim()?.takeIf { it.isNotEmpty() }
+                textInput(getString(R.string.common_import), r[4], comment.ifEmpty { fallback ?: defaultKeyName() }, getString(R.string.ssh_key_name),
                     getString(R.string.common_save), mono = true,
                     validate = { if (it.isBlank()) getString(R.string.ssh_key_name) else null }) { name ->
                     ui.launch { withContext(Dispatchers.IO) { manager.ssh.addKey(name.trim(), r[1]!!, r[2]!!, r[3]!!, r[4]!!) } }
@@ -274,7 +298,7 @@ private fun SettingsActivity.importKeyText(text: String, passphrase: String?, fr
             r[1] == "need_passphrase" || r[1] == "bad_passphrase" -> {
                 val msg = getString(if (r[1] == "bad_passphrase") R.string.ssh_import_bad_pass else R.string.ssh_import_need_pass)
                 textInput(getString(R.string.ssh_import_passphrase), msg, "", getString(R.string.ssh_import_passphrase),
-                    getString(R.string.common_import), password = true, validate = { null }) { importKeyText(text, it, fromClipboard) }
+                    getString(R.string.common_import), password = true, validate = { null }) { importKeyText(text, it, fromClipboard, fileName) }
             }
             else -> toast(getString(R.string.ssh_import_invalid))
         }

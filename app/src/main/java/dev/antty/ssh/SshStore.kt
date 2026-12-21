@@ -175,6 +175,27 @@ class SshStore(private val dir: File, private val cipher: KeyCipher, private val
         fun sameKey(a: String, b: String): Boolean =
             a.trim().split(Regex("\\s+")).take(2) == b.trim().split(Regex("\\s+")).take(2)
 
+        /** 界面上显示的短算法名：ssh-ed25519 → ed25519，ecdsa-sha2-nistp256 → ecdsa-p256，sk-ssh-ed25519@openssh.com → ed25519-sk */
+        fun shortAlgorithm(algorithm: String): String {
+            val a = algorithm.substringBefore('@')
+            return when {
+                a.startsWith("ecdsa-sha2-nist") -> "ecdsa-" + a.removePrefix("ecdsa-sha2-nist")
+                a.startsWith("sk-ecdsa-sha2-nist") -> "ecdsa-" + a.removePrefix("sk-ecdsa-sha2-nist") + "-sk"
+                a.startsWith("sk-ssh-") -> a.removePrefix("sk-ssh-") + "-sk"
+                else -> a.removePrefix("ssh-")
+            }
+        }
+
+        /** 看起来是公钥而不是私钥（OpenSSH 一行公钥、PEM / RFC 4716 公钥） */
+        fun looksLikePublicKey(text: String): Boolean {
+            val t = text.trim()
+            if (t.contains("PRIVATE KEY") || t.startsWith("PuTTY-User-Key-File-")) return false
+            if (t.startsWith("-----BEGIN PUBLIC KEY-----") || t.startsWith("---- BEGIN SSH2 PUBLIC KEY ----")) return true
+            val parts = t.lineSequence().first().trim().split(Regex("\\s+"))
+            return parts.size >= 2 && parts[1].startsWith("AAAA") &&
+                (parts[0].startsWith("ssh-") || parts[0].startsWith("ecdsa-") || parts[0].startsWith("sk-"))
+        }
+
         /** 主机名：字母数字、点、横线、下划线、冒号（IPv6），不能空、不能以横线开头 */
         fun validHost(h: String): Boolean = h.isNotEmpty() && h.length <= 253 && !h.startsWith("-") &&
             h.all { it.isLetterOrDigit() && it.code < 128 || it in ".-_:" }

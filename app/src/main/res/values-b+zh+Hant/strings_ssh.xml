@@ -36,6 +36,7 @@
     <string name="ssh_import_bad_pass">密碼不對</string>
     <string name="ssh_import_invalid">讀不出私鑰</string>
     <string name="ssh_import_duplicate">已經匯入過，名稱是「%1$s」</string>
+    <string name="ssh_import_public">這是公鑰。要匯入的是私鑰（同名、不帶 .pub 的那個檔案）</string>
     <string name="ssh_forget_title">忘記 %1$s？</string>
     <string name="ssh_forget_msg">下次連線時會再請你確認主機公鑰。</string>
     <string name="ssh_forget">忘記</string>

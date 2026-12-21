@@ -78,4 +78,24 @@ class SshStoreTest {
         dir.resolve("hosts.json").writeText("{not json")
         assertTrue(s.hosts().isEmpty())
     }
+
+    @Test fun publicKeyIsRecognized() {
+        assertTrue(SshStore.looksLikePublicKey("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAXL user@host\n"))
+        assertTrue(SshStore.looksLikePublicKey("ecdsa-sha2-nistp256 AAAAE2VjZHNh"))
+        assertTrue(SshStore.looksLikePublicKey("sk-ssh-ed25519@openssh.com AAAAGnNr"))
+        assertTrue(SshStore.looksLikePublicKey("-----BEGIN PUBLIC KEY-----\nMIIB\n-----END PUBLIC KEY-----"))
+        assertTrue(SshStore.looksLikePublicKey("---- BEGIN SSH2 PUBLIC KEY ----\nAAAA\n---- END SSH2 PUBLIC KEY ----"))
+        assertFalse(SshStore.looksLikePublicKey("-----BEGIN OPENSSH PRIVATE KEY-----\nb3Bl\n-----END OPENSSH PRIVATE KEY-----"))
+        assertFalse(SshStore.looksLikePublicKey("PuTTY-User-Key-File-3: ssh-ed25519\nEncryption: none"))
+        assertFalse(SshStore.looksLikePublicKey("this is not a key"))
+        assertFalse(SshStore.looksLikePublicKey(""))
+    }
+
+    @Test fun shortAlgorithmNames() {
+        assertEquals("ed25519", SshStore.shortAlgorithm("ssh-ed25519"))
+        assertEquals("rsa", SshStore.shortAlgorithm("ssh-rsa"))
+        assertEquals("ecdsa-p256", SshStore.shortAlgorithm("ecdsa-sha2-nistp256"))
+        assertEquals("ed25519-sk", SshStore.shortAlgorithm("sk-ssh-ed25519@openssh.com"))
+        assertEquals("ecdsa-p256-sk", SshStore.shortAlgorithm("sk-ecdsa-sha2-nistp256@openssh.com"))
+    }
 }

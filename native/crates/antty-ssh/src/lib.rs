@@ -435,11 +435,15 @@ pub fn import_key(text: &str, passphrase: Option<&str>) -> Result<KeyPair, KeyEr
             Err(if passphrase.is_some() { KeyError::BadPassphrase } else { KeyError::NeedPassphrase })
         }
         Err(e) => {
-            // 有口令时解不开多半是口令不对
-            if passphrase.is_some() && (text.contains("ENCRYPTED") || text.contains("OPENSSH")) {
-                Err(KeyError::BadPassphrase)
-            } else {
-                Err(KeyError::Invalid(e.to_string()))
+            // 加密的 PKCS#8 / PuTTY 不带口令时 russh 不报 KeyIsEncrypted（当成没加密去解、报格式错），这里按外观认出来
+            let encrypted = text.contains("-----BEGIN ENCRYPTED PRIVATE KEY-----")
+                || text.contains("Proc-Type: 4,ENCRYPTED")
+                || (text.trim_start().starts_with("PuTTY-User-Key-File-") && !text.contains("Encryption: none"));
+            match passphrase {
+                None if encrypted => Err(KeyError::NeedPassphrase),
+                // 有口令时解不开多半是口令不对
+                Some(_) if encrypted || text.contains("OPENSSH") => Err(KeyError::BadPassphrase),
+                _ => Err(KeyError::Invalid(e.to_string())),
             }
         }
     }
