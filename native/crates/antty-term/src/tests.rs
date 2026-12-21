@@ -779,3 +779,17 @@ fn viewport_lines_for_accessibility() {
     assert_eq!(lines[2], "0123456789ab");
     assert_eq!(lines[3], "cdef");
 }
+
+#[test]
+fn select_word_takes_whole_url() {
+    let mut t = Terminal::new(20, 3).unwrap();
+    t.write(b"go https://a.b/cdefghijk ok");
+    // 第一行 "go https://a.b/cdefg"，软换行到 "hijk ok"
+    assert!(t.select_word_at(5, 0).unwrap());
+    let b = t.selection_viewport_bounds().unwrap().expect("selection");
+    assert_eq!((b.start, b.end), (Some((3, 0)), Some((3, 1))));
+    assert_eq!(t.selected_text().unwrap().as_deref(), Some("https://a.b/cdefghijk"));
+    // 不是网址的地方照常选词
+    assert!(t.select_word_at(5, 1).unwrap());
+    assert_eq!(t.selected_text().unwrap().as_deref(), Some("ok"));
+}

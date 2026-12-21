@@ -369,7 +369,11 @@ impl Terminal {
     }
 
     /// 选中视口 (col, row) 所在的词；如果该处是空白，退回选中这一格。返回是否成功建立选区。
+    /// 按在网址上时选中整条网址（libghostty 的选词会在 `:` 处断开）。
     pub fn select_word_at(&mut self, col: u16, row: u32) -> Result<bool, Error> {
+        if let Some((start, end)) = self.plain_url_at(col, row)?.map(|(s, e, _)| (s, e)) {
+            return self.select_range(start.0, start.1, end.0, end.1);
+        }
         let gr = self.grid_ref_viewport(col, row)?;
         let mut opts = sized!(sys::GhosttyTerminalSelectWordOptions);
         opts.ref_ = gr;
@@ -481,6 +485,13 @@ impl Terminal {
         if let Some(uri) = self.hyperlink_uri(&gr)? {
             return Ok(Some(Link { uri, explicit: true }));
         }
+        Ok(self.plain_url_at(col, row)?.map(|(_, _, uri)| Link { uri, explicit: false }))
+    }
+
+    /// 视口 (col, row) 上文字里的普通网址：(第一格, 最后一格, 网址)，格子是 (col, row)。
+    /// 这一行连同软换行接上的前后行（最多 8 行）拼起来找。
+    #[allow(clippy::type_complexity)]
+    fn plain_url_at(&self, col: u16, row: u32) -> Result<Option<((u16, u32), (u16, u32), String)>, Error> {
         let (cols, rows) = self.size()?;
         let rows = rows as u32;
         // 往上找这一行的开头：上一行软换行接下来的就并进来；最多看 8 行
@@ -493,6 +504,8 @@ impl Terminal {
             last += 1;
         }
         let mut chars = Vec::new();
+        // 每个字符的起点格，和 chars 一一对应
+        let mut cells: Vec<(u16, u32)> = Vec::new();
         let mut at = None;
         for r in first..=last {
             for c in 0..cols {
@@ -507,11 +520,14 @@ impl Terminal {
                         }
                     }
                     // 空格子当空格；多码点的字素只取第一个（网址里不会有）
-                    Some(t) => chars.push(t.chars().next().unwrap_or(' ')),
+                    Some(t) => {
+                        chars.push(t.chars().next().unwrap_or(' '));
+                        cells.push((c, r));
+                    }
                 }
             }
         }
-        Ok(at.and_then(|i| crate::link::find_url(&chars, i)).map(|uri| Link { uri, explicit: false }))
+        Ok(at.and_then(|i| crate::link::find_url_span(&chars, i)).map(|(a, b, uri)| (cells[a], cells[b - 1], uri)))
     }
 
     /// 视口里每一行的文字（读屏用）：宽字符只算一次，行尾空白去掉

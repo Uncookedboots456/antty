@@ -24,7 +24,13 @@ fn starts_with(chars: &[char], at: usize, s: &str) -> bool {
 }
 
 /// `chars` 里第 `at` 个字符所在的网址（已补好 https://）；不在网址上返回 None。
+#[cfg(test)]
 pub fn find_url(chars: &[char], at: usize) -> Option<String> {
+    find_url_span(chars, at).map(|(_, _, url)| url)
+}
+
+/// 同 [`find_url`]，另给出网址在 `chars` 里的范围 `[start, end)`（长按选中整条网址用）
+pub fn find_url_span(chars: &[char], at: usize) -> Option<(usize, usize, String)> {
     if !chars.get(at).copied().is_some_and(url_char) {
         return None;
     }
@@ -78,11 +84,12 @@ pub fn find_url(chars: &[char], at: usize) -> Option<String> {
         return None;
     }
     let url: String = chars[start..end].iter().collect();
-    Some(if url.len() >= 4 && url[..4].eq_ignore_ascii_case("www.") {
+    let url = if url.len() >= 4 && url[..4].eq_ignore_ascii_case("www.") {
         format!("https://{url}")
     } else {
         url
-    })
+    };
+    Some((start, end, url))
 }
 
 #[cfg(test)]
