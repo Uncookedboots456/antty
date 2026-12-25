@@ -45,6 +45,8 @@ pub struct RenderOptions {
     /// 用绝对的矩形：转屏时表面和它不是同一刻变的，用边距会算出一瞬间的一列宽
     pub content: Option<[u32; 4]>,
     pub cursor_style: CursorStyle,
+    /// 先不画光标（开屏动画里标志正飞过来，落下后才换成真的），位置照算
+    pub cursor_hidden: bool,
     /// 光标动画；关掉时光标直接跳到位
     pub cursor_animation: bool,
     /// 弹簧的基础参数；拖尾角的角频率由 `trail` 派生（见 [`cursor_fx::spring_for_trail`]）
@@ -69,6 +71,7 @@ impl Default for RenderOptions {
             padding: 8,
             content: None,
             cursor_style: CursorStyle::Auto,
+            cursor_hidden: false,
             cursor_animation: true,
             spring: SpringParams::default(),
             trail: 0.6,
@@ -87,6 +90,14 @@ impl RenderOptions {
     pub fn spring_params(&self) -> SpringParams {
         cursor_fx::spring_for_trail(self.spring, self.trail)
     }
+}
+
+/// 光标最终停在哪、长什么样（不算弹簧途中的形变和闪烁），开屏动画照它落地
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CursorLook {
+    pub rect: Rect,
+    pub color: Rgb,
+    pub alpha: f32,
 }
 
 /// 一帧画完的结果
@@ -133,6 +144,8 @@ pub struct Renderer {
     last_activity: Instant,
     /// 上一帧的光标目标，变了算一次活动
     last_target: Option<Rect>,
+    /// 上一帧的光标；程序藏起光标时是 None
+    cursor_look: Option<CursorLook>,
     /// 特效时钟：只在彩虹运行时前进，停下后色相不变，恢复时接着转
     fx_clock: Duration,
     fx_tick: Option<Instant>,
@@ -207,6 +220,7 @@ impl Renderer {
             focused: true,
             last_activity: Instant::now(),
             last_target: None,
+            cursor_look: None,
             fx_clock: Duration::ZERO,
             fx_tick: None,
             rects: Vec::new(),
@@ -223,6 +237,10 @@ impl Renderer {
 
     pub fn metrics(&self) -> CellMetrics {
         self.metrics
+    }
+
+    pub fn cursor_look(&self) -> Option<CursorLook> {
+        self.cursor_look
     }
 
     pub fn options(&self) -> RenderOptions {
@@ -363,7 +381,8 @@ impl Renderer {
                 CursorStyle::Underline => CursorShape::Underline,
             }
         };
-        let show_cursor = cursor.visible && cursor.pos.is_some();
+        let has_cursor = cursor.visible && cursor.pos.is_some();
+        let show_cursor = has_cursor && !self.options.cursor_hidden;
         if let Some((cx, cy)) = cursor.pos {
             let cells = if cursor_wide { 2.0 } else { 1.0 };
             let x = ox + cx as f32 * cw;
@@ -402,6 +421,18 @@ impl Renderer {
                 self.spring.snap();
             }
         }
+        self.cursor_look = self
+            .last_target
+            .filter(|_| has_cursor)
+            .map(|rect| CursorLook {
+                rect,
+                color: cursor_color.unwrap_or(fg),
+                alpha: if soft && self.focused {
+                    SOFT_ALPHA
+                } else {
+                    1.0
+                },
+            });
         let moving = self.spring.step(dt.as_secs_f32().min(0.1));
         let corners = self.spring.corners();
         // 圆角：着色器拿往里收过的四边形和半径（竖线、下划线的半径受短边限制，自动变成两头圆）

@@ -672,6 +672,26 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
         }
     }
 
+    /** 先不画光标 / 恢复（开屏动画的标志落下前） */
+    fun hideCursor(hidden: Boolean) {
+        if (released) return
+        handler.post {
+            if (renderer != 0L) {
+                NativeEngine.rendererHideCursor(renderer, hidden)
+                schedule()
+            }
+        }
+    }
+
+    /** 问光标现在在哪、什么颜色（见 [NativeEngine.rendererCursor]），在界面线程上回答 */
+    fun readCursor(done: (FloatArray?) -> Unit) {
+        if (released) return done(null)
+        handler.post {
+            val c = if (renderer != 0L && hasSurface) NativeEngine.rendererCursor(renderer) else null
+            post { done(c) }
+        }
+    }
+
     /** 有按键 / 文字提交 / 粘贴：光标常亮、闪烁重新计时。任何线程都能调。 */
     fun poke() {
         if (released) return

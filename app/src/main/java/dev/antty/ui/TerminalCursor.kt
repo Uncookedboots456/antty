@@ -3,6 +3,7 @@ package dev.antty.ui
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Paint
 import android.os.SystemClock
 import android.view.View
@@ -47,6 +48,20 @@ class TerminalCursor(context: Context, private val terminal: TerminalView) : Vie
     /** 主屏在前台时才闪；不在前台停在常亮，不再定时重画。 */
     var active: Boolean = false
         set(v) { if (field != v) { field = v; touch() } }
+
+    /** 先不画（开屏动画的标志落下前） */
+    var hidden = false
+        set(v) { if (field != v) { field = v; touch() } }
+
+    /** 光标现在在哪、什么颜色：`[x, y, 宽, 高, r, g, b, 不透明度]`，和 NativeEngine.rendererCursor 一样 */
+    fun look(): FloatArray? = spot?.let { s ->
+        val bar = s.focused && s.kind == Kind.BAR
+        val line = s.focused && s.kind == Kind.UNDERLINE
+        val top = if (line) s.bottom - thick else s.top
+        floatArrayOf(s.left, top, if (bar) thick else s.right - s.left, s.bottom - top,
+            Color.red(s.color).toFloat(), Color.green(s.color).toFloat(), Color.blue(s.color).toFloat(),
+            if (s.focused && s.kind == Kind.SOFT) SOFT_FILL else 1f)
+    }
 
     private enum class Kind { BLOCK, SOFT, BAR, UNDERLINE }
 
@@ -208,6 +223,7 @@ class TerminalCursor(context: Context, private val terminal: TerminalView) : Vie
 
     override fun onDraw(canvas: Canvas) {
         removeCallbacks(tick)
+        if (hidden) return
         val s = spot ?: return
         if (!s.focused) {
             // 失焦：整格的圆角空心框，不闪。描边画在格子里面，内外圆角同心

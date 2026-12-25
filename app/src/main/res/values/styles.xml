@@ -4,4 +4,9 @@
     <style name="AnttyDialog" parent="@android:style/Theme.DeviceDefault.Dialog.NoActionBar">
         <item name="android:windowIsTranslucent">true</item>
     </style>
+
+    <!-- 主屏。Android 12 起另有一份（values-v31） -->
+    <style name="AnttyMain" parent="@android:style/Theme.DeviceDefault.NoActionBar">
+        <item name="android:windowBackground">@drawable/splash_window</item>
+    </style>
 </resources>

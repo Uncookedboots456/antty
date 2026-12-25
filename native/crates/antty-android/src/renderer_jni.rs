@@ -387,3 +387,41 @@ pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_rendererMetrics
         arr
     }
 }
+
+/// `rendererHideCursor(r, hidden)`：先不画光标 / 恢复
+///
+/// # Safety
+/// 只由 JVM 在渲染线程上调用；r 有效。
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_rendererHideCursor(
+    _env: *mut JNIEnv,
+    _this: jobject,
+    r: jlong,
+    hidden: jboolean,
+) {
+    if let Some(ctx) = unsafe { renderer(r) } {
+        ctx.set_cursor_hidden(hidden);
+    }
+}
+
+/// `rendererCursor(r): FloatArray?`：上一帧的光标 `[x, y, 宽, 高, r, g, b, 不透明度]`，没有时返回 null
+///
+/// # Safety
+/// 只由 JVM 在渲染线程上调用；r 有效。
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_rendererCursor(
+    env: *mut JNIEnv,
+    _this: jobject,
+    r: jlong,
+) -> jfloatArray {
+    let Some(vals) = unsafe { renderer(r) }.and_then(|ctx| ctx.cursor_look()) else {
+        return std::ptr::null_mut();
+    };
+    unsafe {
+        let arr = ((**env).v1_1.NewFloatArray)(env, vals.len() as i32);
+        if !arr.is_null() {
+            ((**env).v1_1.SetFloatArrayRegion)(env, arr, 0, vals.len() as i32, vals.as_ptr());
+        }
+        arr
+    }
+}

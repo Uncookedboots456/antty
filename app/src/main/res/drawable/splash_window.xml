@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 10、11 的启动画面：系统直接画主屏的窗口背景。底和 SplashView 的渐变一样 -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape>
+            <gradient android:angle="270" android:type="linear"
+                android:startColor="@color/splash_dark" android:centerColor="@color/splash_mid" android:endColor="@color/splash_light"
+                android:centerY="0.62" />
+        </shape>
+    </item>
+    <item android:drawable="@drawable/splash_mark" android:gravity="center" android:width="288dp" android:height="288dp" />
+</layer-list>

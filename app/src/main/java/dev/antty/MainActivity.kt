@@ -64,6 +64,7 @@ import dev.antty.ui.Palette
 import dev.antty.ui.PlusMenu
 import dev.antty.ui.SessionTab
 import dev.antty.ui.SizeChip
+import dev.antty.ui.SplashView
 import dev.antty.ui.TerminalCursor
 import dev.antty.ui.UiSpring
 import dev.antty.ui.dp
@@ -107,6 +108,7 @@ class MainActivity : Activity() {
     private lateinit var engineView: EngineView
     private lateinit var selectionOverlay: SelectionOverlay
     private lateinit var installStatus: TextView
+    private lateinit var topBarView: View
     /** 没有会话时盖在输出区上的引导（新建会话、SSH、设置），关掉最后一个会话后留在主屏显示它。 */
     private lateinit var emptyView: LinearLayout
     private lateinit var tabs: LinearLayout
@@ -278,7 +280,10 @@ class MainActivity : Activity() {
 
         glassMode = Palette.GLASS
         if (savedInstanceState == null) dev.antty.ui.SnowView.pending = true
+        // 主屏的窗口背景是给系统启动画面用的（splash_window），自己的界面建好后换回页面底色
+        window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Palette.SCREEN))
         setContentView(buildLayout())
+        if (savedInstanceState == null) startSplash()
         // 首帧投递到窗口后清除启动标记；如果前面卡死/崩溃，下次冷启动能识别并提示导出报告
         window.decorView.post { if (!isFinishing && !isDestroyed) dev.antty.diag.Diagnostics.markBootCompleted(this) }
         applySystemBars()
@@ -433,7 +438,8 @@ class MainActivity : Activity() {
 
         val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         // 界面 v1.0：顶栏、底栏和页面同一个底色，靠终端的深色分开，不画分隔线
-        column.addView(topBar(), LinearLayout.LayoutParams(MATCH, dp(52)))
+        topBarView = topBar()
+        column.addView(topBarView, LinearLayout.LayoutParams(MATCH, dp(52)))
         contentArea = content()
         contentSlot = CappedSlot(this).apply {
             setBackgroundColor(Palette.TERMINAL_BG)
@@ -494,6 +500,131 @@ class MainActivity : Activity() {
         }
     }
 
+    // ---------- 开屏 ----------
+
+    /** 正在演的开屏动画，演完就是 null */
+    private var splash: SplashView? = null
+    /** 等终端准备好（提示符出来、光标停住） */
+    private var splashWait: Job? = null
+
+    /** 只在进程真的刚启动、从桌面进来时演；有请求等批准、从通知进来、界面重建都不演 */
+    private fun startSplash() {
+        val fresh = !SplashView.played && manager.sessions.isEmpty() && manager.approvals.pending.value.isEmpty() &&
+            (intent?.action == null || intent.action == Intent.ACTION_MAIN)
+        SplashView.played = true
+        val system = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+        if (fresh) {
+            val view = SplashView(this, Fonts.mono(this), system)
+            splash = view
+            view.onTouch = { skipSplash() }
+            view.onReveal = { p -> splashChrome(p) }
+            view.onLand = { hideCursors(false) }
+            view.onEnd = { removeSplash() }
+            // 盖住整个窗口（含状态栏、导航栏）
+            (window.decorView as ViewGroup).addView(view, ViewGroup.LayoutParams(MATCH, MATCH))
+            hideCursors(true)
+            splashChrome(0f)
+            // 系统没走开屏（有的 ROM、有的启动方式）时自己亮起来
+            if (system) view.postDelayed({ view.brighten() }, 600)
+        }
+        if (system) splashScreen.setOnExitAnimationListener { sys ->
+            val icon = sys.iconView
+            val mine = splash
+            if (mine != null) {
+                if (icon != null && icon.width > 0) {
+                    val at = IntArray(2)
+                    val base = IntArray(2)
+                    icon.getLocationInWindow(at)
+                    mine.getLocationInWindow(base)
+                    mine.takeOver(at[0] - base[0] + icon.width / 2f, at[1] - base[1] + icon.height / 2f, icon.width.toFloat())
+                } else mine.brighten()
+                sys.remove()
+                applySystemBars()
+            } else sys.animate().alpha(0f).setDuration(120).withEndAction { sys.remove(); applySystemBars() }.start()
+        }
+    }
+
+    private fun hideCursors(hidden: Boolean) {
+        engineView.hideCursor(hidden)
+        cursorView.hidden = hidden
+        if (!hidden) engineView.poke()
+    }
+
+    /** 顶栏从上、底栏从下就位，[p] 0..1 */
+    private fun splashChrome(p: Float) {
+        val dy = dp(14) * (1 - p)
+        topBarView.translationY = -dy
+        plusMenu.translationY = -dy
+        bottomBar.translationY = dy
+        val dark = p < .5f
+        if (dark != splashBars) {
+            splashBars = dark
+            applySystemBars()
+        }
+    }
+
+    /** 遮罩还盖着上半边：状态栏图标用浅色 */
+    private var splashBars = false
+
+    /** 会话接上了：等提示符出来、光标停住，再让标志飞过去。太久没有动静就直接淡出 */
+    private fun watchPrompt() {
+        val view = splash ?: return
+        splashWait?.cancel()
+        splashWait = ui.launch {
+            val began = SystemClock.uptimeMillis()
+            var before: FloatArray? = null
+            while (splash === view && !view.finishing) {
+                val now = readCursor().takeIf { view.active }
+                val waited = SystemClock.uptimeMillis() - began
+                // 停在第一列多半是提示符还没打印出来；有的提示符就停在第一列，多等一会儿也认
+                if (now != null && now.contentEquals(before) && (now[0] > firstColumn() || waited > 1500)) {
+                    landSplash(view, now)
+                    return@launch
+                }
+                // 会话没了（显示引导页），或者等太久
+                if (current == null || waited > SPLASH_LIMIT_MS) return@launch view.fadeOut()
+                before = now
+                delay(40)
+            }
+        }
+    }
+
+    /** 光标左边超过它，就不在第一列 */
+    private fun firstColumn(): Float =
+        if (current?.isNewEngine == true) engineView.contentX + engineView.paddingPx + engineView.cellW * .5f else 1f
+
+    private suspend fun readCursor(): FloatArray? {
+        if (current?.isNewEngine != true) return cursorView.look()
+        return kotlinx.coroutines.suspendCancellableCoroutine { c -> engineView.readCursor { if (c.isActive) c.resumeWith(Result.success(it)) } }
+    }
+
+    private fun landSplash(view: SplashView, c: FloatArray) {
+        val from: View = if (current?.isNewEngine == true) engineView else cursorView
+        val at = IntArray(2)
+        val base = IntArray(2)
+        from.getLocationInWindow(at)
+        view.getLocationInWindow(base)
+        val x = at[0] - base[0] + c[0]
+        val y = at[1] - base[1] + c[1]
+        val color = android.graphics.Color.argb((c[7] * 255).toInt(), c[4].toInt(), c[5].toInt(), c[6].toInt())
+        val cell = if (current?.isNewEngine == true) engineView.cellW.toFloat() else maxOf(c[2], c[3] / 2)
+        view.landOn(android.graphics.RectF(x, y, x + c[2], y + c[3]), color, dev.antty.ui.TerminalCursor.cornerRadius(cell, c[2], c[3]))
+    }
+
+    /** 敲了键、点了屏幕、有请求要批准：不演了，马上露出终端。还在装环境时没有终端可看，不理 */
+    private fun skipSplash() {
+        if (splash != null && envReady) removeSplash()
+    }
+
+    private fun removeSplash() {
+        val view = splash ?: return
+        splash = null
+        splashWait?.cancel()
+        (view.parent as? ViewGroup)?.removeView(view)
+        splashChrome(1f)
+        hideCursors(false)
+    }
+
     // ---------- 圣诞飘雪 ----------
 
     /** 正在飘的雪 */
@@ -501,6 +632,7 @@ class MainActivity : Activity() {
 
     /** 敲了一个键、输入行里打了字：默认从第一个字符起就不下了 */
     private fun inputStarted() {
+        skipSplash()
         if (snow != null && manager.settings.settings.value.appearance.snowStopsOnInput) endSnow()
     }
 
@@ -1200,14 +1332,17 @@ class MainActivity : Activity() {
         val dirs = manager.dirs
         if (!dirs.nativeReady()) {
             installStatus.text = getString(R.string.unsupported_abi)
+            splash?.fadeOut()
             return
         }
         // 老版本的 files/sandbox 搬到 files/envs/debian：要改写根文件系统里的链接，在后台做，可以中断后接着做
         if (manager.envs.needsMigration()) {
             installStatus.text = getString(R.string.env_migrating)
+            splash?.waiting(getString(R.string.env_migrating), null)
             val error = withContext(Dispatchers.IO) { runCatching { manager.migrateLegacyEnv() }.exceptionOrNull() }
             if (error != null) {
                 Log.e(TAG, "environment migration failed", error)
+                splash?.fadeOut()
                 installStatus.text = getString(R.string.env_migrate_failed, error.message ?: error.javaClass.simpleName)
                 return
             }
@@ -1224,15 +1359,31 @@ class MainActivity : Activity() {
     private suspend fun installEnv(env: EnvDirs): Boolean {
         installStatus.text = getString(R.string.installing)
         installStatus.visibility = View.VISIBLE
+        splash?.waiting(getString(R.string.installing), 0f)
         val error = withContext(Dispatchers.IO) {
             runCatching {
-                RootfsInstaller(env).install({ assets.open(RootfsInstaller.ASSET_PATH) }) { n ->
-                    ui.launch { installStatus.text = getString(R.string.installing) + " $n" }
+                // 开屏上的进度按压缩包读了多少算
+                val read = java.util.concurrent.atomic.AtomicLong()
+                var total = 0
+                RootfsInstaller(env).install({
+                    val asset = assets.open(RootfsInstaller.ASSET_PATH)
+                    total = asset.available()
+                    object : java.io.FilterInputStream(asset) {
+                        override fun read(): Int = super.read().also { if (it >= 0) read.incrementAndGet() }
+                        override fun read(b: ByteArray, off: Int, len: Int): Int = super.read(b, off, len).also { if (it > 0) read.addAndGet(it.toLong()) }
+                    }
+                }) { n ->
+                    val done = if (total > 0) (read.get().toFloat() / total).coerceAtMost(1f) else null
+                    ui.launch {
+                        installStatus.text = getString(R.string.installing) + " $n"
+                        splash?.waiting(getString(R.string.installing), done)
+                    }
                 }
             }.exceptionOrNull()
         }
         if (error != null) {
             Log.e(TAG, "rootfs install failed", error)
+            splash?.fadeOut()
             installStatus.text = getString(R.string.install_failed, error.message ?: error.javaClass.simpleName)
             return false
         }
@@ -1241,6 +1392,7 @@ class MainActivity : Activity() {
 
     private fun attachSessions() {
         installStatus.visibility = View.GONE
+        splash?.ready()
         // 界面被系统销毁又重建时，会话还在服务里跑：把回调换成新界面的
         manager.sessions.forEach { bindSessionCallbacks(it) }
         envReady = true
@@ -1258,6 +1410,7 @@ class MainActivity : Activity() {
                 else -> show(createSession())
             }
         }
+        if (current == null) splash?.fadeOut() else watchPrompt()
     }
 
     /**
@@ -1924,7 +2077,7 @@ class MainActivity : Activity() {
 
     /** 状态栏 / 导航栏图标：深色主题用浅色图标，浅色主题用深色图标（insetsController 要在 setContentView 之后才有）。 */
     private fun applySystemBars() {
-        val light = !Palette.DARK
+        val light = !Palette.DARK && !splashBars
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
             window.insetsController?.setSystemBarsAppearance(if (light) mask else 0, mask)
@@ -2610,6 +2763,7 @@ class MainActivity : Activity() {
         val waiting = list.mapTo(HashSet()) { it.sessionId }
         for ((id, tab) in tabViews) tab.waiting = id in waiting
         if (waiting.isNotEmpty()) {
+            skipSplash()
             startTicker()
         }
         // 要人看清命令：有请求等着时先把雪藏起来
@@ -2881,6 +3035,8 @@ class MainActivity : Activity() {
         const val ACTION_RESET_ENV = "dev.antty.action.RESET_ENV"
         /** 重置前等会话里的进程退出。 */
         private const val RESET_SETTLE_MS = 1500L
+        /** 会话接上后最多等这么久提示符，再没有就不等了 */
+        private const val SPLASH_LIMIT_MS = 4000L
 
         private const val TAG = "antty"
         /** 输入行展开 / 收回的弹簧角频率（临界阻尼，约 0.25 秒到位） */

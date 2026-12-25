@@ -3,4 +3,8 @@
     <!-- 启动器图标（设计稿「antty 图标方案」定稿）：纯黑底、纯白标志（2026-12-06 用户定） -->
     <color name="icon_background">#000000</color>
     <color name="icon_mark">#FFFFFF</color>
+    <!-- 开屏的底：深灰到淡灰，不跟壁纸取色，也不跟配色主题（2026-12-25 用户定） -->
+    <color name="splash_dark">#1C1C1E</color>
+    <color name="splash_mid">#5E5E62</color>
+    <color name="splash_light">#B9B9BE</color>
 </resources>

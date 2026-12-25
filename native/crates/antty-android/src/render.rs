@@ -314,6 +314,26 @@ impl RenderCtx {
         }
     }
 
+    /// 先不画光标 / 恢复（Surface 重建后仍然有效）
+    pub fn set_cursor_hidden(&mut self, hidden: bool) {
+        if self.options.cursor_hidden == hidden {
+            return;
+        }
+        self.options.cursor_hidden = hidden;
+        if let Some(gl) = &mut self.gl {
+            gl.bind();
+            gl.renderer.set_options(self.options);
+        }
+    }
+
+    /// 上一帧的光标 `[x, y, 宽, 高, r, g, b, 不透明度]`（表面里的像素，颜色 0..255），没有就是 None
+    pub fn cursor_look(&self) -> Option<[f32; 8]> {
+        let c = self.gl.as_ref()?.renderer.cursor_look()?;
+        let Rect { x, y, w, h } = c.rect;
+        let k = c.color;
+        Some([x, y, w, h, k.r as f32, k.g as f32, k.b as f32, c.alpha])
+    }
+
     /// 网格只排在表面里的这一块（x、y、宽、高，像素），变了就重算行列
     pub fn set_content(&mut self, content: Option<[u32; 4]>) {
         if self.options.content == content {

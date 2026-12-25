@@ -160,4 +160,8 @@ object NativeEngine {
     external fun rendererPlaceWallpaper(r: Long, x: Float, y: Float, w: Float, h: Float, opacity: Float)
     /** 返回 `[cellW, cellH, cols, rows, padding]`，没有 Surface 时为 null */
     external fun rendererMetrics(r: Long): IntArray?
+    /** 先不画光标 / 恢复 */
+    external fun rendererHideCursor(r: Long, hidden: Boolean)
+    /** 上一帧的光标 `[x, y, 宽, 高, r, g, b, 不透明度]`（表面里的像素），没有时为 null */
+    external fun rendererCursor(r: Long): FloatArray?
 }
