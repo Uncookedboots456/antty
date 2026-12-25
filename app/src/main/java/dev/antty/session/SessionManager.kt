@@ -143,7 +143,6 @@ class SessionManager private constructor(context: Context) {
      */
     private val pendingCommand = java.util.concurrent.atomic.AtomicReference<String?>(null)
     fun requestCommand(command: String) = pendingCommand.set(command)
-    fun requestOpenConfig() = requestCommand(OPEN_CONFIG_COMMAND)
     fun consumeCommand(): String? = pendingCommand.getAndSet(null)
 
     /** 设置页要求重置的环境（一次性许可，和 [requestCommand] 一样：主屏收到 ACTION_RESET_ENV 时只认这里登记的）。 */
@@ -411,6 +410,9 @@ class SessionManager private constructor(context: Context) {
         /** 用户自己关的（[closeEngine]）：结束时不报失败 */
         @Volatile internal var closedByUser = false
 
+        /** 用户在链接确认框里选了「本会话不再询问」：看得见地址的 http(s) 链接点了直接打开（只在界面线程读写） */
+        var openLinksDirectly = false
+
         val isNewEngine: Boolean get() = session == null
 
         private val handleLock = Any()
@@ -653,6 +655,17 @@ class SessionManager private constructor(context: Context) {
         return entry
     }
 
+    /** 新会话用的环境（默认环境）里有没有 [command]；会读文件，后台线程上调 */
+    fun hasCommand(command: String): Boolean {
+        val rootfs = defaultEnv().rootfs.toPath()
+        return listOf("/usr/bin", "/bin", "/usr/local/bin").any { dir ->
+            runCatching { java.nio.file.Files.isRegularFile(RootPath.resolve(rootfs, "$dir/$command")) }.getOrDefault(false)
+        }
+    }
+
+    fun openConfigCommand(editor: String): String =
+        openConfigCommand(editor, adapters.packageManager(envs.get(defaultEnv().id)?.manifest?.packageManager))
+
     /** 环境的显示名（清单里的 name），读不到时用发行版名。 */
     fun envName(env: EnvDirs): String = envs.get(env.id)?.name ?: dev.antty.sandbox.RootfsInstaller.DISTRO_NAME
 
@@ -670,7 +683,8 @@ class SessionManager private constructor(context: Context) {
         val token = bridge.openSession(id)
         // /.antty：小脚本、profile、resolv.conf（当前网络的 DNS）、AGENTS.md，每次开会话都重写
         val pm = adapters.packageManager(envs.get(env.id)?.manifest?.packageManager)
-        overlay(env).write(AnttyOverlay.Content(envDoc(env), dns = systemDns(), packageManager = pm))
+        overlay(env).write(AnttyOverlay.Content(envDoc(env), dns = systemDns(), packageManager = pm,
+            holiday = settings.settings.value.appearance.holidaySnow && dev.antty.ui.SnowView.inSeason(java.time.LocalDate.now())))
         return token
     }
 
@@ -772,8 +786,15 @@ class SessionManager private constructor(context: Context) {
         /** 老版本唯一的环境的根文件系统（相对 App 数据目录）。 */
         private const val LEGACY_ROOTFS = "files/sandbox/rootfs"
 
-        /** Debian slim 不带编辑器：没设 EDITOR 时用装了的 vi 或 nano；都没有就照样跑 vi，由环境提示用 apt 装。 */
-        const val OPEN_CONFIG_COMMAND = "\${EDITOR:-\$(command -v vi || command -v nano || echo vi)} ${SettingsStore.ENV_CONFIG_PATH}"
+        /** 「打开配置文件」可选的终端编辑器 */
+        val EDITORS = listOf("vim", "nano")
+
+        /** 在环境里用 [editor] 打开配置文件；没装就先用 [pm] 装上（命令打在终端里，看得见、能 Ctrl+C）。 */
+        fun openConfigCommand(editor: String, pm: dev.antty.sandbox.Distros.PackageManager?): String {
+            val open = "$editor ${SettingsStore.ENV_CONFIG_PATH}"
+            if (pm == null) return open
+            return "command -v $editor >/dev/null || { ${pm.install} ${pm.packages[editor] ?: editor}; }; $open"
+        }
 
         fun get(context: Context): SessionManager =
             instance ?: synchronized(this) {

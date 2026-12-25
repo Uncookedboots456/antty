@@ -13,7 +13,6 @@
     <string name="main_close_title">关闭「%1$s」？</string>
     <string name="main_close_body">正在运行的程序（包括 Agent）会结束，本会话记住的授权作废。</string>
     <string name="main_close_session">关闭会话</string>
-    <string name="main_not_yet_toast">%1$s 还没做</string>
     <string name="main_new_session">新建会话</string>
     <string name="main_collapse_menu">收起选单</string>
     <string name="main_choose_env">选择环境</string>
@@ -24,6 +23,7 @@
     <string name="main_tab_desc">会话 %1$s</string>
     <string name="main_tab_current">当前</string>
     <string name="main_tab_running">运行中</string>
+    <string name="main_tab_waiting">等待批准</string>
     <string name="main_list_sep">，</string>
     <string name="main_select_all">全选</string>
     <string name="main_diag_crash_title">上次启动发生崩溃</string>
@@ -40,4 +40,6 @@
     <string name="main_link_no_app">没有能打开这个链接的应用</string>
     <string name="main_a11y_terminal">终端</string>
     <string name="main_switch_builtin_keyboard">切换到内置键盘</string>
+    <string name="main_link_dont_ask">本会话不再询问</string>
+    <string name="main_link_shown_as">终端里显示的是「%1$s」</string>
 </resources>

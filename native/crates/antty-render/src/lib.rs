@@ -7,9 +7,11 @@
 pub mod atlas;
 pub mod cursor;
 pub mod cursor_fx;
+pub mod glass;
 pub mod raster;
 pub mod sprite;
 mod shaders;
+mod wallpaper;
 
 use std::time::{Duration, Instant};
 
@@ -18,8 +20,11 @@ use glow::HasContext;
 
 use atlas::{Atlas, GlyphKey};
 use cursor::{CursorSpring, Rect, SpringParams};
+use glass::GlassLayer;
+use wallpaper::Wallpaper;
 pub use cursor_fx::{CursorEffect, NextFrame};
 pub use raster::{CellMetrics, FontStyle, GlyphPixels, RasterGlyph, Rasterizer};
+pub use glass::{Backdrop, GlassPane, GlassScene, GlassStyle};
 pub use shaders::GlFlavor;
 
 /// 用户的光标设置（「自动」跟程序的 DECSCUSR 走）
@@ -36,6 +41,9 @@ pub enum CursorStyle {
 pub struct RenderOptions {
     /// 网格四周留的边距（物理像素）
     pub padding: u32,
+    /// 网格只排在表面里的这一块（x、y、宽、高，像素），None 是整个表面。玻璃模式下表面铺满窗口，文字仍在原来的地方。
+    /// 用绝对的矩形：转屏时表面和它不是同一刻变的，用边距会算出一瞬间的一列宽
+    pub content: Option<[u32; 4]>,
     pub cursor_style: CursorStyle,
     /// 光标动画；关掉时光标直接跳到位
     pub cursor_animation: bool,
@@ -59,6 +67,7 @@ impl Default for RenderOptions {
     fn default() -> Self {
         Self {
             padding: 8,
+            content: None,
             cursor_style: CursorStyle::Auto,
             cursor_animation: true,
             spring: SpringParams::default(),
@@ -107,6 +116,7 @@ struct Programs {
 
 pub struct Renderer {
     gl: glow::Context,
+    flavor: GlFlavor,
     raster: Box<dyn Rasterizer>,
     metrics: CellMetrics,
     progs: Programs,
@@ -130,6 +140,14 @@ pub struct Renderer {
     selections: Vec<f32>,
     lines: Vec<f32>,
     glyphs: Vec<f32>,
+    /// 液态玻璃（小样）：None 或没有玻璃片时直接画到屏幕，不建离屏缓冲
+    glass: Option<GlassScene>,
+    glass_layer: Option<GlassLayer>,
+    glass_error: Option<String>,
+    /// 建失败过：不再试，免得每来一个场景都失败一次
+    glass_broken: bool,
+    /// 终端背景图；有它就不画玻璃的彩色底图
+    wallpaper: Option<Wallpaper>,
 }
 
 fn premul(c: Rgb, a: f32) -> [f32; 4] {
@@ -174,6 +192,7 @@ impl Renderer {
         let metrics = raster.metrics();
         Ok(Self {
             gl,
+            flavor,
             raster,
             metrics,
             progs,
@@ -194,6 +213,11 @@ impl Renderer {
             selections: Vec::new(),
             lines: Vec::new(),
             glyphs: Vec::new(),
+            glass: None,
+            glass_layer: None,
+            glass_error: None,
+            glass_broken: false,
+            wallpaper: None,
         })
     }
 
@@ -210,6 +234,46 @@ impl Renderer {
         self.options = options;
         self.spring.params = options.spring_params();
         self.poke();
+    }
+
+    /// 设玻璃场景；None 或没有玻璃片就关掉，离屏缓冲和着色器一起放掉。下一帧生效
+    pub fn set_glass(&mut self, scene: Option<GlassScene>) {
+        self.glass = scene.filter(|s| !s.panes.is_empty() && !self.glass_broken);
+        if self.glass.is_none()
+            && let Some(mut layer) = self.glass_layer.take()
+        {
+            layer.destroy(&self.gl);
+        }
+    }
+
+    /// 换终端背景图：`(宽, 高, 预乘 alpha 的 RGBA)`，None 是不要图。换完要再调 [`Self::place_wallpaper`]
+    pub fn set_wallpaper(&mut self, image: Option<(u32, u32, &[u8])>) -> Result<(), String> {
+        if let Some(old) = self.wallpaper.take() {
+            old.destroy(&self.gl);
+        }
+        if let Some((w, h, rgba)) = image {
+            self.wallpaper = Some(Wallpaper::new(&self.gl, self.flavor, w, h, rgba)?);
+        }
+        Ok(())
+    }
+
+    /// 背景图放在哪（表面里的像素，可以超出去）、多不透明（0..1）
+    pub fn place_wallpaper(&mut self, place: Rect, opacity: f32) {
+        if let Some(p) = &mut self.wallpaper {
+            p.place = place;
+            p.opacity = opacity.clamp(0.0, 1.0);
+        }
+    }
+
+    /// 玻璃画不了、已经自动关掉时的原因，取一次就清空
+    pub fn take_glass_error(&mut self) -> Option<String> {
+        self.glass_error.take()
+    }
+
+    /// 等 GPU 把已经提交的活干完，只在测耗时时用
+    pub fn wait_gpu(&self) {
+        // SAFETY: GL 上下文在当前线程上
+        unsafe { self.gl.finish() }
     }
 
     /// 有用户活动（按键、粘贴等）：光标常亮、闪烁重新计时、闲置计时清零
@@ -239,11 +303,27 @@ impl Renderer {
         self.focused = focused;
     }
 
+    /// 只改网格的位置（见 [`RenderOptions::content`]），不算用户活动
+    pub fn set_content(&mut self, content: Option<[u32; 4]>) {
+        self.options.content = content;
+    }
+
+    /// 网格左上角（像素）
+    fn origin(&self) -> (f32, f32) {
+        let pad = self.options.padding;
+        let [x, y, _, _] = self.options.content.unwrap_or_default();
+        ((x + pad) as f32, (y + pad) as f32)
+    }
+
     /// 当前表面能放下的（列, 行）
     pub fn grid_size(&self) -> (u16, u16) {
         let pad = self.options.padding * 2;
-        let cols = self.width.saturating_sub(pad) / self.metrics.width.max(1);
-        let rows = self.height.saturating_sub(pad) / self.metrics.height.max(1);
+        let [_, _, w, h] = self
+            .options
+            .content
+            .unwrap_or([0, 0, self.width, self.height]);
+        let cols = w.saturating_sub(pad) / self.metrics.width.max(1);
+        let rows = h.saturating_sub(pad) / self.metrics.height.max(1);
         (
             cols.clamp(1, u16::MAX as u32) as u16,
             rows.clamp(1, u16::MAX as u32) as u16,
@@ -269,7 +349,7 @@ impl Renderer {
 
         // ---- 光标目标 ----
         let m = self.metrics;
-        let pad = self.options.padding as f32;
+        let (ox, oy) = self.origin();
         let (cw, ch) = (m.width as f32, m.height as f32);
         let soft = self.options.cursor_style == CursorStyle::Soft;
         let shape = if !self.focused {
@@ -286,8 +366,8 @@ impl Renderer {
         let show_cursor = cursor.visible && cursor.pos.is_some();
         if let Some((cx, cy)) = cursor.pos {
             let cells = if cursor_wide { 2.0 } else { 1.0 };
-            let x = pad + cx as f32 * cw;
-            let y = pad + cy as f32 * ch;
+            let x = ox + cx as f32 * cw;
+            let y = oy + cy as f32 * ch;
             let stroke = m.stroke.max(1) as f32;
             let rect = match shape {
                 CursorShape::Bar => Rect {
@@ -388,6 +468,35 @@ impl Renderer {
 
         // ---- 画 ----
         let gl = &self.gl;
+        // 有玻璃片：先画进离屏纹理，最后再贴到屏幕
+        if let Some(scene) = &self.glass {
+            let blur = scene.style.blur;
+            let (w, h) = (self.width, self.height);
+            let mut prepare = || {
+                let layer = match &mut self.glass_layer {
+                    Some(layer) => layer,
+                    slot => slot.insert(GlassLayer::new(gl, self.flavor)?),
+                };
+                if let Some(b) = &scene.backdrop
+                    && self.wallpaper.is_none()
+                {
+                    // SAFETY: GL 上下文在当前线程上
+                    unsafe { gl.bind_vertex_array(Some(self.vao)) };
+                    layer.bake_backdrop(gl, rgbf(bg), b, w, h)?;
+                }
+                layer.begin(gl, w, h, blur)
+            };
+            let begun = prepare();
+            if let Err(e) = begun {
+                // 玻璃只是装饰：建不出来就关掉，终端照常画
+                if let Some(mut layer) = self.glass_layer.take() {
+                    layer.destroy(gl);
+                }
+                self.glass = None;
+                self.glass_error = Some(e);
+                self.glass_broken = true;
+            }
+        }
         let (w, h) = (self.width as f32, self.height as f32);
         // SAFETY: GL 上下文在当前线程上；缓冲和程序都是我们建的
         unsafe {
@@ -404,6 +513,13 @@ impl Renderer {
             );
             gl.clear(glow::COLOR_BUFFER_BIT);
             gl.bind_vertex_array(Some(self.vao));
+            if let Some(p) = &self.wallpaper {
+                p.draw(gl, w, h);
+            } else if let (Some(layer), Some(s)) = (&self.glass_layer, &self.glass)
+                && s.backdrop.is_some()
+            {
+                layer.draw_backdrop(gl, w, h);
+            }
 
             // 1. 背景色块与选区高亮
             draw_rects(gl, self.progs.rect, self.rect_vbo, &self.rects, w, h);
@@ -526,6 +642,11 @@ impl Renderer {
             // 4. 下划线、删除线（字之上）
             draw_rects(gl, self.progs.rect, self.rect_vbo, &self.lines, w, h);
 
+            // 5. 玻璃
+            if let (Some(layer), Some(s)) = (&self.glass_layer, &self.glass) {
+                layer.finish(gl, s);
+            }
+
             gl.bind_vertex_array(None);
         }
         rs.clean().map_err(err)?;
@@ -545,7 +666,7 @@ impl Renderer {
         self.lines.clear();
         self.glyphs.clear();
         let m = self.metrics;
-        let pad = self.options.padding as f32;
+        let (ox, oy) = self.origin();
         let (cw, ch) = (m.width as f32, m.height as f32);
         let atlas_size = self.atlas.size as f32;
         let mut cursor_wide = false;
@@ -559,8 +680,8 @@ impl Renderer {
             if let Some((row, c0, c1, color)) = run {
                 let c = premul(color, 1.0);
                 rects.extend_from_slice(&[
-                    pad + c0 as f32 * cw,
-                    pad + row as f32 * ch,
+                    ox + c0 as f32 * cw,
+                    oy + row as f32 * ch,
                     (c1 - c0) as f32 * cw,
                     ch,
                 ]);
@@ -570,8 +691,8 @@ impl Renderer {
         let flush_sel = |selections: &mut Vec<f32>, sr: Option<(u16, u16, u16)>| {
             if let Some((row, c0, c1)) = sr {
                 selections.extend_from_slice(&[
-                    pad + c0 as f32 * cw,
-                    pad + row as f32 * ch,
+                    ox + c0 as f32 * cw,
+                    oy + row as f32 * ch,
                     (c1 - c0) as f32 * cw,
                     ch,
                 ]);
@@ -628,8 +749,8 @@ impl Renderer {
             if matches!(cell.wide, Wide::SpacerTail | Wide::SpacerHead) {
                 return;
             }
-            let x0 = pad + cell.col as f32 * cw;
-            let y0 = pad + row as f32 * ch;
+            let x0 = ox + cell.col as f32 * cw;
+            let y0 = oy + row as f32 * ch;
             let color = premul(cfg, alpha);
 
             // 装饰线
@@ -683,6 +804,12 @@ impl Renderer {
 
 impl Drop for Renderer {
     fn drop(&mut self) {
+        if let Some(mut layer) = self.glass_layer.take() {
+            layer.destroy(&self.gl);
+        }
+        if let Some(p) = self.wallpaper.take() {
+            p.destroy(&self.gl);
+        }
         // SAFETY: 都是我们建的对象，调用方保证此时上下文仍然 current
         unsafe {
             self.gl.delete_program(self.progs.rect);

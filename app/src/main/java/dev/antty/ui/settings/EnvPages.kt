@@ -6,6 +6,7 @@ import android.provider.OpenableColumns
 import android.view.View
 import android.widget.LinearLayout
 import android.widget.TextView
+import dev.antty.ui.BtnStyle
 import dev.antty.R
 import dev.antty.sandbox.Catalog
 import dev.antty.sandbox.Compat
@@ -52,13 +53,7 @@ internal fun SettingsActivity.buildEnv(body: LinearLayout) {
                 trailing = status, minHeightDp = 72, key = "row:env:${env.id}") { openEnv(env.id) })
         }
         addRow(g, row(getString(R.string.session_env_repair), icon = Icon.Kind.PULSE, trailing = repairStatusTag(), key = "row:env_repair") { push(Screen.REPAIR) })
-        addRow(g, row("SSH", icon = Icon.Kind.KEY, todo = true))
-    }
-
-    section(body, getString(R.string.session_plugins))
-    group(body).let { g ->
-        addRow(g, row("Android Shell", icon = Icon.Kind.PROMPT, todo = true))
-        addRow(g, row(getString(R.string.session_vm_avf), icon = Icon.Kind.CUBE, todo = true))
+        addRow(g, row("SSH", icon = Icon.Kind.KEY, value = manager.ssh.hosts().size.takeIf { it > 0 }?.toString()) { push(Screen.SSH) })
     }
 }
 

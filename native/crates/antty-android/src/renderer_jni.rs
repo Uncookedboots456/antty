@@ -2,9 +2,10 @@
 
 use std::time::Duration;
 
-use antty_render::{CursorEffect, CursorStyle};
+use antty_render::cursor::Rect;
+use antty_render::{CursorEffect, CursorStyle, GlassScene};
 use antty_term::Rgb;
-use jni_sys::{JNIEnv, jboolean, jfloat, jint, jintArray, jlong, jobject, jstring};
+use jni_sys::{JNIEnv, jboolean, jfloat, jfloatArray, jint, jintArray, jlong, jobject, jstring};
 
 use crate::jni_util::to_jstring;
 use crate::render::RenderCtx;
@@ -246,6 +247,123 @@ pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_rendererSetSele
     if let Some(ctx) = unsafe { renderer(r) } {
         ctx.set_selection_color(Rgb::hex(argb as u32 & 0xFF_FFFF));
     }
+}
+
+/// `rendererSetContent(r, x, y, w, h)`：网格只排在表面里的这一块，变了就重算行列；宽或高不是正数 = 整个表面
+///
+/// # Safety
+/// 只由 JVM 在渲染线程上调用；r 有效。
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_rendererSetContent(
+    _env: *mut JNIEnv,
+    _this: jobject,
+    r: jlong,
+    x: jint,
+    y: jint,
+    w: jint,
+    h: jint,
+) {
+    if let Some(ctx) = unsafe { renderer(r) } {
+        ctx.set_content((w > 0 && h > 0).then(|| [x, y, w, h].map(|v| v.max(0) as u32)));
+    }
+}
+
+/// `rendererSetGlass(r, scene: FloatArray?)`：换玻璃场景，格式见 [`GlassScene::from_floats`]；
+/// null 或格式不对就关掉
+///
+/// # Safety
+/// 只由 JVM 在渲染线程上调用；r 有效，scene 是 float[] 或 null。
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_rendererSetGlass(
+    env: *mut JNIEnv,
+    _this: jobject,
+    r: jlong,
+    scene: jfloatArray,
+) {
+    let Some(ctx) = (unsafe { renderer(r) }) else {
+        return;
+    };
+    let mut parsed = None;
+    if !scene.is_null() {
+        let n = unsafe { ((**env).v1_1.GetArrayLength)(env, scene) }.max(0);
+        let mut v = vec![0f32; n as usize];
+        // SAFETY: 缓冲正好 n 个
+        unsafe { ((**env).v1_1.GetFloatArrayRegion)(env, scene, 0, n, v.as_mut_ptr()) };
+        parsed = GlassScene::from_floats(&v);
+        if parsed.is_none() {
+            log::warn!("玻璃场景的格式不对（{n} 个数）");
+        }
+    }
+    ctx.set_glass(parsed);
+}
+
+/// `rendererSetWallpaper(r, pixels: ByteBuffer?, w, h): Boolean`：换终端背景图。pixels 是直接缓冲、
+/// 预乘 alpha 的 RGBA（`Bitmap.copyPixelsToBuffer` 的顺序），null 是不要图；还没有 Surface 或用不了返回 false
+///
+/// # Safety
+/// 只由 JVM 在渲染线程上调用；r 有效，pixels 是直接 ByteBuffer 或 null。
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_rendererSetWallpaper(
+    env: *mut JNIEnv,
+    _this: jobject,
+    r: jlong,
+    pixels: jobject,
+    w: jint,
+    h: jint,
+) -> jboolean {
+    let Some(ctx) = (unsafe { renderer(r) }) else {
+        return false;
+    };
+    if pixels.is_null() {
+        return ctx.set_wallpaper(None);
+    }
+    let (p, len) = unsafe {
+        (
+            ((**env).v1_4.GetDirectBufferAddress)(env, pixels),
+            ((**env).v1_4.GetDirectBufferCapacity)(env, pixels),
+        )
+    };
+    if p.is_null() || len <= 0 {
+        return false;
+    }
+    // SAFETY: 直接缓冲的地址和容量由 JVM 给出，这次调用期间调用方一直持有它、不改它
+    let bytes = unsafe { std::slice::from_raw_parts(p.cast::<u8>(), len as usize) };
+    ctx.set_wallpaper(Some((w.max(0) as u32, h.max(0) as u32, bytes)))
+}
+
+/// `rendererPlaceWallpaper(r, x, y, w, h, opacity)`：背景图放在表面里的哪一块（像素，可以超出去）
+///
+/// # Safety
+/// 只由 JVM 在渲染线程上调用；r 有效。
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_rendererPlaceWallpaper(
+    _env: *mut JNIEnv,
+    _this: jobject,
+    r: jlong,
+    x: jfloat,
+    y: jfloat,
+    w: jfloat,
+    h: jfloat,
+    opacity: jfloat,
+) {
+    if [x, y, w, h, opacity].iter().all(|v| v.is_finite())
+        && let Some(ctx) = unsafe { renderer(r) }
+    {
+        ctx.place_wallpaper(Rect { x, y, w, h }, opacity);
+    }
+}
+
+/// `rendererGlassFailed(r): Boolean`：玻璃画不了（界面要退回实底）
+///
+/// # Safety
+/// 只由 JVM 在渲染线程上调用；r 有效。
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_rendererGlassFailed(
+    _env: *mut JNIEnv,
+    _this: jobject,
+    r: jlong,
+) -> jboolean {
+    unsafe { renderer(r) }.is_some_and(|ctx| ctx.glass_failed()) as jboolean
 }
 
 /// `rendererMetrics(r): IntArray?`：返回 `[cellW, cellH, cols, rows, padding]`，没有 Surface 时返回 null

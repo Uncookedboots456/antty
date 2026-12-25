@@ -29,6 +29,8 @@ internal fun SettingsActivity.buildAbout(body: LinearLayout) {
             key = "row:about_repo") { openUrl(REPO_URL) })
         addRow(g, row(getString(R.string.about_license), icon = Icon.Kind.FILE, value = "GPL-3.0",
             key = "row:about_license") { openUrl("$REPO_URL/blob/main/LICENSE") })
+        addRow(g, row(getString(R.string.about_roadmap), icon = Icon.Kind.LAYOUT, value = "GitHub",
+            key = "row:about_roadmap") { openUrl("$REPO_URL#roadmap") })
     }
 }
 

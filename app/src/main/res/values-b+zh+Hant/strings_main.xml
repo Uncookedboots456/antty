@@ -13,7 +13,6 @@
     <string name="main_close_title">關閉「%1$s」？</string>
     <string name="main_close_body">正在執行的程式（包括 Agent）會結束，此工作階段記住的授權作廢。</string>
     <string name="main_close_session">關閉工作階段</string>
-    <string name="main_not_yet_toast">%1$s 尚未實作</string>
     <string name="main_new_session">新增工作階段</string>
     <string name="main_collapse_menu">收合選單</string>
     <string name="main_choose_env">選擇環境</string>
@@ -24,6 +23,7 @@
     <string name="main_tab_desc">工作階段 %1$s</string>
     <string name="main_tab_current">目前</string>
     <string name="main_tab_running">執行中</string>
+    <string name="main_tab_waiting">等待批准</string>
     <string name="main_list_sep">，</string>
     <string name="main_select_all">全選</string>
     <string name="main_diag_crash_title">上次啟動發生當機</string>
@@ -40,4 +40,6 @@
     <string name="main_link_no_app">沒有能開啟這個連結的應用程式</string>
     <string name="main_a11y_terminal">終端機</string>
     <string name="main_switch_builtin_keyboard">切換到內建鍵盤</string>
+    <string name="main_link_dont_ask">此工作階段不再詢問</string>
+    <string name="main_link_shown_as">終端機裡顯示的是「%1$s」</string>
 </resources>

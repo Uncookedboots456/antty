@@ -42,4 +42,11 @@
     <string name="kb_sym_ampersand">與號</string>
     <string name="kb_sym_semicolon">分號</string>
     <string name="kb_switch_ime">切換到輸入法</string>
+    <string name="kb_key_home_pgup">Home，長按是 Page Up</string>
+    <string name="kb_key_end_pgdn">End，長按是 Page Down</string>
+    <string name="kb_key_pgup">Page Up</string>
+    <string name="kb_key_pgdn">Page Down</string>
+    <string name="kb_sym_backtick">反引號</string>
+    <string name="kb_sym_backslash">反斜線</string>
+    <string name="kb_sym_squote">單引號</string>
 </resources>

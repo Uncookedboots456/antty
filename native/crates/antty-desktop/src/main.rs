@@ -9,6 +9,7 @@
 //!   Ctrl+Shift+A           光标动画开 / 关
 //!   Ctrl+Shift+B           光标闪烁开 / 关
 //!   Ctrl+Shift+E           光标特效：无 → 彩虹 → 脉冲（光晕另由 ANTTY_CURSOR_GLOW=0..1 调）
+//!   Ctrl+Shift+G           液态玻璃小样开 / 关（开着时按住鼠标拖动批准卡片）
 //!   Shift+PageUp/PageDown  翻回滚；滚轮也行
 //! 环境变量：
 //!   ANTTY_SPRING="前导ω,拖尾ω,阻尼比,瞬移行数"   例如 "42,22,0.7,3.5"（没给 ANTTY_CURSOR_TRAIL 时拖尾ω 折算成拖尾长度）
@@ -16,6 +17,9 @@
 //!   ANTTY_CURSOR_EFFECT=none|rainbow|pulse
 //!   ANTTY_CURSOR_BLINK=0|1   光标闪烁（默认 1）
 //!   ANTTY_BLINK_MS=1200      一个闪烁周期（毫秒，App 里 慢 1800 / 中 1200 / 快 700）
+//!   ANTTY_GLASS=1            一开始就打开液态玻璃小样；ANTTY_GLASS_CARD="x,y" 卡片的偏移（截图用）；
+//!                            ANTTY_GLASS_DENSITY 每 dp 多少像素（默认窗口缩放，模拟手机时给 2～3.5）
+//!   ANTTY_WINDOW=900x560     窗口大小
 //!   ANTTY_FONT_PT=13         字号（点，乘以窗口缩放）
 //!   ANTTY_FALLBACK_FONTS     回退字体路径，冒号分隔
 //!   ANTTY_WAYLAND=1          不强制 X11（有 EGL 时可用）
@@ -30,6 +34,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use antty_render::cursor::SpringParams;
+use antty_render::glass::demo_scene;
 use antty_render::{CursorEffect, CursorStyle, GlFlavor, NextFrame, RenderOptions, Renderer};
 use antty_term::{
     KeyAction, KeyEncoder, Mods, Pty, RenderState, Rgb, SpawnSpec, Terminal, Theme, xterm_palette,
@@ -87,6 +92,11 @@ struct App {
     font_pt: f32,
     grid: (u16, u16),
     error: Option<String>,
+    glass: bool,
+    /// 玻璃卡片的偏移、鼠标位置、是不是按着
+    card: (f32, f32),
+    mouse: (f32, f32),
+    dragging: bool,
 }
 
 /// Tokyo Night（night）终端配色，和 App 的 ui/Theme.kt 一致
@@ -160,6 +170,13 @@ fn options_from_env() -> RenderOptions {
     o
 }
 
+/// 「数<sep>数」形式的环境变量
+fn env_pair(name: &str, sep: char) -> Option<(f32, f32)> {
+    let v = std::env::var(name).ok()?;
+    let (a, b) = v.split_once(sep)?;
+    Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+}
+
 fn shell_spec() -> SpawnSpec {
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".into());
     let mut env: Vec<String> = std::env::vars()
@@ -196,6 +213,10 @@ impl App {
             font_pt,
             grid: (80, 24),
             error: None,
+            glass: std::env::var("ANTTY_GLASS").is_ok_and(|v| v.trim() == "1"),
+            card: env_pair("ANTTY_GLASS_CARD", ',').unwrap_or((0.0, 0.0)),
+            mouse: (0.0, 0.0),
+            dragging: false,
         })
     }
 
@@ -205,9 +226,10 @@ impl App {
     }
 
     fn create_gfx(&mut self, el: &ActiveEventLoop) -> Result<Gfx, String> {
+        let (win_w, win_h) = env_pair("ANTTY_WINDOW", 'x').unwrap_or((900.0, 560.0));
         let attrs = Window::default_attributes()
             .with_title("antty 桌面沙盒")
-            .with_inner_size(winit::dpi::LogicalSize::new(900.0, 560.0));
+            .with_inner_size(winit::dpi::LogicalSize::new(win_w, win_h));
         let (window, config) = DisplayBuilder::new()
             .with_window_attributes(Some(attrs))
             .build(el, ConfigTemplateBuilder::new(), |mut configs| {
@@ -391,8 +413,25 @@ impl App {
             }
         }
         self.wake_at = None;
+        if self.glass {
+            let size = g.window.inner_size();
+            let density = std::env::var("ANTTY_GLASS_DENSITY")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(g.window.scale_factor() as f32);
+            g.renderer.set_glass(Some(demo_scene(
+                size.width as f32,
+                size.height as f32,
+                density,
+                self.card,
+            )));
+        }
         match g.renderer.frame(&mut self.rs, dt) {
             Ok(info) => {
+                if let Some(e) = g.renderer.take_glass_error() {
+                    eprintln!("玻璃画不了：{e}");
+                    self.glass = false;
+                }
                 if let Err(e) = g.surface.swap_buffers(&g.context) {
                     eprintln!("交换缓冲失败：{e}");
                 }
@@ -446,6 +485,13 @@ impl App {
             KeyCode::Equal => self.set_font_pt(self.font_pt + 1.0),
             KeyCode::Minus => self.set_font_pt(self.font_pt - 1.0),
             KeyCode::Digit0 => self.set_font_pt(13.0),
+            KeyCode::KeyG => {
+                self.glass = !self.glass;
+                if let Some(g) = &mut self.gfx {
+                    g.renderer.set_glass(None);
+                }
+                self.request_redraw();
+            }
             KeyCode::KeyC | KeyCode::KeyA | KeyCode::KeyB | KeyCode::KeyE => {
                 let Some(g) = &mut self.gfx else { return true };
                 let mut o = g.renderer.options();
@@ -603,6 +649,20 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
             WindowEvent::KeyboardInput { event, .. } => self.key(&event),
             WindowEvent::Ime(Ime::Commit(text)) => self.send(text.as_bytes()),
+            WindowEvent::MouseInput {
+                state,
+                button: winit::event::MouseButton::Left,
+                ..
+            } => self.dragging = self.glass && state == ElementState::Pressed,
+            WindowEvent::CursorMoved { position, .. } => {
+                let to = (position.x as f32, position.y as f32);
+                if self.dragging {
+                    self.card.0 += to.0 - self.mouse.0;
+                    self.card.1 += to.1 - self.mouse.1;
+                    self.request_redraw();
+                }
+                self.mouse = to;
+            }
             WindowEvent::MouseWheel { delta, .. } => {
                 let rows = match delta {
                     MouseScrollDelta::LineDelta(_, y) => (-y * 3.0) as isize,

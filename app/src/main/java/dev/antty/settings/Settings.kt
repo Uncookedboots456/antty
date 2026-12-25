@@ -91,6 +91,8 @@ data class Settings(
 
     @Serializable
     data class Appearance(
+        /** 界面主题：主屏用什么材质。和配色主题 [theme] 是两回事。 */
+        val interfaceTheme: InterfaceTheme = InterfaceTheme.CLASSIC,
         /** 主题编号，见 [dev.antty.ui.Themes.ALL]：night（默认）、storm、moon、Tern 的材质系列和浅色主题。 */
         val theme: String = "night",
         /** 强调色：`custom`（默认，用 [accentColor]，出厂是 Miku #39C5BB）或 `theme`（跟随主题）。 */
@@ -107,9 +109,51 @@ data class Settings(
          * 不认识的键和不合法的颜色在 [normalized] 里丢掉。
          */
         val colors: Map<String, String> = emptyMap(),
+        /** 终端背景图 */
+        val terminalImage: TerminalImage = TerminalImage(),
+        /** 圣诞彩蛋，12 月 18 日到 1 月 2 日：打开 App 时飘雪，新会话打印红鼻子驯鹿 */
+        val holidaySnow: Boolean = true,
+        /** 飘的是什么 */
+        val snowStyle: SnowStyle = SnowStyle.FLAKES,
+        /** 输入第一个字符就停；关掉就一直飘 */
+        val snowStopsOnInput: Boolean = true,
         /** 界面语言：`system`（默认，跟随系统）、`en`、`zh-Hans`、`zh-Hant`；别的值读成 `system`。 */
         val language: String = LANGUAGE_SYSTEM,
     )
+
+    /** `flakes`：雪花（默认）；`emoji`：圣诞树、礼物这些；`ascii`：字符画的星星、花环、圣诞老人。 */
+    @Serializable
+    enum class SnowStyle {
+        @SerialName("flakes") FLAKES,
+        @SerialName("emoji") EMOJI,
+        @SerialName("ascii") ASCII,
+    }
+
+    /** 终端背景图怎么铺。图本身在 App 私有目录里（[SettingsStore.imageFile]），这里没有路径：环境里的程序能改这份文件。 */
+    @Serializable
+    data class TerminalImage(
+        val enabled: Boolean = false,
+        val fit: ImageFit = ImageFit.FILL,
+        /** 图的不透明度 0..100（%），剩下的是终端底色 */
+        val opacity: Int = IMAGE_OPACITY_DEFAULT,
+        /** 模糊 0..100，0 是不糊 */
+        val blur: Int = 0,
+    )
+
+    /** `fill`：铺满，多出来的裁掉（默认）；`fit`：整张看得见，两边留底色；`stretch`：拉伸到铺满，会变形。 */
+    @Serializable
+    enum class ImageFit {
+        @SerialName("fill") FILL,
+        @SerialName("fit") FIT,
+        @SerialName("stretch") STRETCH,
+    }
+
+    /** `classic`（默认）；`liquid-glass`：顶栏、批准卡片、输入行是玻璃，只在新终端引擎的会话上生效。 */
+    @Serializable
+    enum class InterfaceTheme {
+        @SerialName("classic") CLASSIC,
+        @SerialName("liquid-glass") LIQUID_GLASS,
+    }
 
     /**
      * 强调色模式（设计稿 04a：分段控件「自定义 / 跟随主题」）。
@@ -249,6 +293,10 @@ data class Settings(
                 .filterKeys { it in COLOR_KEYS }
                 .mapNotNull { (k, v) -> parseHexColor(v)?.let { k to formatHexColor(it) } }
                 .toMap(),
+            terminalImage = appearance.terminalImage.copy(
+                opacity = appearance.terminalImage.opacity.coerceIn(0, 100),
+                blur = appearance.terminalImage.blur.coerceIn(0, 100),
+            ),
         ),
         session = session.copy(defaultEnv = session.defaultEnv.takeIf { ENV_ID.matches(it) } ?: "debian"),
     )
@@ -264,6 +312,8 @@ data class Settings(
         const val FONT_OPENMONO = "builtin:openmono"
         val BUILTIN_FONTS = listOf(FONT_BUILTIN, FONT_MAPLE, FONT_OPENMONO)
         fun isBuiltinFont(name: String) = name in BUILTIN_FONTS
+        /** 背景图默认的不透明度：看得出是什么图，字也还清楚 */
+        const val IMAGE_OPACITY_DEFAULT = 35
         const val SCROLLBACK_MIN = 100
         const val SCROLLBACK_MAX = 50000
         const val FONT_SIZE_MIN = 6

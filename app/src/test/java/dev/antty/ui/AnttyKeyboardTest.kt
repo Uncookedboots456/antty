@@ -151,6 +151,39 @@ class AnttyKeyboardTest {
     }
 
     @Test
+    fun 长按home和end发翻页键() {
+        val keys = AnttyKeyboard.ROWS.flatMap { it.keys }
+        for ((code, page) in listOf(KeyEvent.KEYCODE_MOVE_HOME to KeyEvent.KEYCODE_PAGE_UP, KeyEvent.KEYCODE_MOVE_END to KeyEvent.KEYCODE_PAGE_DOWN)) {
+            val key = keys.single { (it.does as? Does.Code)?.code == code }
+            assertEquals(code to 0, KeyState().tap(key.does))
+            assertEquals(page to 0, KeyState().tap(key.does, long = true))
+        }
+    }
+
+    @Test
+    fun 横屏排法能打出竖屏的每个字符和按键() {
+        fun chars(rows: List<AnttyKeyboard.Row>) = rows.flatMap { it.keys }.mapNotNull { it.does as? Does.Ch }.flatMap { listOfNotNull(it.ch, it.long) }.toSet()
+        fun rest(rows: List<AnttyKeyboard.Row>) = rows.flatMap { it.keys }.map { it.does }.flatMap {
+            when (it) {
+                is Does.Ch -> emptyList()
+                is Does.Code -> listOfNotNull(it.code, it.long)
+                else -> listOf(it)
+            }
+        }.toSet()
+        assertEquals(emptySet<Char>(), chars(AnttyKeyboard.ROWS) - chars(AnttyKeyboard.WIDE_ROWS))
+        assertEquals(emptySet<Any>(), rest(AnttyKeyboard.ROWS) - rest(AnttyKeyboard.WIDE_ROWS))
+        // 可打印 ASCII 一个不少（大写字母走 ⇧）
+        assertEquals(emptySet<Char>(), (' '..'~').filterNot { it in 'A'..'Z' }.toSet() - chars(AnttyKeyboard.WIDE_ROWS))
+        // 长按打出的就是同一个键按 ⇧ 的字符，和键帽右上角写的一致
+        for (k in AnttyKeyboard.WIDE_ROWS.flatMap { it.keys }) {
+            val c = k.does as? Does.Ch ?: continue
+            if (c.long != null) assertEquals(AnttyKeyboard.SHIFTED[c.ch], c.long)
+            assertEquals(c.long?.toString().orEmpty(), k.corner)
+        }
+        assertEquals(listOf(4), AnttyKeyboard.WIDE_ROWS.indices.filter { AnttyKeyboard.WIDE_ROWS[it].isTool })
+    }
+
+    @Test
     fun 预览文本反映修饰键() {
         val s = KeyState()
         assertEquals("a", s.previewText(Does.Ch('a'), long = false))

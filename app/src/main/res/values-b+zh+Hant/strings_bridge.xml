@@ -22,7 +22,6 @@
     <string name="bridge_battery_warn">背景工作階段可能被系統結束</string>
     <string name="bridge_battery_unrestricted">不受限</string>
     <string name="bridge_battery_restricted">受限</string>
-    <string name="bridge_storage">儲存空間</string>
     <string name="bridge_section_danger">危險操作</string>
     <string name="bridge_allow_global">允許記住為「全域」</string>
     <string name="bridge_note_private">這一頁不在設定檔裡，Agent 改不了。</string>
@@ -77,4 +76,6 @@
     <string name="bridge_restart">重新啟動</string>
     <string name="bridge_restart_title">重新啟動 antty？</string>
     <string name="bridge_restart_body">所有工作階段都會結束。</string>
+    <string name="bridge_source_connected">已連線</string>
+    <string name="bridge_no_source">沒有可用的來源</string>
 </resources>

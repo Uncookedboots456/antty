@@ -22,7 +22,6 @@
     <string name="bridge_battery_warn">The system may end background sessions</string>
     <string name="bridge_battery_unrestricted">Unrestricted</string>
     <string name="bridge_battery_restricted">Restricted</string>
-    <string name="bridge_storage">Storage</string>
     <string name="bridge_section_danger">Danger zone</string>
     <string name="bridge_allow_global">Allow remembering as Global</string>
     <string name="bridge_note_private">This page is not in the config file, so agents cannot change it.</string>
@@ -78,4 +77,6 @@
     <string name="bridge_restart">Restart</string>
     <string name="bridge_restart_title">Restart antty?</string>
     <string name="bridge_restart_body">All sessions will end.</string>
+    <string name="bridge_source_connected">Connected</string>
+    <string name="bridge_no_source">No source available</string>
 </resources>

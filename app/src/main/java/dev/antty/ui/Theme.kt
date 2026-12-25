@@ -201,9 +201,6 @@ object Themes {
         text = c(0xE1E6FA), hint = c(0x8C95BE), toolText = c(0x9AA5CE),
     )
 
-    /** 「+」长按展开的选单底色在 night 上的值（打磨稿 01f）。 */
-    const val NIGHT_MENU_BG = 0xFF262B40.toInt()
-
     /**
      * 内置键盘的颜色。night 照设计稿；其他主题照同一个思路推：
      * - 深色：键帽是终端底往正文色里混一点（符号行混得更少），阴影是终端底压暗一半，
@@ -236,9 +233,6 @@ object Themes {
             )
         }
     }
-
-    /** 「+」长按展开的选单底色：面板色往正文里混一点，浮在顶栏上能分出来。 */
-    fun menuBg(t: Theme): Int = if (t == NIGHT) NIGHT_MENU_BG else blend(t.bar, t.text, if (t.dark) 0.03f else 0.05f)
 
     /** 两个颜色按 [t]（0..1，[b] 的比例）混合，结果不透明。 */
     fun blend(a: Int, b: Int, t: Float): Int {

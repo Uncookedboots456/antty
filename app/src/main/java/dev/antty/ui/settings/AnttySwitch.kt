@@ -90,7 +90,10 @@ internal class AnttySwitch(context: Context) : CompoundButton(context) {
         val dim = if (isEnabled) 1f else 0.4f
 
         // 轨道：关 → 开 在两种底色间过渡
-        fill.color = alpha(Themes.blend(Palette.FILL_2, Palette.ACCENT, p), dim)
+        fill.color = if (Palette.GLASS) {
+            // 玻璃上：关着是半透明的，开起来渐变成强调色
+            alpha((Themes.blend(Palette.TEXT, Palette.ACCENT, p) and 0xFFFFFF) or ((0x26 + (0xFF - 0x26) * p).toInt() shl 24), dim)
+        } else alpha(Themes.blend(Palette.FILL_2, Palette.ACCENT, p), dim)
         canvas.drawRoundRect(rect, r, r, fill)
 
         // 圆点：大小、位置、颜色跟着 p 走

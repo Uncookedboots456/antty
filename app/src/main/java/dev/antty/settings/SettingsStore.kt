@@ -9,6 +9,7 @@ import dev.antty.sandbox.ProotCommand
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
@@ -43,6 +44,13 @@ class SettingsStore(filesDir: File) {
     /** 导入的终端字体（.ttf / .otf）。 */
     val fontsDir = File(filesDir, "fonts")
     private val privateDir = File(filesDir, "private")
+    /** 终端背景图（只有一张），环境看不到。写的时候先写 [imageTmp] 再改名 */
+    val imageFile = File(privateDir, "terminal-image")
+    val imageTmp = File(privateDir, "terminal-image.tmp")
+    private val _imageVersion = MutableStateFlow(0)
+    /** 换了图、删了图就加一（设置本身可能没变） */
+    val imageVersion: StateFlow<Int> = _imageVersion.asStateFlow()
+    fun imageChanged() = _imageVersion.update { it + 1 }
     private val bridgeFile = File(privateDir, "bridge.json")
 
     private val _settings = MutableStateFlow(Settings())

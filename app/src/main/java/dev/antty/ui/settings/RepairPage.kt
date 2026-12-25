@@ -5,6 +5,7 @@ import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
 import android.widget.TextView
+import dev.antty.ui.BtnStyle
 import dev.antty.R
 import dev.antty.sandbox.EnvDoctor
 import dev.antty.sandbox.EnvDoctor.Fix

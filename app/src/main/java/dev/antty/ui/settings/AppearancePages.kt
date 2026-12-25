@@ -33,6 +33,7 @@ import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import dev.antty.ui.BtnStyle
 import dev.antty.R
 import dev.antty.settings.Settings
 import dev.antty.settings.SettingsStore
@@ -40,10 +41,13 @@ import dev.antty.ui.Fonts
 import dev.antty.ui.Icon
 import dev.antty.ui.Palette
 import dev.antty.ui.TerminalCursor
+import dev.antty.ui.TerminalImage
+import dev.antty.ui.TerminalImageDrawable
 import dev.antty.ui.Theme
 import dev.antty.ui.Themes
 import dev.antty.ui.dp
 import dev.antty.ui.rounded
+import dev.antty.ui.surface
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -150,8 +154,6 @@ private class PreviewCursorSpan(
     }
 }
 
-/** 换 OptCard 的 tag 用的 ID（控件 ID，不翻译）。 */
-private fun OptCard.withId(id: String) = OptCard(label, caption, selected, preview, todo, id, onClick)
 
 /** 色块：圆角 7，浅色主题上加一圈细边，免得白色、浅色和底色混在一起。 */
 private fun SettingsActivity.colorChip(c: Int, sizeDp: Int = 24): View = View(this).apply {
@@ -164,7 +166,7 @@ private fun SettingsActivity.colorChip(c: Int, sizeDp: Int = 24): View = View(th
 private fun <T> SettingsActivity.segmented(body: LinearLayout, label: String, tagLabel: String, tagNames: List<String>, options: List<Pair<String, T>>, selected: T, onPick: (T) -> Unit) {
     val bar = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
-        background = rounded(Palette.RAISED, 12f)
+        background = surface(12f)
         setPadding(dp(3), dp(3), dp(3), dp(3))
     }
     options.forEachIndexed { i, (name, v) ->
@@ -172,7 +174,8 @@ private fun <T> SettingsActivity.segmented(body: LinearLayout, label: String, ta
         bar.addView(text(name, 14f, if (on) Palette.TEXT else Palette.TEXT_DIM, weight = 500).apply {
             tag = "seg:$tagLabel:${tagNames[i]}"
             gravity = Gravity.CENTER
-            background = pressable(if (on) rounded(Palette.FILL_2, 9f) else null, 9f)
+            val r = dev.antty.ui.glassRadius(9f)
+            background = pressable(if (on) rounded(Palette.FILL_2, r) else null, r)
             isSelected = on
             contentDescription = if (on) getString(R.string.appearance_seg_cd_selected, label, name) else getString(R.string.appearance_seg_cd, label, name)
             setOnClickListener { if (!on) onPick(v) }
@@ -185,7 +188,45 @@ private fun <T> SettingsActivity.segmented(body: LinearLayout, label: String, ta
 
 internal fun SettingsActivity.buildAppearance(body: LinearLayout) {
     val s = store.settings.value
-    terminalPreview(body, maxSizeDp = PREVIEW_MAX_DP)
+    val preview = terminalPreview(body, maxSizeDp = PREVIEW_MAX_DP)
+
+    // 界面主题：主屏用什么材质，和下面的配色是两回事
+    section(body, getString(R.string.appearance_section_interface))
+    val ui = s.appearance.interfaceTheme
+    fun material(name: String, id: String, v: Settings.InterfaceTheme) =
+        OptCard(name, "", ui == v, { MiniPreview(it, MiniPreview.Look.Interface(v == Settings.InterfaceTheme.LIQUID_GLASS)) }, id) {
+            updateSettings { it.copy(appearance = it.appearance.copy(interfaceTheme = v)) }
+        }
+    // 两个都是名字，不翻译
+    optionCards(body, getString(R.string.appearance_section_interface), listOf(
+        material("Classic", "classic", Settings.InterfaceTheme.CLASSIC),
+        material("Liquid Glass", "liquid-glass", Settings.InterfaceTheme.LIQUID_GLASS),
+    ))
+    if (ui == Settings.InterfaceTheme.LIQUID_GLASS && s.terminal.engine != Settings.Engine.NEW) {
+        note(body, getString(R.string.appearance_note_glass_engine))
+    }
+
+    group(body, top = 12).let { g ->
+        addRow(g, toggleRow(getString(R.string.appearance_snow), getString(R.string.appearance_snow_sub), s.appearance.holidaySnow) { v ->
+            updateSettings { it.copy(appearance = it.appearance.copy(holidaySnow = v)) }
+        })
+        if (s.appearance.holidaySnow) addRow(g, toggleRow(getString(R.string.appearance_snow_stop), null, s.appearance.snowStopsOnInput) { v ->
+            updateSettings { it.copy(appearance = it.appearance.copy(snowStopsOnInput = v)) }
+        })
+    }
+    if (s.appearance.holidaySnow) {
+        fun flake(label: Int, id: String, v: Settings.SnowStyle) = OptCard(getString(label), "", s.appearance.snowStyle == v,
+            { dev.antty.ui.SnowView(it, v, preview = true) }, id) {
+            updateSettings { it.copy(appearance = it.appearance.copy(snowStyle = v)) }
+        }
+        optionCards(body, getString(R.string.appearance_snow_style), listOf(
+            flake(R.string.appearance_snow_flakes, "flakes", Settings.SnowStyle.FLAKES),
+            flake(R.string.appearance_snow_emoji, "emoji", Settings.SnowStyle.EMOJI),
+            flake(R.string.appearance_snow_ascii, "ascii", Settings.SnowStyle.ASCII),
+        ), top = 14, showLabel = true, tagKey = "snow_style")
+    }
+
+    imageSection(body, preview)
 
     // 主题：深色、浅色分两组，缩略图三列
     section(body, getString(R.string.appearance_section_theme))
@@ -198,7 +239,6 @@ internal fun SettingsActivity.buildAppearance(body: LinearLayout) {
         getString(R.string.appearance_light_n, lightCount) to false,
     ), dark) { themeTabDark = it; requestRender() }
     themeGrid(body, Themes.ALL.filter { it.dark == dark }, current)
-    group(body, top = 12).let { g -> addRow(g, row(getString(R.string.appearance_import_scheme), todo = true)) }
 
     section(body, getString(R.string.appearance_section_accent))
     val custom = s.appearance.accent == Settings.Accent.CUSTOM
@@ -234,21 +274,158 @@ internal fun SettingsActivity.buildAppearance(body: LinearLayout) {
         })
     }
 
-    section(body, getString(R.string.appearance_section_background))
-    fun bg(label: String, caption: String, kind: MiniPreview.Bg, todo: Boolean) =
-        OptCard(label, caption, !todo, { MiniPreview(it, MiniPreview.Look.Background(kind)) }, todo)
-    optionCards(body, getString(R.string.appearance_section_background), listOf(
-        bg(getString(R.string.appearance_bg_solid), getString(R.string.appearance_bg_solid_caption), MiniPreview.Bg.SOLID, todo = false).withId("solid"),
-        bg(getString(R.string.appearance_bg_image), getString(R.string.common_not_yet), MiniPreview.Bg.IMAGE, todo = true).withId("image"),
-        bg(getString(R.string.appearance_bg_transparent), getString(R.string.common_not_yet), MiniPreview.Bg.TRANSPARENT, todo = true).withId("transparent"),
-    ), tagKey = "background")
-    group(body, top = 12).let { g -> addRow(g, row(getString(R.string.appearance_opacity), todo = true)) }
-
     group(body, top = 24).let { g ->
         addRow(g, row(getString(R.string.appearance_open_config), subtitle = "~" + SettingsStore.ENV_CONFIG_PATH.removePrefix(dev.antty.sandbox.ProotCommand.HOME)) { openConfig() }.apply {
             // 说明是路径，用等宽字
             ((getChildAt(0) as LinearLayout).getChildAt(1) as TextView).apply { typeface = Fonts.mono(context); textSize = 12f }
         })
+    }
+}
+
+// ---------- 背景图 ----------
+
+private const val IMAGE_OPACITY_SAVE = "terminalImageOpacity"
+private const val IMAGE_BLUR_SAVE = "terminalImageBlur"
+
+private fun SettingsActivity.setImage(f: (Settings.TerminalImage) -> Settings.TerminalImage) =
+    updateSettings { it.copy(appearance = it.appearance.copy(terminalImage = f(it.appearance.terminalImage))) }
+
+/** 终端背景：主题底色 / 图片；用图时再选铺法、调不透明度和模糊。[preview] 是页顶的终端预览，跟着滑条变。 */
+private fun SettingsActivity.imageSection(body: LinearLayout, preview: TextView) {
+    val cfg = store.settings.value.appearance.terminalImage
+    val has = store.imageFile.isFile
+    val on = cfg.enabled && has
+    val radius = dp(8).toFloat()
+    // 所有画着图的预览：拖模糊滑条时一起换
+    val live = ArrayList<TerminalImageDrawable>()
+    fun picture(fit: Settings.ImageFit, r: Float, frame: (View, android.graphics.Rect, android.graphics.RectF) -> Unit = TerminalImageDrawable.LOCAL) =
+        TerminalImageDrawable(Palette.TERMINAL_BG, r, frame).also { it.fit = fit; it.percent = cfg.opacity; live += it }
+
+    section(body, getString(R.string.appearance_section_image))
+    optionCards(body, getString(R.string.appearance_section_image), listOf(
+        OptCard(getString(R.string.appearance_image_none), "", !on, { ImagePreview(it, null) }, "none") { setImage { c -> c.copy(enabled = false) } },
+        OptCard(getString(R.string.appearance_image_picture), "", on,
+            { c -> ImagePreview(c, if (has) picture(Settings.ImageFit.FILL, radius).apply { percent = 100 }.also { live -= it; imageThumb = it } else null, picture = true) }, "picture") {
+            if (has) setImage { c -> c.copy(enabled = true) } else pickImage()
+        },
+    ), tagKey = "terminal_image")
+
+    if (on) {
+        preview.background = picture(cfg.fit, dp(14).toFloat(), TerminalImageDrawable.WINDOW_SLICE)
+        fun fit(label: Int, id: String, v: Settings.ImageFit) = OptCard(getString(label), "", cfg.fit == v,
+            { c -> ImagePreview(c, picture(v, 0f).apply { percent = 100 }, phone = true) }, id) { setImage { it.copy(fit = v) } }
+        optionCards(body, getString(R.string.appearance_image_fit), listOf(
+            fit(R.string.appearance_fit_fill, "fill", Settings.ImageFit.FILL),
+            fit(R.string.appearance_fit_fit, "fit", Settings.ImageFit.FIT),
+            fit(R.string.appearance_fit_stretch, "stretch", Settings.ImageFit.STRETCH),
+        ), top = 14, showLabel = true, tagKey = "image_fit")
+        group(body, top = 12).let { g ->
+            addRow(g, sliderRow(getString(R.string.appearance_image_opacity), IMAGE_OPACITY_SAVE, 0, 100, cfg.opacity, { "$it%" },
+                live = { p -> (preview.background as? TerminalImageDrawable)?.percent = p }) { p -> setImage { it.copy(opacity = p) } })
+            addRow(g, sliderRow(getString(R.string.appearance_image_blur), IMAGE_BLUR_SAVE, 0, 100, cfg.blur,
+                { if (it == 0) getString(R.string.common_off) else "$it%" }, live = { p -> loadPreviewImage(p, live) }) { p -> setImage { it.copy(blur = p) } })
+            addRow(g, row(getString(R.string.appearance_image_replace), key = "row:image_replace") { pickImage() })
+            addRow(g, row(getString(R.string.appearance_image_delete), key = "row:image_delete") {
+                confirm(getString(R.string.appearance_image_delete_title), getString(R.string.appearance_image_delete_msg), getString(R.string.common_delete), danger = true) {
+                    setImage { it.copy(enabled = false) }
+                    store.imageFile.delete()
+                    store.imageChanged()
+                    requestRender()
+                }
+            })
+        }
+    }
+    if (has) loadPreviewImage(cfg.blur, live, imageThumb)
+}
+
+/** 后台读预览用的小图，读好了放进 [into]。拖滑条时一次只读一张，读完再看有没有更新的值。 */
+private fun SettingsActivity.loadPreviewImage(blur: Int, into: List<TerminalImageDrawable>, thumb: TerminalImageDrawable? = null) {
+    previewBlur = blur
+    if (previewJob?.isActive == true && thumb == null) return
+    val before = previewJob
+    previewJob = ui.launch {
+        before?.join()
+        if (thumb != null) thumb.image = withContext(Dispatchers.IO) { TerminalImage.load(store.imageFile, 0, TerminalImage.PREVIEW_SIDE) }?.bitmap
+        do {
+            val b = previewBlur
+            val img = withContext(Dispatchers.IO) { TerminalImage.load(store.imageFile, b, TerminalImage.PREVIEW_SIDE) }
+            into.forEach { it.image = img?.bitmap }
+        } while (b != previewBlur)
+    }
+}
+
+/** 选图：Android 13+ 用系统的照片选择器（不用申请权限），更老的用文件选择器。 */
+private fun SettingsActivity.pickImage() {
+    val file = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*")
+    val intent = if (android.os.Build.VERSION.SDK_INT >= 33) Intent(android.provider.MediaStore.ACTION_PICK_IMAGES).setType("image/*") else file
+    @Suppress("DEPRECATION")
+    runCatching { startActivityForResult(intent, pickImageRequest) }
+        .recoverCatching { startActivityForResult(file, pickImageRequest) }
+        .onFailure { toast(getString(R.string.appearance_no_picker)) }
+}
+
+internal fun SettingsActivity.importImage(uri: Uri) {
+    ui.launch {
+        val ok = withContext(Dispatchers.IO) { runCatching { TerminalImage.import(contentResolver, uri, store.imageTmp, store.imageFile) } }
+        if (ok.isFailure) return@launch toast(getString(R.string.appearance_image_failed))
+        store.imageChanged()
+        setImage { it.copy(enabled = true) }
+        requestRender()
+    }
+}
+
+/**
+ * 背景卡片里的预览。[phone]：中间画一个和窗口同样长宽比的小屏幕，看得出裁切、留边、变形；
+ * 否则整块就是 [image]（[picture] 而还没有图时画一个图片符号），没有就是终端底色。上面都有几行示意字。
+ */
+private class ImagePreview(context: Context, private val image: TerminalImageDrawable?, private val phone: Boolean = false, private val picture: Boolean = false) : View(context) {
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    init {
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        image?.callback = this
+    }
+
+    override fun verifyDrawable(who: android.graphics.drawable.Drawable) = who === image || super.verifyDrawable(who)
+
+    override fun onDraw(canvas: Canvas) {
+        val d = resources.displayMetrics.density
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val r = android.graphics.RectF(0f, 0f, w, h)
+        if (phone) {
+            val ratio = (rootView.width.toFloat() / rootView.height.coerceAtLeast(1)).coerceIn(0.4f, 2f)
+            val pw = minOf(h * ratio, w)
+            r.set((w - pw) / 2, (h - pw / ratio) / 2, (w + pw) / 2, (h + pw / ratio) / 2)
+        }
+        if (image != null) {
+            image.setBounds(r.left.toInt(), r.top.toInt(), r.right.toInt(), r.bottom.toInt())
+            image.draw(canvas)
+        } else {
+            fill.color = Palette.TERMINAL_BG
+            canvas.drawRoundRect(r, 8 * d, 8 * d, fill)
+        }
+        if (picture && image == null) {
+            // 一座山一个太阳
+            fill.color = Palette.TEXT_DIM
+            val s = minOf(w, h) * 0.5f
+            val x = (w - s) / 2
+            val y = (h - s) / 2
+            canvas.drawCircle(x + s * 0.28f, y + s * 0.25f, s * 0.11f, fill)
+            canvas.drawPath(android.graphics.Path().apply {
+                moveTo(x, y + s * 0.92f); lineTo(x + s * 0.34f, y + s * 0.5f); lineTo(x + s * 0.5f, y + s * 0.68f)
+                lineTo(x + s * 0.72f, y + s * 0.36f); lineTo(x + s, y + s * 0.92f); close()
+            }, fill)
+            return
+        }
+        if (picture || phone) return
+        val m = 10 * d
+        val lh = 3 * d
+        fill.color = (Palette.TERMINAL_FG and 0xFFFFFF) or (0x99 shl 24)
+        for ((i, len) in floatArrayOf(0.45f, 0.7f, 0.3f).withIndex()) {
+            val y = h / 2 + (i - 1) * 9 * d - lh / 2
+            canvas.drawRoundRect(m, y, m + (w - 2 * m) * len, y + lh, lh / 2, lh / 2, fill)
+        }
     }
 }
 
@@ -275,7 +452,8 @@ private fun SettingsActivity.themeGrid(body: LinearLayout, themes: List<Theme>, 
                 // 选中：缩略图外面隔 2dp 一圈 2dp 强调色（10 + 2 + 2 = 14 同心）
                 // 注意：background 含 InsetDrawable 会覆写 padding，必须先设 background 再设 setPadding(4dp)
                 addView(FrameLayout(context).apply {
-                    if (on) background = LayerDrawable(arrayOf(rounded(Palette.ACCENT_FG, 14f), InsetDrawable(rounded(Palette.SCREEN, 12f), dp(2))))
+                    if (on) background = if (Palette.GLASS) rounded(0, 14f, Palette.ACCENT_FG, strokeDp = 2f)
+                        else LayerDrawable(arrayOf(rounded(Palette.ACCENT_FG, 14f), InsetDrawable(rounded(Palette.SCREEN, 12f), dp(2))))
                     setPadding(dp(4), dp(4), dp(4), dp(4))
                     addView(ThemeShot(context, t), FrameLayout.LayoutParams(MATCH, shotH))
                 }, lp())

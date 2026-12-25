@@ -1,5 +1,6 @@
 package dev.antty.ui
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Canvas
@@ -8,6 +9,7 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
 import android.graphics.drawable.RippleDrawable
 import android.os.Build
 import android.os.Bundle
@@ -25,7 +27,8 @@ import dev.antty.R
  * 会话标签（界面 v1.0，画布 01 / 01c）：高 36、圆角 10，终端图标 + 名字（14sp / 500）。
  *
  * - 当前标签：FILL 底、正文色；其他标签透明底、次要文字色。
- * - 运行中（最近 [RUNNING_MS] 内有输出）：图标变强调色，图标里的光标一闪一灭（1 秒一周期）。
+ * - 图标是 [StrokeIcon]：运行中（最近 [RUNNING_MS] 内有输出）光标那一笔反复写出来；这个会话有请求等批准时变成 `!`，
+ *   一段光沿着框走；批准 / 拒绝后闪一下 `✓` / `×`（[flash]）；新开的会话从 `+` 变成 `>_`。
  *   动画由主屏按帧统一驱动（[tick]），这里只按时间算出当前的样子；主屏看不见时不驱动。
  * - 平时没有 ×（手机上容易误触）。长按：标签向右伸长，右端长出一块 ×（FILL_2 底）。× 块和标签一样高、
  *   圆角一样（10），贴住标签右端：右边两个角和标签的角重合，中间没有缝。伸长时 × 块从 0 宽长到 36，
@@ -39,6 +42,8 @@ class SessionTab(
     val name: String,
     private val onSelect: () -> Unit,
     private val onClose: () -> Unit,
+    /** 放在玻璃胶囊里（界面主题 Liquid Glass）：当前标签是半透明的滑块，圆角和胶囊同心。 */
+    private val glass: Boolean = false,
 ) : LinearLayout(context) {
 
     var active: Boolean = false
@@ -52,13 +57,21 @@ class SessionTab(
     private var lastOutput = 0L
     private var runningSince = 0L
 
+    /** 这个会话有请求在等批准（主屏按待批准列表设置）。 */
+    var waiting: Boolean = false
+        set(v) { if (field != v) { field = v; updateIcon(); updateDescription() } }
+
+    /** 批准结果闪到什么时候（uptimeMillis）。 */
+    private var flashing = false
+    private val endFlash = Runnable { flashing = false; updateIcon() }
+
     /** × 露出的程度，0 收起，1 完全露出。 */
     private var reveal = 0f
     private val revealSpring = UiSpring { setReveal(it) }
     val revealed: Boolean get() = reveal > 0f && revealTarget
     private var revealTarget = false
 
-    private val icon = Icon(Icon.Kind.TERMINAL, Palette.TEXT_DIM, dp(18))
+    private val icon = StrokeIcon(StrokeIcon.Shape.TERMINAL, Palette.TEXT_DIM, dp(20))
     private val label = TextView(context)
     private val closeClip = FrameLayout(context)
     val closeButton = ImageButton(context)
@@ -75,9 +88,11 @@ class SessionTab(
     private val gap = dp(8)
     /** 名字和 × 块之间。 */
     private val closeGap = dp(10)
-    /** × 块的宽 = 标签高（36），高跟着标签走。 */
+    /** 标签看上去高 36，能点到的范围上下各多 6（共 48）：底色、水波纹、裁剪都往里收这么多。 */
+    private val vInset = dp((TOUCH_DP - FACE_DP) / 2)
+    /** × 块的宽 = 标签看上去的高（36），高跟着标签走。 */
     private val closeSize = dp(36)
-    private val corner = dp(10).toFloat()
+    private val corner = dp(if (glass) FACE_DP / 2 else 10).toFloat()
 
     private val autoCollapse = Runnable { autoCollapse() }
 
@@ -85,17 +100,17 @@ class SessionTab(
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         setWillNotDraw(false)
-        minimumHeight = dp(36)
+        minimumHeight = dp(TOUCH_DP)
         // 按下 / 方向键焦点的反馈：圆角 10 的水波纹
         foreground = RippleDrawable(
             ColorStateList.valueOf(Palette.RIPPLE), null,
-            GradientDrawable().apply { setColor(Color.WHITE); cornerRadius = corner },
+            InsetDrawable(GradientDrawable().apply { setColor(Color.WHITE); cornerRadius = corner }, 0, vInset, 0, vInset),
         )
         addView(ImageView(context).apply {
             setImageDrawable(icon)
             scaleType = ImageView.ScaleType.CENTER
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-        }, LayoutParams(dp(18), dp(18)))
+        }, LayoutParams(dp(20), dp(20)))
         addView(label.apply {
             text = name
             textSize = 14f
@@ -110,7 +125,7 @@ class SessionTab(
             scaleType = ImageView.ScaleType.CENTER
             background = RippleDrawable(
                 ColorStateList.valueOf(Palette.RIPPLE),
-                GradientDrawable().apply { setColor(Palette.FILL_2); cornerRadius = corner }, null,
+                InsetDrawable(GradientDrawable().apply { setColor(Palette.FILL_2); cornerRadius = corner }, 0, vInset, 0, vInset), null,
             )
             contentDescription = context.getString(R.string.main_tab_close_desc, name)
             setOnClickListener { collapse(animate = false); onClose() }
@@ -148,7 +163,7 @@ class SessionTab(
     // ---------- 状态 ----------
 
     private fun applyState() {
-        icon.color = iconColor()
+        icon.color = if (active) Palette.TEXT else Palette.TEXT_DIM
         label.setTextColor(if (active) Palette.TEXT else Palette.TEXT_DIM)
         label.typeface = UiType.MEDIUM
         isSelected = active
@@ -157,11 +172,29 @@ class SessionTab(
         invalidate()
     }
 
-    /** 运行中是强调色（信号），否则跟着文字色。 */
-    private fun iconColor(): Int = when {
-        running -> Palette.ACCENT_FG
-        active -> Palette.TEXT
-        else -> Palette.TEXT_DIM
+    private fun updateIcon() {
+        if (flashing) return
+        icon.setState(when {
+            waiting -> StrokeIcon.State.WAITING
+            running -> StrokeIcon.State.RUNNING
+            else -> StrokeIcon.State.IDLE
+        })
+        if (!waiting && !running) icon.loopMs = -1
+    }
+
+    /** 新开的会话：图标从顶栏的 `+` 变成 `>_`。 */
+    fun bornFromPlus() {
+        icon.setState(StrokeIcon.State.NEW, animate = false)
+        flashing = true
+        postDelayed(endFlash, BORN_MS)
+    }
+
+    /** 用户批准 / 拒绝了这个会话的请求：闪一下结果再回到平时的样子。 */
+    fun flash(allowed: Boolean) {
+        removeCallbacks(endFlash)
+        flashing = true
+        icon.setState(if (allowed) StrokeIcon.State.DONE else StrokeIcon.State.OFF)
+        postDelayed(endFlash, FLASH_MS)
     }
 
     private fun updateDescription() {
@@ -169,6 +202,7 @@ class SessionTab(
             append(context.getString(R.string.main_tab_desc, name))
             if (active) append(context.getString(R.string.main_list_sep)).append(context.getString(R.string.main_tab_current))
             if (running) append(context.getString(R.string.main_list_sep)).append(context.getString(R.string.main_tab_running))
+            if (waiting) append(context.getString(R.string.main_list_sep)).append(context.getString(R.string.main_tab_waiting))
         }
     }
 
@@ -183,29 +217,24 @@ class SessionTab(
         if (running) return false
         running = true
         runningSince = now
-        icon.color = iconColor()
+        updateIcon()
         updateDescription()
         return true
     }
 
     /**
-     * 每帧调一次：按时间算光标闪烁和流光位置；超过 [RUNNING_MS] 没输出就停下。
-     * 返回是否还在运行中（还要下一帧）。
+     * 每帧调一次：给图标的循环动画喂时间；超过 [RUNNING_MS] 没输出就停下。系统关了动画时只画静止的样子。
+     * 返回是否还要下一帧。
      */
     fun tick(now: Long): Boolean {
-        if (!running) return false
-        if (now - lastOutput >= RUNNING_MS) {
+        if (running && now - lastOutput >= RUNNING_MS) {
             running = false
-            icon.cursorAlpha = 255
-            icon.color = iconColor()
+            updateIcon()
             updateDescription()
-            invalidate()
-            return false
         }
-        val t = now - runningSince
-        // CSS 的 steps(1)、50% 处不透明度 0：前半秒亮，后半秒灭
-        icon.cursorAlpha = if (t % BLINK_MS < BLINK_MS / 2) 255 else 0
-        invalidate()
+        if (!running && !waiting) return false
+        // 等待可能长达几分钟：循环动画约 30 帧就够，不跟着 120 Hz 重画
+        icon.loopMs = if (ValueAnimator.areAnimatorsEnabled()) (now - runningSince) / LOOP_STEP_MS * LOOP_STEP_MS else -1
         return true
     }
 
@@ -272,6 +301,10 @@ class SessionTab(
 
     override fun onDetachedFromWindow() {
         removeCallbacks(autoCollapse)
+        removeCallbacks(endFlash)
+        flashing = false
+        updateIcon()
+        icon.settle()
         // 自动收回的计时没了，不能停在露出的样子：直接收起
         revealTarget = false
         revealSpring.snapTo(0f)
@@ -282,14 +315,14 @@ class SessionTab(
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        rect.set(0f, 0f, w.toFloat(), h.toFloat())
+        rect.set(0f, vInset.toFloat(), w.toFloat(), (h - vInset).toFloat())
         clip.reset()
         clip.addRoundRect(rect, corner, corner, Path.Direction.CW)
     }
 
     override fun onDraw(canvas: Canvas) {
         if (active || reveal > 0f) {
-            fillPaint.color = Palette.FILL
+            fillPaint.color = if (glass) Palette.GLASS_FILL else Palette.FILL
             canvas.drawRoundRect(rect, corner, corner, fillPaint)
         }
         super.onDraw(canvas)
@@ -306,10 +339,15 @@ class SessionTab(
     private fun dp(v: Float) = context.dp(v)
 
     companion object {
+        /** 能点到的高和看上去的高（dp）。 */
+        const val TOUCH_DP = 48
+        const val FACE_DP = 36
         /** 多久没输出就不算「运行中」。 */
         const val RUNNING_MS = 2000L
-        /** 光标闪烁一个周期（亮半秒、灭半秒）。 */
-        const val BLINK_MS = 1000L
+        /** 批准结果停多久；`+` 停多久再变成 `>_`。 */
+        private const val FLASH_MS = 1100L
+        private const val BORN_MS = 160L
+        private const val LOOP_STEP_MS = 33L
         /** 露出 × 后多久自动收回。 */
         const val REVEAL_MS = 4000L
         /** 露出 / 收回的弹簧固有频率（见 [UiSpring]），和「+」选单的展开 / 收起一致。 */

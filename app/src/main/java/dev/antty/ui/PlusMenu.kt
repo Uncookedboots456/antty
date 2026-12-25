@@ -52,6 +52,10 @@ class PlusMenu(
     private val onSshHost: (String) -> Unit,
     /** 「SSH 主机」：打开设置里的主机与密钥 */
     private val onSsh: () -> Unit,
+    /** 加号右边离窗口多远（dp），和顶栏里的空位对上。 */
+    private val end: Int = END,
+    /** 没展开时的圆角（dp）。 */
+    private val smallRadius: Int = 12,
 ) : FrameLayout(context) {
 
     private enum class Phase { IDLE, PRESS, OPEN }
@@ -66,6 +70,11 @@ class PlusMenu(
     /** 选项多了放不下时能滚。 */
     private val scroller = android.widget.ScrollView(context)
     private var firstItem: View? = null
+
+    /** 底下有渲染器画的玻璃：选单自己不画底，位置由 [glassBox] 告诉主屏 */
+    var onGlass = false
+        set(v) { if (field != v) { field = v; render() } }
+    private val bigRadius = if (Palette.GLASS) 22 else 16
 
     private var boxW = dp(BOX_W)
     private var boxH = dp(BOX_PAD + ITEM_H * 2)
@@ -93,7 +102,7 @@ class PlusMenu(
                     val boxH = this@PlusMenu.boxH
                     val w = lerp(small, boxW, morph)
                     val h = lerp(small, boxH, morph)
-                    val r = lerp(dp(12).toFloat(), dp(16).toFloat(), morph)
+                    val r = lerp(dp(smallRadius).toFloat(), dp(bigRadius).toFloat(), morph)
                     outline.setRoundRect(boxW - w, 0, boxW, h, r)
                 }
             }
@@ -120,7 +129,7 @@ class PlusMenu(
             marginStart = dp(ITEM_INSET)
             marginEnd = dp(ITEM_INSET)
         })
-        addView(box, LayoutParams(boxW, boxH, Gravity.TOP or Gravity.END).apply { topMargin = dp(TOP); marginEnd = dp(END) })
+        addView(box, LayoutParams(boxW, boxH, Gravity.TOP or Gravity.END).apply { topMargin = dp(TOP); marginEnd = dp(end) })
 
         plus.apply {
             setImageDrawable(plusIcon)
@@ -128,13 +137,13 @@ class PlusMenu(
             // 方向键焦点的反馈（手指按下的反馈是下面那个圆，不走水波纹：触摸由 onPlusTouch 自己处理）
             background = RippleDrawable(
                 ColorStateList.valueOf(Palette.RIPPLE), null,
-                GradientDrawable().apply { setColor(Color.WHITE); cornerRadius = dp(12).toFloat() },
+                GradientDrawable().apply { setColor(Color.WHITE); cornerRadius = dp(smallRadius).toFloat() },
             )
             // 选单有阴影（elevation），加号要画在它上面，自己不要阴影
             outlineProvider = null
             translationZ = dp(12).toFloat()
             contentDescription = context.getString(R.string.main_new_session)
-            setOnClickListener { if (isOpen) collapse() else onNew(null) }
+            setOnClickListener { if (isOpen) collapse() else { plusIcon.play(); onNew(null) } }
             setOnLongClickListener { if (!isOpen) open(fromTouch = false); true }
             setOnTouchListener { _, e -> onPlusTouch(e) }
             accessibilityDelegate = object : AccessibilityDelegate() {
@@ -150,7 +159,7 @@ class PlusMenu(
                 }
             }
         }
-        addView(plus, LayoutParams(small, small, Gravity.TOP or Gravity.END).apply { topMargin = dp(TOP); marginEnd = dp(END) })
+        addView(plus, LayoutParams(small, small, Gravity.TOP or Gravity.END).apply { topMargin = dp(TOP); marginEnd = dp(end) })
     }
 
     // ---------- 触摸 ----------
@@ -271,6 +280,8 @@ class PlusMenu(
         pressSpring.animateTo(1f, PRESS_OMEGA)
         morphSpring.animateTo(1f, OPEN_OMEGA)
         render()
+        // 选项的图标跟着展开依次动一下
+        for (i in 0 until items.childCount) (items.getChildAt(i).tag as? Icon)?.play(120L + i * 60L)
         plus.contentDescription = context.getString(R.string.main_collapse_menu)
         if (!fromTouch) post {
             val first = firstItem ?: return@post
@@ -301,6 +312,17 @@ class PlusMenu(
      * - 宽、高、圆角、底色、阴影、加号转角都只看形变进度，所以转和展开同速、同时停；
      * - 选项在形变走过 45% 之后才淡入，收起时最先消失。
      */
+    /** 选单这一刻的位置（相对自己）、圆角写进 [out]，返回不透明度；没展开时返回 0 */
+    fun glassBox(out: android.graphics.RectF): Float {
+        if (box.visibility != VISIBLE || morph <= 0.01f) return 0f
+        val s = box.scaleX
+        val px = box.left + box.pivotX
+        val py = box.top + box.pivotY
+        val l = box.left + boxW - lerp(small, boxW, morph)
+        out.set(px + (l - px) * s, py + (box.top - py) * s, px + (box.right - px) * s, py + (box.top + lerp(small, boxH, morph) - py) * s)
+        return (morph * 3f).coerceIn(0f, 1f)
+    }
+
     private fun render() {
         val shown = maxOf(press, morph)
         box.visibility = if (shown > 0.001f) VISIBLE else INVISIBLE
@@ -308,8 +330,13 @@ class PlusMenu(
         val s = 0.6f + 0.4f * shown
         box.scaleX = s
         box.scaleY = s
-        box.setBackgroundColor(Themes.blend(Palette.accentTint(Palette.SCREEN), Palette.OVERLAY, morph))
-        box.elevation = dp(8) * morph
+        // 按下：强调色淡底；展开：浮层底色。有玻璃时展开后完全让给玻璃
+        val pressed = Themes.blend(Palette.SCREEN, Palette.ACCENT, if (Palette.DARK) 0.16f else 0.2f)
+        box.setBackgroundColor(when {
+            onGlass -> (Palette.ACCENT and 0xFFFFFF) or ((0x33 * (1 - morph).coerceIn(0f, 1f)).toInt() shl 24)
+            else -> Themes.blend(pressed, Palette.OVERLAY, morph)
+        })
+        box.elevation = if (onGlass) 0f else dp(8) * morph
         box.invalidateOutline()
         val itemsAlpha = ((morph - 0.45f) / 0.55f).coerceIn(0f, 1f)
         items.alpha = itemsAlpha
@@ -324,7 +351,7 @@ class PlusMenu(
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         // 极窄小窗下收缩选单宽度，避免左缘顶出窗口
-        val nextW = dp(BOX_W).coerceAtMost((w - dp(END + 12)).coerceAtLeast(dp(180)))
+        val nextW = dp(BOX_W).coerceAtMost((w - dp(end + 12)).coerceAtLeast(dp(180)))
         if (nextW != boxW && w > 0) {
             boxW = nextW
             box.layoutParams = (box.layoutParams as LayoutParams).apply { width = boxW }
@@ -341,13 +368,15 @@ class PlusMenu(
             setPadding(dp(8), 0, dp(10), 0)
             background = RippleDrawable(
                 ColorStateList.valueOf(Palette.RIPPLE), null,
-                GradientDrawable().apply { setColor(Color.WHITE); cornerRadius = dp(10).toFloat() },
+                GradientDrawable().apply { setColor(Color.WHITE); cornerRadius = dp(bigRadius - ITEM_INSET).toFloat() },
             )
             isFocusable = true
             contentDescription = if (todo) context.getString(R.string.main_item_not_yet_desc, text) else text
             setOnClickListener { onClick() }
+            val icon = Icon(kind, if (todo) Palette.TEXT_DIM else if (accent) Palette.ACCENT_FG else Palette.TEXT_DIM, dp(18), 1.75f)
+            tag = icon
             addView(ImageView(context).apply {
-                setImageDrawable(Icon(kind, if (todo) Palette.TEXT_DIM else if (accent) Palette.ACCENT_FG else Palette.TEXT_DIM, dp(18), 1.75f))
+                setImageDrawable(icon)
                 scaleType = ImageView.ScaleType.CENTER
                 background = context.rounded(if (accent && !todo) Palette.accentTint(Palette.OVERLAY) else Palette.FILL, 9f)
                 if (todo) alpha = 0.5f

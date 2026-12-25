@@ -1,13 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="session_fnrow">Function row</string>
-    <string name="session_customize_soon">Customize: not yet</string>
-    <string name="session_fnrow_desc">Function row: ESC, CTRL, ALT, HOME, END, arrow keys. Customize: not yet</string>
-    <string name="session_customize_fnrow">Customize function row</string>
+    <string name="session_fnrow_desc">Function row: ESC, CTRL, ALT, HOME, END, arrow keys</string>
     <string name="session_layout">Layout</string>
     <string name="session_layout_title">Keyboard layout</string>
     <string name="session_layout_coding">Coding</string>
-    <string name="session_layout_compact">Compact</string>
     <string name="session_layout_physical">Physical keyboard</string>
     <string name="session_behavior">Behavior</string>
     <string name="session_block_ime">Block system input method</string>
@@ -23,11 +20,6 @@
     <string name="session_right_alt">Right Alt as AltGr</string>
     <string name="session_back_esc">Back key as Esc</string>
     <string name="session_tablet_shortcuts">Tablet shortcuts</string>
-    <string name="session_rime">Text layer · librime</string>
-    <string name="session_rime_scheme">Input scheme</string>
-    <string name="session_rime_candidates">Candidate position</string>
-    <string name="session_rime_clipboard">Clipboard preview</string>
-    <string name="session_rime_note">For Chinese, use Quick insert on the main screen for now.</string>
     <string name="session_caps_none">Unchanged</string>
     <string name="session_meta_super">Pass through Super</string>
     <string name="session_meta_alt">Map to Alt</string>
@@ -43,12 +35,9 @@
     <string name="session_exit_other">The command\'s own exit code</string>
     <string name="session_exit_desc">Exit code %1$s: %2$s</string>
     <string name="session_daemon_none">No sessions running</string>
-    <string name="session_daemon_manage_soon">Manage: not yet</string>
-    <string name="session_daemon_manage">Manage sessions</string>
     <string name="session_keep_restore">Keep and restore</string>
     <string name="session_keep_running">Keep running after closing the app</string>
     <string name="session_restore_sessions">Restore sessions after reboot</string>
-    <string name="session_restore_agent">Resume agent conversation</string>
     <string name="session_sharing">Sharing</string>
     <string name="session_browser_access">Connect from a computer browser</string>
     <string name="session_automation">Automation and CLI</string>
@@ -65,8 +54,6 @@
     <string name="session_env_reset_title">Reset %1$s?</string>
     <string name="session_env_reset_msg">Its sessions are closed and the system is rebuilt from the built-in image. /root is kept; packages installed with apt need to be reinstalled (list in ~/antty-upgraded-packages.txt).</string>
     <string name="session_env_reset_action">Reset</string>
-    <string name="session_plugins">Plugins</string>
-    <string name="session_vm_avf">Virtual machine (AVF)</string>
     <plurals name="session_daemon_running">
         <item quantity="one">%d session running</item>
         <item quantity="other">%d sessions running</item>
@@ -85,4 +72,5 @@
     <string name="session_ime_radius">Corner radius</string>
     <string name="session_ime_square">Square</string>
     <string name="session_ime_round">Round</string>
+    <string name="session_cli_adb">Run on Android as shell, after approval</string>
 </resources>

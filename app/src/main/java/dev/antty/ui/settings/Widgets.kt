@@ -1,5 +1,8 @@
 package dev.antty.ui.settings
 
+import dev.antty.ui.BtnStyle
+import dev.antty.ui.styledButton
+import dev.antty.ui.checkboxDrawable
 import dev.antty.R
 import android.app.Dialog
 import android.content.Context
@@ -36,6 +39,9 @@ import dev.antty.ui.Themes
 import dev.antty.ui.UiType
 import dev.antty.ui.dp
 import dev.antty.ui.rounded
+import dev.antty.ui.surface
+import dev.antty.ui.GlassTileDrawable
+import dev.antty.ui.glassPanel
 
 /*
  * 设置页的小部件（界面 v1.0，画布「antty 界面重设计」的「00 设计规范」）：
@@ -121,7 +127,7 @@ internal fun SettingsActivity.note(body: LinearLayout, value: CharSequence, top:
 /** 圆角分组：RAISED 底、圆角 14、没有边框。往里加行用 [addRow]。 */
 internal fun SettingsActivity.group(body: LinearLayout, top: Int = 0): LinearLayout {
     val g = column().apply {
-        background = rounded(Palette.RAISED, 14f)
+        background = surface(14f)
         clipToOutline = true
     }
     body.addView(g, lp(top = dp(top)))
@@ -131,12 +137,29 @@ internal fun SettingsActivity.group(body: LinearLayout, top: Int = 0): LinearLay
 /** 一行：记下有没有图标，分隔线从图标后面开始。 */
 internal class RowLayout(context: Context) : LinearLayout(context) {
     var hasIcon = false
+    var titleView: TextView? = null
+    var valueView: TextView? = null
+
+    /** 数值太长会把标题挤得从单词中间断开（英文、大字号）：先让数值缩短，标题里最长的词总要放得下。 */
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        val t = titleView ?: return
+        val v = valueView ?: return
+        val word = t.text.split(' ').maxOf { t.paint.measureText(it) }.toInt() + 1
+        val lack = word - t.measuredWidth
+        if (lack <= 0 || v.measuredWidth <= lack) return
+        v.maxWidth = v.measuredWidth - lack
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
 }
 
-/** 行之间自动加 1dp 的细线：有图标的行从图标后面开始（62dp），没有图标的从文字开始（16dp）。 */
+/** 图标格多大：Classic 32dp 方块，Liquid Glass 38dp 圆片 */
+private val TILE get() = if (Palette.GLASS) 38 else 32
+
+/** 行之间自动加 1dp 的细线：有图标的行从图标后面开始，没有图标的从文字开始（16dp）。 */
 internal fun SettingsActivity.addRow(group: LinearLayout, row: View) {
     if (group.childCount > 0) {
-        val inset = if ((row as? RowLayout)?.hasIcon == true) dp(62) else dp(16)
+        val inset = if ((row as? RowLayout)?.hasIcon == true) dp(16 + TILE + 14) else dp(16)
         group.addView(View(this).apply { setBackgroundColor(Palette.FILL) }, lp(height = dp(1), start = inset))
     }
     group.addView(row, lp())
@@ -148,22 +171,22 @@ internal fun SettingsActivity.pressable(base: Drawable?, radiusDp: Float = 0f): 
     return RippleDrawable(ColorStateList.valueOf(Palette.RIPPLE), base, mask)
 }
 
-/** 图标格：32dp、圆角 9，FILL 底、次要文字色的图标；强调色、危险色是对应的淡底。[todo] 半透明。 */
+/** 图标格：32dp、圆角 9，FILL 底、次要文字色的图标；强调色、危险色是对应的淡底。Liquid Glass 是 38dp 的小圆玻璃片。[todo] 半透明。 */
 internal fun SettingsActivity.iconTile(kind: Icon.Kind, todo: Boolean = false, tone: Tone = Tone.NEUTRAL): View = ImageView(this).apply {
     val (bg, fg) = when (tone) {
-        Tone.NEUTRAL -> Palette.FILL to Palette.TEXT_DIM
+        Tone.NEUTRAL -> Palette.FILL to if (Palette.GLASS) Palette.TEXT else Palette.TEXT_DIM
         Tone.ACCENT -> Palette.accentTint() to Palette.ACCENT_FG
         Tone.DANGER -> Palette.dangerTint() to Palette.DANGER
     }
     setImageDrawable(Icon(kind, fg, dp(18), strokeWidth = 1.75f))
     scaleType = ImageView.ScaleType.CENTER
-    background = rounded(bg, 9f)
+    background = if (Palette.GLASS) GlassTileDrawable(resources.displayMetrics.density) else rounded(bg, 9f)
     if (todo) alpha = 0.5f
     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
 }
 
 internal fun SettingsActivity.chevron(): View = ImageView(this).apply {
-    setImageDrawable(Icon(Icon.Kind.CHEVRON_RIGHT, Palette.TEXT_3, dp(18)))
+    setImageDrawable(Icon(Icon.Kind.CHEVRON_RIGHT, Palette.TEXT_3, dp(18), strokeWidth = 1.75f))
     scaleType = ImageView.ScaleType.CENTER
     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
 }
@@ -186,9 +209,6 @@ internal fun SettingsActivity.tag(value: String, tone: Tone = Tone.NEUTRAL): Tex
 
 /** 「还没做」：灰色小字，不加框。 */
 internal fun SettingsActivity.soon(label: String = getString(R.string.common_not_yet)): TextView = text(label, 12f, Palette.TEXT_3, weight = 500).apply { maxLines = 1 }
-
-/** 旧名字，等于 [soon]。 */
-internal fun SettingsActivity.todoTag(): TextView = soon()
 
 /**
  * 一行设置（最低 56dp，左右 16）。
@@ -219,10 +239,10 @@ internal fun SettingsActivity.row(
     setPadding(dp(16), dp(10), dp(16), dp(10))
     if (icon != null) {
         hasIcon = true
-        addView(iconTile(icon, todo, iconTone), lp(dp(32), dp(32), end = dp(14)))
+        addView(iconTile(icon, todo, iconTone), lp(dp(TILE), dp(TILE), end = dp(14)))
     }
     val texts = column()
-    texts.addView(text(title, if (titleMono) 14f else 16f, if (todo) Palette.TEXT_3 else Palette.TEXT, mono = titleMono, weight = titleWeight))
+    texts.addView(text(title, if (titleMono) 14f else 16f, if (todo) Palette.TEXT_3 else Palette.TEXT, mono = titleMono, weight = titleWeight).also { titleView = it })
     if (subtitle != null) texts.addView(text(subtitle, 13f, Palette.TEXT_DIM).apply { setLineSpacing(0f, 1.15f) }, lp(top = dp(2)))
     addView(texts, lp(0, WRAP, 1f))
     // 数值最多占内容列宽的四成多（随单栏限宽同步），放不下就在中间省略
@@ -231,7 +251,7 @@ internal fun SettingsActivity.row(
         ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
         maxWidth = dp(metrics.rowValueMaxWidthDp)
         fontFeatureSettings = "tnum"
-    }, lp(WRAP, WRAP, start = dp(12)))
+    }.also { valueView = it }, lp(WRAP, WRAP, start = dp(12)))
     when {
         todo -> addView(soon(), lp(WRAP, WRAP, start = dp(12)))
         trailing != null -> addView(trailing, lp(WRAP, WRAP, start = dp(12)))
@@ -297,30 +317,9 @@ internal fun SettingsActivity.toggleRow(
     }
 }
 
-internal enum class BtnStyle { TONAL, PRIMARY, GHOST, DANGER, DANGER_SOFT }
-
-/** 按钮：44dp 高、圆角 12，没有边框。主要 = 强调色实底（一屏最多一个），次要 = FILL_2，文字按钮 = 强调色字。 */
-internal fun SettingsActivity.button(label: CharSequence, style: BtnStyle = BtnStyle.TONAL, sizeSp: Float = 15f, onClick: () -> Unit): TextView {
-    val (bg, fg) = when (style) {
-        BtnStyle.PRIMARY -> Palette.PRIMARY to Palette.ON_PRIMARY
-        BtnStyle.TONAL -> Palette.FILL_2 to Palette.TEXT
-        BtnStyle.GHOST -> null to Palette.ACCENT_FG
-        BtnStyle.DANGER -> Palette.DANGER to Palette.ON_DANGER
-        BtnStyle.DANGER_SOFT -> Palette.dangerTint() to Palette.DANGER
-    }
-    val strong = style == BtnStyle.PRIMARY || style == BtnStyle.DANGER
-    return text(label, sizeSp, fg, weight = if (strong) 600 else 500).apply {
-        tag = "btn:$label"
-        gravity = Gravity.CENTER
-        minHeight = dp(44)
-        minWidth = dp(44)
-        maxLines = 1
-        val pad = if (style == BtnStyle.GHOST) dp(12) else dp(18)
-        setPadding(pad, 0, pad, 0)
-        background = pressable(bg?.let { rounded(it, 12f) }, 12f)
-        setOnClickListener { onClick() }
-    }
-}
+/** 设置页的按钮：共用样式（[styledButton]）加上重建后找回焦点用的 tag。 */
+internal fun SettingsActivity.button(label: CharSequence, style: BtnStyle = BtnStyle.TONAL, sizeSp: Float = 15f, onClick: () -> Unit): TextView =
+    styledButton(label, style, sizeSp, onClick).apply { tag = "btn:$label" }
 
 /** 单选圈（22dp）：没选中是 2dp 的 STROKE 圈，选中是强调色圈加中间的实心点。 */
 internal fun SettingsActivity.radio(selected: Boolean): View = View(this).apply {
@@ -338,10 +337,7 @@ internal fun SettingsActivity.radio(selected: Boolean): View = View(this).apply 
 
 /** 复选框（22dp，圆角 7）：没选中是 2dp 的 STROKE 框，选中是强调色实底加勾。 */
 internal fun SettingsActivity.checkbox(checked: Boolean): View = View(this).apply {
-    background = if (checked) LayerDrawable(arrayOf(
-        rounded(Palette.ACCENT, 7f),
-        InsetDrawable(Icon(Icon.Kind.CHECK, Palette.ON_PRIMARY, dp(16), strokeWidth = 2.6f), dp(3)),
-    )) else rounded(Color.TRANSPARENT, 7f, Palette.STROKE, strokeDp = 2f)
+    background = context.checkboxDrawable(checked)
     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
 }
 
@@ -416,6 +412,7 @@ internal fun SettingsActivity.sliderRow(
         tag = "slider:$label"
         orientation = LinearLayout.VERTICAL
         setPadding(dp(16), dp(12), dp(16), dp(8))
+        clipToPadding = false // 滑到头时圆点有一半在内边距里
         addView(LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -448,7 +445,7 @@ private fun SettingsActivity.sliderTrack(): Drawable {
 
 /** 滑条圆点：20dp 的正文色圆，外面一圈 4dp 的分组底色把它和轨道隔开。 */
 private fun SettingsActivity.sliderThumb(): Drawable {
-    val ring = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Palette.RAISED); setSize(dp(28), dp(28)) }
+    val ring = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(if (Palette.GLASS) 0 else Palette.RAISED); setSize(dp(28), dp(28)) }
     val dot = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Palette.TEXT) }
     return LayerDrawable(arrayOf(ring, InsetDrawable(dot, dp(4))))
 }
@@ -464,7 +461,7 @@ internal fun SettingsActivity.callout(
     action: Pair<String, () -> Unit>? = null,
 ): View = LinearLayout(this).apply {
     orientation = LinearLayout.HORIZONTAL
-    background = rounded(if (tone == Tone.DANGER) Palette.dangerTint(amount = 0.1f) else Palette.RAISED, 14f)
+    background = surface(14f, tint = if (tone == Tone.DANGER) Palette.dangerTint(amount = 0.1f) else null)
     setPadding(dp(16), dp(14), dp(16), dp(if (action != null) 6 else 14))
     addView(ImageView(context).apply {
         setImageDrawable(Icon(if (tone == Tone.DANGER) Icon.Kind.ALERT else Icon.Kind.INFO,
@@ -489,9 +486,11 @@ internal fun SettingsActivity.callout(
 internal class Sheet(private val activity: SettingsActivity, bottom: Boolean) {
     /** 贴底（选项、取色）还是居中（确认、输入）。在 apply 里写 bottom 会变成 View.getBottom()，所以另起名字。 */
     private val docked = bottom
-    val dialog = Dialog(activity, android.R.style.Theme_DeviceDefault_Dialog_NoActionBar)
+    val dialog = Dialog(activity, R.style.AnttyDialog)
     private var frameView: ScrollView? = null
     val content: LinearLayout = activity.column().apply {
+        // 选中行的底往两边多出 8dp，别被内边距裁掉圆角
+        clipToPadding = false
         if (docked) {
             setPadding(activity.dp(16), activity.dp(8), activity.dp(16), activity.dp(20))
             addView(View(activity).apply {
@@ -502,7 +501,7 @@ internal class Sheet(private val activity: SettingsActivity, bottom: Boolean) {
                 bottomMargin = activity.dp(16)
             })
         } else {
-            background = activity.rounded(Palette.OVERLAY, 20f)
+            if (!Palette.GLASS) background = activity.rounded(Palette.OVERLAY, 20f)
             setPadding(activity.dp(24), activity.dp(24), activity.dp(24), activity.dp(20))
         }
     }
@@ -561,6 +560,14 @@ internal class Sheet(private val activity: SettingsActivity, bottom: Boolean) {
 
     /** 按当前窗口实时宽度更新面板宽度与圆角形态（宽屏底部面板四周圆角 20 悬浮，手机铺满贴底仅顶两角圆）。 */
     fun updateLayout() {
+        if (Palette.GLASS) {
+            // 悬浮的一整块玻璃：贴底的也离边 8dp、四角都圆
+            val gap = activity.dp(if (docked) 8 else 24)
+            val full = activity.window.decorView.width.takeIf { it > 0 } ?: activity.resources.displayMetrics.widthPixels
+            val max = activity.dp(if (docked) dev.antty.ui.LayoutMetrics.SHEET_BOTTOM_MAX_WIDTH_DP else dev.antty.ui.LayoutMetrics.SHEET_CENTER_MAX_WIDTH_DP)
+            dialog.glassPanel(minOf(full - 2 * gap, max), if (docked) gap else null)
+            return
+        }
         val maxDp = if (docked) dev.antty.ui.LayoutMetrics.SHEET_BOTTOM_MAX_WIDTH_DP else dev.antty.ui.LayoutMetrics.SHEET_CENTER_MAX_WIDTH_DP
         val floatingDocked = docked && activity.metrics.widthDp > maxDp
         if (docked) {
@@ -603,7 +610,7 @@ internal fun SettingsActivity.choose(title: String, note: String?, options: List
                 setImageDrawable(Icon(Icon.Kind.CHECK, Palette.ACCENT_FG, dp(20), strokeWidth = 2.4f))
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }, lp(dp(20), dp(20)))
-            background = pressable(if (current) rounded(Themes.blend(Palette.OVERLAY, Palette.TEXT, 0.07f), 12f) else null, 12f)
+            background = pressable(if (current) rounded(if (Palette.GLASS) Palette.FILL else Themes.blend(Palette.OVERLAY, Palette.TEXT, 0.07f), 12f) else null, 12f)
             isSelected = current
             contentDescription = if (current) getString(R.string.settings_current_desc, label) else label
             setOnClickListener {

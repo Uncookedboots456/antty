@@ -26,6 +26,10 @@ object Palette {
     @Volatile private var overrides: Map<String, Int> = emptyMap()
     @Volatile private var keys: KeyColors = Themes.NIGHT_KEYS
 
+    /** 界面主题是 Liquid Glass：分组、按钮、弹层用玻璃材质（见 Glass.kt），底色类的颜色变成半透明 */
+    @Volatile var GLASS: Boolean = false
+        private set
+
     /** 每次配色真的变了就加一。Activity 记下建界面时的值，不一样了就 recreate()。 */
     @Volatile var version: Int = 0
         private set
@@ -37,7 +41,9 @@ object Palette {
         val o = appearance.colors.mapNotNull { (k, v) -> Settings.parseHexColor(v)?.let { k to it } }.toMap()
         val a = Settings.parseHexColor(appearance.accentColor) ?: Themes.MIKU
         // 「最近使用」变了不算：界面上看不出来，不该触发重建
-        if (t == theme && appearance.accent == accentMode && a == accentColor && o == overrides) return
+        val g = appearance.interfaceTheme == Settings.InterfaceTheme.LIQUID_GLASS
+        if (t == theme && appearance.accent == accentMode && a == accentColor && o == overrides && g == GLASS) return
+        GLASS = g
         theme = t
         accentMode = appearance.accent
         accentColor = a
@@ -51,20 +57,14 @@ object Palette {
 
     val SCREEN: Int get() = theme.screen
     val BAR: Int get() = theme.bar
-    val BAR_BORDER: Int get() = theme.barBorder
-    val DIVIDER: Int get() = theme.divider
-    val TEXT: Int get() = theme.text
-    val TEXT_DIM: Int get() = theme.textDim
-    val CHIP_BORDER: Int get() = theme.barBorder
+    val TEXT: Int get() = onGlass(theme.text, 4.5)
+    val TEXT_DIM: Int get() = onGlass(theme.textDim, 4.5)
     val TERMINAL_BG: Int get() = overrides["background"] ?: theme.terminalBg
     val TERMINAL_FG: Int get() = overrides["foreground"] ?: theme.terminalFg
     val KEY: Int get() = theme.bar
-    val KEY_BORDER: Int get() = theme.outline
-    val KEY_SPECIAL: Int get() = theme.keySpecial
     val KEY_PRESSED: Int get() = theme.keyPressed
     val KEYBOARD_PANEL: Int get() = theme.terminalBg
     val CODE_BG: Int get() = theme.terminalBg
-    val OUTLINE: Int get() = theme.outline
 
     /** 强调色：自定义的颜色（出厂 Miku），或跟随主题。 */
     val ACCENT: Int get() = if (accentMode == Settings.Accent.CUSTOM) accentColor else theme.accent
@@ -82,10 +82,10 @@ object Palette {
      * 按钮、分段控件、开关轨道这类填充仍用 [ACCENT]。
      */
     val ACCENT_FG: Int get() =
-        Themes.readable(ACCENT, listOf(theme.bar, theme.screen, TERMINAL_BG), 4.5, dark = theme.dark)
+        onGlass(Themes.readable(ACCENT, listOf(theme.bar, theme.screen, TERMINAL_BG), 4.5, dark = theme.dark), 3.0)
 
     /** 语义色：危险 / 高风险，终端提示行。 */
-    val DANGER: Int get() = theme.danger
+    val DANGER: Int get() = onGlass(theme.danger, 3.0)
     /** 危险色按钮上的字：按危险色自己的亮度选深浅（不能跟着强调色走）。 */
     val ON_DANGER: Int get() = onFill(DANGER)
 
@@ -120,9 +120,6 @@ object Palette {
     /** 强调色实底的键和按键预览上的字：Miku 上照设计稿用 #14151E，其他强调色挑看得清的。 */
     val ON_ACCENT_KEY: Int get() = onFill(ACCENT, dark = 0xFF14151E.toInt())
 
-    /** 「+」长按展开的选单底色（night #262B40）。 */
-    val MENU_BG: Int get() = Themes.menuBg(theme)
-
     // ---- 界面 v1.0（2026-12-12 重设计，画布「antty 界面重设计」的「00 设计规范」）----
     // 层次靠明度、不靠描边：SCREEN → RAISED（分组）→ OVERLAY（浮层），终端是 TERMINAL_BG。
     // 每个值都由主题字段推出，12 个主题通用。
@@ -138,20 +135,30 @@ object Palette {
     /** 浮层：批准卡片、面板、选单、对话框。 */
     val OVERLAY: Int get() = if (theme.dark) theme.bar else Themes.blend(theme.bar, WHITE, 0.8f)
     /** 图标底、组内分隔线、标签底。 */
-    val FILL: Int get() = theme.divider
+    val FILL: Int get() = if (GLASS) veil(0x1A) else theme.divider
     /** 次要按钮、滑条轨道、修饰键（night #353A50）。 */
-    val FILL_2: Int get() = Themes.blend(theme.bar, theme.text, if (theme.dark) 0.12f else 0.1f)
+    val FILL_2: Int get() = if (GLASS) GLASS_FILL else Themes.blend(theme.bar, theme.text, if (theme.dark) 0.12f else 0.1f)
     /** 只给没选中的复选框、单选框画圈。 */
-    val STROKE: Int get() = theme.barBorder
+    val STROKE: Int get() = if (GLASS) veil(0x59) else theme.barBorder
     /** 注释、占位、「还没做」：次要文字往页面底色收一点，再保证在页面、分组、浮层上都 ≥ 4.5:1。 */
     val TEXT_3: Int get() =
-        Themes.readable(Themes.blend(theme.textDim, theme.screen, 0.15f), listOf(theme.screen, RAISED, OVERLAY), 4.5, theme.dark)
+        Themes.readable(Themes.blend(theme.textDim, theme.screen, 0.15f), listOf(theme.screen, RAISED, OVERLAY) + if (GLASS) glassGrounds else emptyList(), 4.5, theme.dark)
     /** 强调色的淡底（分组里的标签、图标底、选中的工具键）：画在 [base] 上。 */
-    fun accentTint(base: Int = RAISED): Int = Themes.blend(base, ACCENT, if (theme.dark) 0.16f else 0.2f)
+    fun accentTint(base: Int = RAISED): Int = if (GLASS) (ACCENT and 0xFFFFFF) or (0x33 shl 24) else Themes.blend(base, ACCENT, if (theme.dark) 0.16f else 0.2f)
     /** 危险色的淡底（高风险标签、图标底、危险提示条）。 */
-    fun dangerTint(base: Int = RAISED, amount: Float = 0.14f): Int = Themes.blend(base, DANGER, amount)
+    fun dangerTint(base: Int = RAISED, amount: Float = 0.14f): Int =
+        if (GLASS) (DANGER and 0xFFFFFF) or ((amount * 1.4f * 255).toInt().coerceAtMost(255) shl 24) else Themes.blend(base, DANGER, amount)
     /** 内置键盘的修饰键（⇧ ⌫ ⇥）：比字母键亮一档的中性色，只有 ↵ 用强调色。 */
     val KEY_MOD: Int get() = Themes.blend(KEY_CAP, KEY_TEXT, if (theme.dark) 0.08f else 0.12f)
+    /** 玻璃上的次要底（按钮、当前标签）：半透明的字色，深浅主题都看得出。 */
+    val GLASS_FILL: Int get() = veil(0x26)
+    private fun veil(a: Int) = (theme.text and 0xFFFFFF) or (a shl 24)
+    /** 玻璃片里掺的底色：上面的字靠它 */
+    val GLASS_VEIL: Int get() = if (theme.dark) (theme.screen and 0xFFFFFF) or (0x70 shl 24) else 0x8CFFFFFF.toInt()
+    /** 彩色底图上最亮（浅色主题最深）的几处，直接写在底图上的字按它们保证对比度 */
+    internal val glassGrounds: List<Int> get() = listOf(ACCENT, ANSI[4], ANSI[5]).map { Themes.blend(TERMINAL_BG, it, GlassBackdrop.STRENGTH * 0.75f) }
+    /** Liquid Glass 时把字色往亮（浅色主题往暗）推到在底图上看得清 */
+    private fun onGlass(c: Int, min: Double): Int = if (GLASS) Themes.readable(c, glassGrounds, min, theme.dark) else c
     /** 按下时的水波纹颜色。 */
     val RIPPLE: Int get() = Themes.blend(RAISED, theme.text, 0.14f)
 }

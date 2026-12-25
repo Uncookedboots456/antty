@@ -94,7 +94,7 @@ class ThemeTest {
         assertEquals(Themes.NIGHT, Palette.current)
         assertTrue(Palette.DARK)
         assertEquals(Themes.NIGHT.screen, Palette.SCREEN)
-        assertEquals(Themes.NIGHT.divider, Palette.DIVIDER)
+        assertEquals(Themes.NIGHT.divider, Palette.FILL)
         assertEquals(Themes.MIKU, Palette.ACCENT)
         assertEquals(0xFF1F3B40.toInt(), Palette.ACCENT_SOFT)
         // Miku 上的字照设计稿用 #1a1b26
@@ -205,7 +205,6 @@ class ThemeTest {
         assertEquals(0xFF9AA5CE.toInt(), Palette.KEY_TOOL_TEXT)
         assertEquals(0xFF1F6E68.toInt(), Palette.KEY_FN_SHADOW)
         assertEquals(0xFF14151E.toInt(), Palette.ON_ACCENT_KEY)
-        assertEquals(0xFF262B40.toInt(), Palette.MENU_BG)
         // 键盘底仍是终端底色
         assertEquals(0xFF16161E.toInt(), Palette.KEYBOARD_PANEL)
         assertEquals(0xFF1F3B40.toInt(), Palette.ACCENT_SOFT)
@@ -224,11 +223,9 @@ class ThemeTest {
             assertTrue("$id ON_ACCENT_KEY", Themes.contrast(Palette.ON_ACCENT_KEY, Palette.ACCENT) >= 3.0)
             // 键帽要和键盘底分得开（深色靠色块，浅色至少靠阴影）
             assertNotEquals(id, Palette.KEY_SHADOW, Palette.KEYBOARD_PANEL)
-            for (c in listOf(Palette.KEY_CAP, Palette.KEY_SYMBOL, Palette.KEY_SHADOW, Palette.KEY_FN_SHADOW, Palette.MENU_BG)) {
+            for (c in listOf(Palette.KEY_CAP, Palette.KEY_SYMBOL, Palette.KEY_SHADOW, Palette.KEY_FN_SHADOW)) {
                 assertTrue(id, opaque(c))
             }
-            // 选单要和顶栏分得开
-            assertNotEquals(id, Palette.BAR, Palette.MENU_BG)
         }
     }
 
@@ -278,6 +275,23 @@ class ThemeTest {
             assertNotEquals(t.id, Themes.NIGHT_KEYS, k)
             assertNotEquals(t.id, k.cap, k.symbol)
         }
-        assertEquals(Themes.NIGHT_MENU_BG, Themes.menuBg(Themes.NIGHT))
+    }
+
+    /** Liquid Glass：直接写在彩色底图上的字，12 个主题、底图上每个位置都要看得清 */
+    @Test fun textStaysReadableOnGlassBackdrop() {
+        val bad = ArrayList<String>()
+        for (t in Themes.ALL) {
+            Palette.apply(Settings.Appearance(theme = t.id, interfaceTheme = Settings.InterfaceTheme.LIQUID_GLASS))
+            assertTrue(Palette.GLASS)
+            val px = GlassBackdrop.pixels(45, 99).distinct()
+            for ((name, c, min) in listOf(
+                Triple("TEXT", Palette.TEXT, 4.5), Triple("TEXT_DIM", Palette.TEXT_DIM, 4.5),
+                Triple("TEXT_3", Palette.TEXT_3, 4.5), Triple("ACCENT_FG", Palette.ACCENT_FG, 3.0), Triple("DANGER", Palette.DANGER, 3.0),
+            )) {
+                val worst = px.minOf { Themes.contrast(c, it) }
+                if (worst < min) bad += "${t.id} $name %.2f".format(worst)
+            }
+        }
+        assertEquals(emptyList<String>(), bad)
     }
 }

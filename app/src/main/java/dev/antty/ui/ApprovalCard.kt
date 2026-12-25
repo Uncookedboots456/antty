@@ -1,5 +1,8 @@
 package dev.antty.ui
 
+import android.animation.ObjectAnimator
+import android.animation.PropertyValuesHolder
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.drawable.InsetDrawable
@@ -8,7 +11,6 @@ import android.text.Spanned
 import android.text.style.ForegroundColorSpan
 import android.view.Gravity
 import android.view.View
-import android.widget.Button
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -26,8 +28,8 @@ import dev.antty.priv.Identity
  *   头部（图标格 + 标题 + 会话和编号，排队时右边「1 / 2」）、命令、风险或记住范围、三个按钮、倒计时。
  * - 记住范围默认「仅本会话」。「全局」是危险项：设置里没打开时是灰字、点不了；
  *   打开后可以选，选中时分段和「允许并记住」都变成危险色。每个新请求都重新从「仅本会话」开始。
- * - 高风险操作不能记住：不出现「允许并记住」，图标格是危险色，写明「每次都要批准，不能记住」。
- *   只读的图标格用中性色（强调色只做信号）。
+ * - 高风险操作不能记住：不出现「允许并记住」，盾牌是危险色，写明「每次都要批准，不能记住」。
+ *   只读的盾牌用中性色（强调色只做信号）。
  * - 命令下面是操作摘要（「安装 app-debug.apk · 12.3 MB」）和身份行（「shell · Shizuku」「shell · KernelSU · 经 root 降权」），
  *   身份按 [HostRouter.preview] 预告的真实来源写。
  * - 能记成前缀规则时（[ApprovalCenter.Pending.prefix]），点「允许并记住」先展开两项：「只这一条」和「所有 pm list packages …」。
@@ -42,11 +44,22 @@ class ApprovalCard(
     private val sessionName: (String) -> String? = { null },
     /** 现在执行这个身份的命令会走哪个特权来源（不连、不弹授权）。 */
     private val route: (Identity) -> HostRouter.Preview? = { null },
+    /** 界面主题是 Liquid Glass：圆角更大，次要按钮是半透明的。底板是不是玻璃另由 [onGlass] 定。 */
+    private val glass: Boolean = false,
     /** 第三个参数：记成前缀规则（只在请求提供了前缀时为 true）。 */
     private val onDecide: (Int, Decision, Boolean) -> Unit,
 ) : LinearLayout(context) {
 
+    /** 盾牌：外圈是剩下的时间，点了按钮后 `!` 变成 `✓` / `×`。 */
+    private val shield = StrokeIcon(StrokeIcon.Shape.SHIELD, Palette.TEXT_DIM, dp(40), 1.6f)
     private val iconTile = ImageView(context)
+
+    /** 用户点完、结果还在演：这段时间不换请求，按钮也不起作用（命令已经照常放行 / 拒绝，不等动画）。 */
+    var settling = false
+        private set
+    /** 演完了：主屏按最新的待批准列表接着显示或收起。 */
+    var onSettled: (() -> Unit)? = null
+    private val settled = Runnable { settling = false; onSettled?.invoke() }
     private val title = text(16f, Palette.TEXT, 600)
     private val meta = text(13f, Palette.TEXT_DIM)
     private val queue = text(12f, Palette.TEXT_DIM, 500).apply {
@@ -80,7 +93,8 @@ class ApprovalCard(
     // 窄屏上英文「Allow & remember」缩到 11sp 一行也放不下（一加 12 上只剩「Allow &」）：有空格的文案允许在空格处折成两行；
     // 中文没有空格，仍然一行、自动缩字号（允许两行时自动缩字号会挑大字号折行，「允许并记住」会被拆成「允许并记 / 住」）
     private val remember = button(context.getString(R.string.approval_remember), primary = false).apply {
-        if (' ' in text) maxLines = 2
+        // 折行的地方写死：交给系统挑，自动缩字号会用大字号从单词中间断开（一加 12 上是「Allow & re / member」）
+        if (' ' in text) { maxLines = 2; text = text.toString().replaceRange(text.lastIndexOf(' '), text.lastIndexOf(' ') + 1, "\n") }
     }
     private val once = button(context.getString(R.string.approval_allow_once), primary = true)
     private val footer = text(12f, Palette.TEXT_3).apply { gravity = Gravity.CENTER }
@@ -99,9 +113,7 @@ class ApprovalCard(
 
     init {
         orientation = VERTICAL
-        background = context.rounded(Palette.OVERLAY, 18f, Themes.blend(Palette.OVERLAY, Palette.TEXT, 0.07f), strokeDp = 1f)
-        elevation = dp(12).toFloat()
-        setPadding(dp(16), dp(16), dp(16), dp(12))
+        applyFace()
         // 卡片吃掉触摸，不漏到下面的终端；底板不接键盘焦点
         isClickable = true
         isFocusable = false
@@ -110,6 +122,7 @@ class ApprovalCard(
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             addView(iconTile.apply {
+                setImageDrawable(shield)
                 scaleType = ImageView.ScaleType.CENTER
                 importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
             }, LayoutParams(dp(40), dp(40)))
@@ -150,6 +163,20 @@ class ApprovalCard(
         once.setOnClickListener { decide(Decision.ALLOW_ONCE) }
     }
 
+    /** 底下有渲染器画的玻璃：卡片自己不画底和阴影。没有玻璃时（经典引擎的会话）是实底。 */
+    var onGlass = false
+        set(v) { if (field != v) { field = v; applyFace() } }
+
+    private fun applyFace() {
+        background = if (onGlass) null else context.rounded(Palette.OVERLAY, if (glass) GlassScene.RADIUS_CARD else 18f,
+            Themes.blend(Palette.OVERLAY, Palette.TEXT, 0.07f), strokeDp = 1f)
+        elevation = if (onGlass) 0f else dp(12).toFloat()
+        // 去掉底板时系统会把它带的内边距一起清掉
+        setPadding(dp(16), dp(16), dp(16), dp(12))
+        for (v in listOf(meta, identity)) v.setTextColor(if (onGlass) Palette.TEXT else Palette.TEXT_DIM)
+        footer.setTextColor(if (onGlass) Palette.TEXT else Palette.TEXT_3)
+    }
+
     private fun rememberDecision() = if (scopeGlobal && allowGlobal()) Decision.ALLOW_GLOBAL else Decision.ALLOW_SESSION
 
     private fun setExpanded(on: Boolean) {
@@ -166,6 +193,8 @@ class ApprovalCard(
         val changed = current?.id != p.id
         current = p
         val risky = !p.assessment.rememberable
+        // 高风险时「允许一次」和「拒绝」一样是灰底，不做卡片上最亮的一块（2026-12-21 用户定）
+        if (changed) once.applyBtnStyle(if (risky) BtnStyle.TONAL else BtnStyle.PRIMARY)
         title.text = when (p.target) {
             "su" -> context.getString(R.string.approval_title_su)
             "adb" -> context.getString(R.string.approval_title_adb)
@@ -176,23 +205,13 @@ class ApprovalCard(
         queue.text = context.getString(R.string.approval_queue, total)
         queue.visibility = if (total > 1) View.VISIBLE else View.GONE
         queue.contentDescription = context.getString(R.string.approval_queue_desc, total)
-        val kind = when (p.target) {
-            "su" -> Icon.Kind.SHIELD_ALERT
-            "adb" -> Icon.Kind.PHONE
-            else -> Icon.Kind.TERMINAL
-        }
         // 只读用中性色：强调色只做信号，高风险是危险色
-        val readOnly = p.risk == ApprovalCenter.Risk.READ
-        iconTile.setImageDrawable(Icon(kind, when {
+        shield.signal = when {
             risky -> Palette.DANGER
-            readOnly -> Palette.TEXT_DIM
+            p.risk == ApprovalCenter.Risk.READ -> Palette.TEXT_DIM
             else -> Palette.ACCENT_FG
-        }, dp(22), 1.75f))
-        iconTile.background = context.rounded(when {
-            risky -> Palette.dangerTint(Palette.OVERLAY)
-            readOnly -> Palette.FILL
-            else -> Palette.accentTint(Palette.OVERLAY)
-        }, 12f)
+        }
+        if (changed) shield.setState(StrokeIcon.State.WAITING, animate = false)
         command.text = SpannableString("$ " + p.display).apply {
             setSpan(ForegroundColorSpan(Palette.TEXT_3), 0, 2, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
@@ -218,6 +237,7 @@ class ApprovalCard(
         remember.visibility = if (risky) View.GONE else View.VISIBLE
         val left = (p.timeoutSec - (nowMs - p.createdAt) / 1000).coerceAtLeast(0)
         footer.text = context.getString(R.string.approval_countdown, left / 60, left % 60)
+        shield.remaining = 1f - (nowMs - p.createdAt) / (p.timeoutSec * 1000f)
         footer.contentDescription = context.getString(R.string.approval_countdown_desc, left / 60, left % 60)
     }
 
@@ -272,7 +292,7 @@ class ApprovalCard(
     /** 选了全局时，「允许并记住」和展开的两项也变成危险色淡底，按下去之前再提醒一次。 */
     private fun styleRemember(global: Boolean) {
         for (b in listOf(remember, rememberExact, rememberPrefix)) {
-            b.background = context.rounded(if (global) Palette.dangerTint(Palette.OVERLAY) else Palette.FILL_2, 12f)
+            b.background = context.buttonFace(if (global) Palette.dangerTint(Palette.OVERLAY) else Palette.FILL_2)
             b.setTextColor(if (global) Palette.DANGER else Palette.TEXT)
         }
         remember.contentDescription = if (global) context.getString(R.string.approval_remember_global_desc) else context.getString(R.string.approval_remember_session_desc)
@@ -302,7 +322,34 @@ class ApprovalCard(
         val p = current ?: return
         current = null
         setExpanded(false)
+        if (ValueAnimator.areAnimatorsEnabled() && isAttachedToWindow) {
+            settling = true
+            shield.signal = Palette.ACCENT_FG
+            shield.setState(if (d == Decision.DENY) StrokeIcon.State.OFF else StrokeIcon.State.DONE)
+            if (d == Decision.DENY) shake() else pop()
+            postDelayed(settled, SETTLE_MS)
+        }
         onDecide(p.id, d, prefix)
+    }
+
+    /** 批准：盾牌缩一下弹回来。 */
+    private fun pop() {
+        ObjectAnimator.ofPropertyValuesHolder(iconTile,
+            PropertyValuesHolder.ofFloat(View.SCALE_X, 1f, 0.86f, 1.06f, 1f),
+            PropertyValuesHolder.ofFloat(View.SCALE_Y, 1f, 0.86f, 1.06f, 1f)).setDuration(440).start()
+    }
+
+    /** 拒绝：左右晃一下。 */
+    private fun shake() {
+        val d = dp(4).toFloat()
+        ObjectAnimator.ofFloat(iconTile, View.TRANSLATION_X, 0f, -d, d, -d / 2, 0f).setDuration(420).start()
+    }
+
+    override fun onDetachedFromWindow() {
+        removeCallbacks(settled)
+        settling = false
+        shield.settle()
+        super.onDetachedFromWindow()
     }
 
     /** 记住范围的一格：选中、可选、选中「全局」（危险色）、不可用（灰字）。 */
@@ -342,30 +389,15 @@ class ApprovalCard(
         }
     }
 
-    private fun button(label: String, primary: Boolean) = Button(context).apply {
-        text = label
-        isAllCaps = false
-        textSize = 15f
-        maxLines = 1
-        setLineSpacing(0f, 0.9f)
-        // 窄分屏或英文文案放不下时自动微缩字号，避免折行撑破按钮高度
-        setAutoSizeTextTypeUniformWithConfiguration(11, 15, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
-        minWidth = 0
-        minimumWidth = 0
-        minHeight = 0
-        minimumHeight = 0
-        stateListAnimator = null
-        setPadding(dp(6), 0, dp(6), 0)
-        if (primary) {
-            setTextColor(Palette.ON_PRIMARY)
-            typeface = UiType.SEMIBOLD
-            background = context.rounded(Palette.PRIMARY, 12f)
-        } else {
-            setTextColor(Palette.TEXT)
-            typeface = UiType.MEDIUM
-            background = context.rounded(Palette.FILL_2, 12f)
+    /** 共用按钮；窄分屏或英文文案放不下时自动微缩字号，避免折行撑破按钮高度。 */
+    private fun button(label: String, primary: Boolean) =
+        context.styledButton(label, if (primary) BtnStyle.PRIMARY else BtnStyle.TONAL).apply {
+            setLineSpacing(0f, 0.9f)
+            setAutoSizeTextTypeUniformWithConfiguration(11, 15, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
+            minWidth = 0
+            minHeight = 0
+            setPadding(dp(6), 0, dp(6), 0)
         }
-    }
 
     private fun text(sizeSp: Float, color: Int, weight: Int = 400) = TextView(context).apply {
         textSize = sizeSp
@@ -374,6 +406,9 @@ class ApprovalCard(
     }
 
     companion object {
+        /** 点完以后结果停多久再收起。 */
+        private const val SETTLE_MS = 560L
+
         /** 操作摘要：install / uninstall / push / pull / logcat / reboot 一句话；shell 命令卡片上已经有了，返回 null。 */
         fun summaryOf(context: Context, p: ApprovalCenter.Pending): String? {
             val op = p.op

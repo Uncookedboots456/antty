@@ -576,7 +576,8 @@ pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_sessionViewport
     unsafe { to_jstring(env, &text) }
 }
 
-/// `sessionLinkAt(h, col, row): String?`：视口 (col, row) 上的链接地址，不在链接上返回 null
+/// `sessionLinkAt(h, col, row): String?`：视口 (col, row) 上的链接地址，不在链接上返回 null。
+/// 显示的文字和地址不一样时（OSC 8）地址后面跟换行和那段文字（最多 200 字，可能是空的）。
 ///
 /// # Safety
 /// 只由 JVM 调用；调用方持有 h 的一份引用。
@@ -588,10 +589,15 @@ pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_sessionLinkAt(
     col: jint,
     row: jint,
 ) -> jstring {
-    let Some(uri) = unsafe { session::borrow(h) }.and_then(|s| s.link_at(col.max(0) as u16, row.max(0) as u32)) else {
+    let Some(link) = unsafe { session::borrow(h) }.and_then(|s| s.link_at(col.max(0) as u16, row.max(0) as u32)) else {
         return std::ptr::null_mut();
     };
-    unsafe { to_jstring(env, &uri) }
+    let mut out = link.uri.clone();
+    if link.disguised() {
+        out.push('\n');
+        out.extend(link.text.chars().take(200));
+    }
+    unsafe { to_jstring(env, &out) }
 }
 
 /// `sessionSelectRange(h, startCol, startRow, endCol, endRow): Boolean`

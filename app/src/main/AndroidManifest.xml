@@ -60,6 +60,13 @@
                 android:value="Keeps user-started terminal sessions running in the background" />
         </service>
 
+        <!-- 用别的 App 打开 settings.json：不导出，只给用户挑中的那个 App 临时权限 -->
+        <provider
+            android:name=".settings.ConfigProvider"
+            android:authorities="dev.antty.config"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
         <!-- 审批通知上的按钮；不导出，只有本 App 发出的 PendingIntent 能触发 -->
         <receiver
             android:name=".session.ApprovalNotifier$ActionReceiver"

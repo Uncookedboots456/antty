@@ -111,6 +111,14 @@ class SettingsTest {
         assertEquals(CursorStyle.AUTO, parseOk("""{"terminal": {"cursorStyle": "beam"}}""").terminal.cursorStyle)
     }
 
+    @Test fun interfaceThemeDefaultsToClassic() {
+        assertEquals(Settings.InterfaceTheme.CLASSIC, parseOk("""{"appearance": {"theme": "day"}}""").appearance.interfaceTheme)
+        assertEquals(Settings.InterfaceTheme.CLASSIC, parseOk("""{"appearance": {"interfaceTheme": "aqua"}}""").appearance.interfaceTheme)
+        val glass = parseOk("""{"appearance": {"interfaceTheme": "liquid-glass"}}""")
+        assertEquals(Settings.InterfaceTheme.LIQUID_GLASS, glass.appearance.interfaceTheme)
+        assertEquals(glass, parseOk(Settings.encode(glass)))
+    }
+
     @Test fun malformedJsonIsFailure() {
         // 格式错了返回 failure，调用方保留上一份能用的设置
         assertTrue(Settings.parse("""{"terminal": {"fontSize": 12""").isFailure)
@@ -422,5 +430,22 @@ class SettingsTest {
         // 不认识的内置 id、带路径的名字都回到 JetBrains Mono
         assertEquals(Settings.FONT_BUILTIN, parseOk("""{"terminal": {"font": "builtin:nope"}}""").terminal.font)
         assertEquals(Settings.FONT_BUILTIN, parseOk("""{"terminal": {"font": "../x.ttf"}}""").terminal.font)
+    }
+
+    @Test
+    fun snowDefaults() {
+        val a = Settings.parse("{}").getOrThrow().appearance
+        assertTrue(a.holidaySnow && a.snowStopsOnInput)
+        assertEquals(Settings.SnowStyle.FLAKES, a.snowStyle)
+        assertEquals(Settings.SnowStyle.ASCII, Settings.parse("""{"appearance":{"snowStyle":"ascii"}}""").getOrThrow().appearance.snowStyle)
+    }
+
+    @Test
+    fun terminalImageIsClampedAndOffByDefault() {
+        assertEquals(Settings.TerminalImage(), Settings.parse("{}").getOrThrow().appearance.terminalImage)
+        val s = Settings.parse("""{"appearance":{"terminalImage":{"enabled":true,"fit":"stretch","opacity":900,"blur":-3}}}""").getOrThrow()
+        assertEquals(Settings.TerminalImage(true, Settings.ImageFit.STRETCH, 100, 0), s.appearance.terminalImage)
+        // 不认识的铺法回到默认
+        assertEquals(Settings.ImageFit.FILL, Settings.parse("""{"appearance":{"terminalImage":{"fit":"tile"}}}""").getOrThrow().appearance.terminalImage.fit)
     }
 }

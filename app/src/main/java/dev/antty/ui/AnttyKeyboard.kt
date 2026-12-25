@@ -35,7 +35,10 @@ import dev.antty.R
  * KeyHandler.getCode，方向键走 transformForModifiers("\e[1", keyMod, 'A')，发出 xterm 修饰序列
  * （CTRL+↑ = ESC[1;5A，ALT+↑ = ESC[1;3A，⇧+↑ = ESC[1;2A）。所以方向键照常发 KeyEvent，⇧ 放在 meta 里即可。
  *
- * 行序（从上到下）：工具行 → 符号行 → 数字行 → 三排字母 → ⇥ 空格 ↵ → ~ | $ & ; 复制 粘贴。
+ * 手机横屏（[LayoutMetrics.wideKeyboard]）换成 [WIDE_ROWS]：按电脑键盘横向排满，工具行在最下面，默认只留这一行；
+ * 点它右边的青色箭头展开 / 收起，两种状态里工具行的位置不变（2026-12-21）。
+ *
+ * 竖屏行序（从上到下）：工具行 → 符号行 → 数字行 → 三排字母 → ⇥ 空格 ↵ → ~ | $ & ; 复制 粘贴。
  * 键名一律用自带的 Roboto 粗体、字母大写，不跟终端字体走；中文键名（空格、复制、粘贴）用系统无衬线（Noto）。
  * 尺寸一律用 dp、不跟系统字号放大：键帽大小是固定的，放大后 HOME 这类键名会挤不下。
  */
@@ -63,7 +66,8 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
     internal sealed interface Does {
         /** 打一个字符；[long] 是长按时打的字符（「[ ]」这类成对的键）。 */
         data class Ch(val ch: Char, val long: Char? = null) : Does
-        data class Code(val code: Int, val repeat: Boolean = false) : Does
+        /** 发一个键码；[repeat] 按住连发，[long] 是长按时改发的键码（HOME → PgUp），同样按住连发。 */
+        data class Code(val code: Int, val repeat: Boolean = false, val long: Int? = null) : Does
         data class Modifier(val mod: Mod) : Does
         data class Action(val act: Act) : Does
     }
@@ -85,6 +89,8 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
         val descArgs: List<Int> = emptyList(),
         /** 键帽文字的资源（0 = 用 [label]）。 */
         val labelRes: Int = 0,
+        /** 键帽上的小字：长按打出的东西（字符键在右上角，工具行在键名上面）。 */
+        val corner: String = "",
     ) {
         fun labelIn(c: Context): String = if (labelRes != 0) c.getString(labelRes) else label
         fun descIn(c: Context): String = when {
@@ -95,7 +101,10 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
     }
 
     /** 一行：键帽高度（不含阴影）、字号、键间距。 */
-    internal class Row(val keys: List<Key>, val height: Int, val textDp: Float, val gap: Int = 4)
+    internal class Row(val keys: List<Key>, val height: Int, val textDp: Float, val gap: Int = 4) {
+        /** 工具行（ESC、CTRL、方向键…）：只留一行时留下的就是它。 */
+        val isTool: Boolean get() = keys.first().look == Look.TOOL
+    }
 
     /**
      * 软键盘修饰键状态与按键派发逻辑（纯 Kotlin，便于 JVM 单测直接覆盖）。
@@ -146,7 +155,7 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
                     // ESC 与退格不带 Shift；其余功能键仅在单次 ⇧（ONCE）时允许带 Shift（如 Shift+Enter 换行、Shift+Tab）
                     val allowOnceShift = does.code != KeyEvent.KEYCODE_ESCAPE && does.code != KeyEvent.KEYCODE_DEL
                     val meta = if (allowOnceShift && l == Latch.ONCE) SHIFT else 0
-                    onKey(does.code, meta)
+                    onKey(if (long && does.long != null) does.long else does.code, meta)
                 }
                 is Does.Modifier -> {
                     val now = latches.getValue(does.mod)
@@ -185,10 +194,19 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
         set(v) {
             if (field == v) return
             field = v
-            barOnly = v
-            toggleFullView?.visibility = if (v) VISIBLE else GONE
+            barOnly = defaultBarOnly()
+            toggleFullView?.visibility = if (v || wide) VISIBLE else GONE
             toggleFullView?.refresh()
         }
+
+    /** 现在用的是横屏排法（见 [LayoutMetrics.wideKeyboard]）。 */
+    private var wide = false
+
+    /** 用户在横屏上展开过完整键盘：下次打开键盘照样展开。 */
+    private var wideExpanded = false
+
+    /** 打开键盘时是不是只留工具行：实体键盘模式，或横屏上没展开过。 */
+    fun defaultBarOnly(): Boolean = physicalMode || (wide && !wideExpanded)
 
     /** 仅显示功能键行（实体键盘模式下最大化终端区，点工具行键盘按钮可展开完整 QWERTY）。 */
     var barOnly = false
@@ -198,6 +216,7 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
             applyLayoutMode()
         }
 
+    private var rows = ROWS
     private val rowViews = mutableListOf<LinearLayout>()
     private var toggleFullView: KeyView? = null
     private val modViews = mutableMapOf<Mod, MutableList<KeyView>>()
@@ -214,26 +233,44 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
         // 整块键盘和终端同底色（设计稿 #16161E）；内边距上 4、左右 6、下 10。
         // 键帽下面 2dp 的阴影算在键的高度里（CSS 里 box-shadow 不占位置），所以行距 6 和下边距 10 各减掉 2，看上去和设计稿一样。
         setBackgroundColor(Palette.KEYBOARD_PANEL)
-        applyPadding()
-        var prevShadow = 0
-        ROWS.forEachIndexed { i, r ->
-            val rv = row(r, isToolRow = i == 0)
+        buildRows()
+    }
+
+    private fun buildRows() {
+        removeAllViews()
+        rowViews.clear()
+        modViews.clear()
+        toggleFullView = null
+        for (r in rows) {
+            val rv = row(r, isToolRow = r.isTool)
             rowViews += rv
-            addView(rv, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                if (i > 0) topMargin = (dp(currentSpec.rowGapDp) - prevShadow).coerceAtLeast(0)
-            })
-            prevShadow = if (r.keys.first().look == Look.TOOL) 0 else dp(SHADOW_DP)
+            addView(rv, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         }
+        layoutRows()
+        applyLayoutMode()
     }
 
     /** 按窗口高度自适应行高与行距（横向保持全宽；手机横屏等矮窗下压缩，保证终端区可见）。 */
     fun applyMetrics(metrics: LayoutMetrics) {
         val spec = metrics.keyboardSpec()
-        if (spec == currentSpec) return
+        if (spec == currentSpec && metrics.wideKeyboard == wide) return
         currentSpec = spec
+        if (metrics.wideKeyboard != wide) {
+            wide = metrics.wideKeyboard
+            rows = if (wide) WIDE_ROWS else ROWS
+            buildRows()
+            barOnly = defaultBarOnly()
+            return
+        }
+        layoutRows()
+    }
+
+    /** 按 [currentSpec] 给每行、每个键定尺寸。 */
+    private fun layoutRows() {
+        val spec = currentSpec
         applyPadding()
         var prevShadow = 0
-        ROWS.forEachIndexed { i, r ->
+        rows.forEachIndexed { i, r ->
             val rv = rowViews[i]
             val lp = rv.layoutParams as LayoutParams
             lp.topMargin = if (i > 0) (dp(spec.rowGapDp) - prevShadow).coerceAtLeast(0) else 0
@@ -260,8 +297,8 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
 
     private fun applyLayoutMode() {
         preview.hide()
-        for (i in 1 until rowViews.size) {
-            rowViews[i].visibility = if (barOnly) GONE else VISIBLE
+        rowViews.forEachIndexed { i, rv ->
+            rv.visibility = if (barOnly && !rows[i].isTool) GONE else VISIBLE
         }
         applyPadding()
         toggleFullView?.refresh()
@@ -281,7 +318,10 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
                     Act.COPY -> listener.onCopy()
                     Act.PASTE -> listener.onPaste()
                     Act.COLLAPSE -> listener.onCollapse()
-                    Act.TOGGLE_FULL -> barOnly = !barOnly
+                    Act.TOGGLE_FULL -> {
+                        barOnly = !barOnly
+                        if (wide) wideExpanded = !barOnly
+                    }
                 }
             },
         )
@@ -310,7 +350,7 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
     private fun row(r: Row, isToolRow: Boolean = false) = LinearLayout(context).apply {
         orientation = HORIZONTAL
         val keys = if (!isToolRow) r.keys else buildList {
-            // 实体键盘模式下在收起键前放一个「展开/收起完整键盘」按钮，平时隐藏不占宽度
+            // 实体键盘模式和横屏在收起键前放一个「展开/收起完整键盘」按钮，平时隐藏不占宽度
             addAll(r.keys.dropLast(1))
             add(Key(Does.Action(Act.TOGGLE_FULL), "", Look.TOOL, "", icon = Icon.Kind.KEYBOARD, descRes = R.string.kb_expand_full))
             add(r.keys.last())
@@ -320,7 +360,7 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
             if (key.does is Does.Modifier) modViews.getOrPut(key.does.mod) { mutableListOf() } += v
             if (key.does == Does.Action(Act.TOGGLE_FULL)) {
                 toggleFullView = v
-                v.visibility = if (physicalMode) VISIBLE else GONE
+                v.visibility = if (physicalMode || wide) VISIBLE else GONE
             }
             val shadow = if (key.look == Look.TOOL) 0 else dp(SHADOW_DP)
             addView(v, LayoutParams(0, dp(r.height) + shadow, key.weight).apply { if (i > 0) marginStart = dp(r.gap) })
@@ -347,7 +387,12 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
             }
             textSize = baseTextPx * currentSpec.textScale
         }
-        private val glyph: Drawable? = when {
+        private val cornerPaint = if (key.corner.isEmpty()) null else Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = roboto
+            textAlign = if (key.look == Look.TOOL) Paint.Align.CENTER else Paint.Align.RIGHT
+            textSize = 9f * context.resources.displayMetrics.density
+        }
+        private var glyph: Drawable? = when {
             (key.does as? Does.Modifier)?.mod == Mod.SHIFT -> ShiftGlyph(context.dp(22f), 2.2f)
             key.icon != null && key.look == Look.TOOL -> Icon(key.icon, 0, context.dp(18f), 2.4f)
             key.icon != null -> Icon(key.icon, 0, context.dp(22f), 2.2f)
@@ -357,9 +402,15 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
 
         private val repeat = object : Runnable {
             override fun run() {
+                val code = key.does as Does.Code
+                if (!longFired && code.long != null) {
+                    if (haptics) performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                    if (keyPreview) preview.show(this@KeyView, height - shadow, key.corner)
+                }
                 longFired = true
-                press(key, long = false)
-                handler.postDelayed(this, REPEAT_MS)
+                press(key, long = code.long != null)
+                val paging = (code.long ?: code.code).let { it == KeyEvent.KEYCODE_PAGE_UP || it == KeyEvent.KEYCODE_PAGE_DOWN }
+                handler.postDelayed(this, if (paging) PAGE_REPEAT_MS else REPEAT_MS)
             }
         }
         private val longPress = Runnable {
@@ -373,7 +424,7 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
             isClickable = true
             // 点击（含读屏的双击）走 OnClickListener；成对键的长按也给读屏一个入口
             setOnClickListener { press(key, long = false) }
-            if (key.does is Does.Ch && key.does.long != null) setOnLongClickListener { press(key, long = true); true }
+            if ((key.does as? Does.Ch)?.long != null || (key.does as? Does.Code)?.long != null) setOnLongClickListener { press(key, long = true); true }
             // 不参与实体键盘 Tab / 方向键焦点遍历，避免焦点掉进 ~70 个软键里
             isFocusable = false
             isFocusableInTouchMode = false
@@ -388,7 +439,7 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
                         if (previewable && keyPreview) preview.show(this, height - shadow, state.previewText(key.does as Does.Ch, long = false))
                         val d = key.does
                         when {
-                            d is Does.Code && d.repeat -> handler.postDelayed(repeat, ViewConfiguration.getLongPressTimeout().toLong())
+                            d is Does.Code && (d.repeat || d.long != null) -> handler.postDelayed(repeat, ViewConfiguration.getLongPressTimeout().toLong())
                             d is Does.Ch && d.long != null -> handler.postDelayed(longPress, ViewConfiguration.getLongPressTimeout().toLong())
                         }
                     }
@@ -419,14 +470,14 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
 
         fun refresh() {
             val latch = (key.does as? Does.Modifier)?.let { state.latch(it.mod) } ?: Latch.OFF
-            val toggleOn = key.does == Does.Action(Act.TOGGLE_FULL) && physicalMode && !barOnly
+            val toggleOn = key.does == Does.Action(Act.TOGGLE_FULL) && !wide && physicalMode && !barOnly
             val on = (latch != Latch.OFF || toggleOn) && !down
             val (face, shade, ink) = when (key.look) {
                 // 工具行：透明；CTRL / ALT 亮着时强调色淡底 + 强调色字
                 Look.TOOL -> Triple(
                     when { down -> Palette.KEY_PRESSED; on -> Palette.accentTint(Palette.KEYBOARD_PANEL); else -> 0 },
                     0,
-                    when { on -> Palette.ACCENT_FG; key.strong -> Palette.TEXT; else -> Palette.KEY_TOOL_TEXT },
+                    when { on || (wide && key.does == Does.Action(Act.TOGGLE_FULL)) -> Palette.ACCENT_FG; key.strong -> Palette.TEXT; else -> Palette.KEY_TOOL_TEXT },
                 )
                 Look.SYMBOL -> Triple(if (down) Palette.KEY_PRESSED else Palette.KEY_SYMBOL, Palette.KEY_SHADOW, Palette.KEY_TEXT)
                 Look.CAP -> Triple(if (down) Palette.KEY_PRESSED else Palette.KEY_CAP, Palette.KEY_SHADOW,
@@ -449,6 +500,11 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
                 setLayerInset(1, 0, 0, 0, shadow)
             }
             paint.color = ink
+            cornerPaint?.color = if (key.look == Look.TOOL) Palette.ACCENT_FG else Palette.KEY_HINT
+            // 横屏的展开键画成上 / 下箭头，指向完整键盘会去的方向
+            if (wide && key.does == Does.Action(Act.TOGGLE_FULL)) {
+                glyph = Icon(if (barOnly) Icon.Kind.CHEVRON_UP else Icon.Kind.CHEVRON_DOWN, ink, context.dp(18f), 2.4f)
+            }
             when (val g = glyph) {
                 is Icon -> g.color = ink
                 is ShiftGlyph -> { g.color = ink; g.latch = latch }
@@ -489,7 +545,20 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
             val w = paint.measureText(text)
             if (w > maxW && w > 0) paint.textSize = size * maxW / w
             val fm = paint.fontMetrics
-            canvas.drawText(text, cx, cy - (fm.ascent + fm.descent) / 2, paint)
+            val base = cy - (fm.ascent + fm.descent) / 2
+            val c = cornerPaint
+            when {
+                c == null -> canvas.drawText(text, cx, base, paint)
+                // 工具行：小字在上、键名在下，两行一起居中
+                key.look == Look.TOOL -> {
+                    canvas.drawText(text, cx, base + dp(5), paint)
+                    canvas.drawText(key.corner, cx, base - dp(7), c)
+                }
+                else -> {
+                    canvas.drawText(text, cx, base, paint)
+                    canvas.drawText(key.corner, width - dp(5).toFloat(), dp(2) - c.fontMetrics.ascent, c)
+                }
+            }
             paint.textSize = size
         }
     }
@@ -548,6 +617,8 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
     internal companion object {
         const val SHIFT = KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON
         const val REPEAT_MS = 50L
+        /** 按住翻页的间隔：比方向键慢，看得清翻到哪了。 */
+        const val PAGE_REPEAT_MS = 180L
         /** 键帽圆角（设计稿 8px）。 */
         const val RADIUS = 8f
         /** 键帽下沿阴影（设计稿 box-shadow: 0 2px 0）。 */
@@ -614,6 +685,9 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
             '\$' to R.string.kb_sym_dollar,
             '&' to R.string.kb_sym_ampersand,
             ';' to R.string.kb_sym_semicolon,
+            '`' to R.string.kb_sym_backtick,
+            '\\' to R.string.kb_sym_backslash,
+            '\'' to R.string.kb_sym_squote,
         )
 
         fun ch(c: Char, look: Look = Look.CAP, weight: Float = 1f) =
@@ -625,8 +699,19 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
             Key(Does.Ch(a, b), "$a $b", look, "",
                 descRes = R.string.kb_desc_pair, descArgs = listOf(SYMBOL_NAMES.getValue(a), SYMBOL_NAMES.getValue(b)))
 
-        fun tool(label: String, code: Int, descRes: Int, icon: Icon.Kind? = null, repeat: Boolean = false) =
-            Key(Does.Code(code, repeat), label, Look.TOOL, "", icon = icon, descRes = descRes)
+        fun tool(label: String, code: Int, descRes: Int, icon: Icon.Kind? = null, repeat: Boolean = false, long: Int? = null, corner: String = "") =
+            Key(Does.Code(code, repeat, long), label, Look.TOOL, "", icon = icon, descRes = descRes, corner = corner)
+
+        private val ARROWS = listOf(
+            tool("", KeyEvent.KEYCODE_DPAD_LEFT, R.string.kb_arrow_left, Icon.Kind.CHEVRON_LEFT, repeat = true),
+            tool("", KeyEvent.KEYCODE_DPAD_UP, R.string.kb_arrow_up, Icon.Kind.CHEVRON_UP, repeat = true),
+            tool("", KeyEvent.KEYCODE_DPAD_DOWN, R.string.kb_arrow_down, Icon.Kind.CHEVRON_DOWN, repeat = true),
+            tool("", KeyEvent.KEYCODE_DPAD_RIGHT, R.string.kb_arrow_right, Icon.Kind.CHEVRON_RIGHT, repeat = true),
+        )
+        private val COLLAPSE = Key(Does.Action(Act.COLLAPSE), "", Look.TOOL, "", descRes = R.string.kb_collapse, icon = Icon.Kind.KEYBOARD_HIDE, strong = true)
+
+        /** 横屏排法的符号、数字键：点一下打 [a]，长按打上档的 [b]（按 ⇧ 也一样），[b] 写在右上角。 */
+        private fun dual(a: Char, b: Char) = ch(a).copy(does = Does.Ch(a, b), corner = b.toString())
 
         val ROWS: List<Row> = listOf(
             // 工具行：透明键，11dp，间距 2
@@ -634,14 +719,9 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
                 tool("ESC", KeyEvent.KEYCODE_ESCAPE, R.string.kb_key_esc),
                 Key(Does.Modifier(Mod.CTRL), "CTRL", Look.TOOL, "Ctrl"),
                 Key(Does.Modifier(Mod.ALT), "ALT", Look.TOOL, "Alt"),
-                tool("HOME", KeyEvent.KEYCODE_MOVE_HOME, R.string.kb_key_home),
-                tool("END", KeyEvent.KEYCODE_MOVE_END, R.string.kb_key_end),
-                tool("", KeyEvent.KEYCODE_DPAD_LEFT, R.string.kb_arrow_left, Icon.Kind.CHEVRON_LEFT, repeat = true),
-                tool("", KeyEvent.KEYCODE_DPAD_UP, R.string.kb_arrow_up, Icon.Kind.CHEVRON_UP, repeat = true),
-                tool("", KeyEvent.KEYCODE_DPAD_DOWN, R.string.kb_arrow_down, Icon.Kind.CHEVRON_DOWN, repeat = true),
-                tool("", KeyEvent.KEYCODE_DPAD_RIGHT, R.string.kb_arrow_right, Icon.Kind.CHEVRON_RIGHT, repeat = true),
-                Key(Does.Action(Act.COLLAPSE), "", Look.TOOL, "", descRes = R.string.kb_collapse, icon = Icon.Kind.KEYBOARD_HIDE, strong = true),
-            ), height = 38, textDp = 11f, gap = 2),
+                tool("HOME", KeyEvent.KEYCODE_MOVE_HOME, R.string.kb_key_home_pgup, long = KeyEvent.KEYCODE_PAGE_UP, corner = "PGUP"),
+                tool("END", KeyEvent.KEYCODE_MOVE_END, R.string.kb_key_end_pgdn, long = KeyEvent.KEYCODE_PAGE_DOWN, corner = "PGDN"),
+            ) + ARROWS + COLLAPSE, height = 38, textDp = 11f, gap = 2),
             // 符号行：稍暗的色块
             Row("!%/+*<>\"-".map { ch(it, Look.SYMBOL) } + pair('[', ']', Look.SYMBOL) + pair('{', '}', Look.SYMBOL),
                 height = 38, textDp = 15f),
@@ -662,6 +742,33 @@ class AnttyKeyboard(context: Context, private val listener: Listener) : LinearLa
                 Key(Does.Action(Act.COPY), "", Look.SYMBOL, "", 1.6f, descRes = R.string.common_copy, labelRes = R.string.common_copy),
                 Key(Does.Action(Act.PASTE), "", Look.SYMBOL, "", 1.6f, descRes = R.string.common_paste, labelRes = R.string.common_paste),
             ), height = 38, textDp = 15f),
+        )
+
+        /** 手机横屏的排法：和电脑键盘一样横向排满，工具行（带空格）在最下面。 */
+        val WIDE_ROWS: List<Row> = listOf(
+            Row(listOf(dual('`', '~')) + "1234567890".zip("!@#\$%^&*()").map { (d, s) -> dual(d, s) } + dual('-', '_') + dual('=', '+') +
+                Key(Does.Code(KeyEvent.KEYCODE_DEL, repeat = true), "", Look.MOD, "", 1.5f, Icon.Kind.BACKSPACE, descRes = R.string.kb_backspace),
+                height = 38, textDp = 16f),
+            Row("qwertyuiop".map { ch(it) } + dual('[', '{') + dual(']', '}') + dual('\\', '|'), height = 38, textDp = 17f),
+            Row("asdfghjkl".map { ch(it) } + dual(';', ':') + dual('\'', '"') +
+                Key(Does.Code(KeyEvent.KEYCODE_ENTER), "", Look.FN, "", 1.8f, Icon.Kind.ENTER, descRes = R.string.kb_enter),
+                height = 38, textDp = 17f),
+            Row(listOf(Key(Does.Modifier(Mod.SHIFT), "", Look.MOD, "Shift", weight = 1.5f)) + "zxcvbnm".map { ch(it) } +
+                dual(',', '<') + dual('.', '>') + dual('/', '?') +
+                Key(Does.Action(Act.COPY), "", Look.SYMBOL, "", 1.2f, descRes = R.string.common_copy, labelRes = R.string.common_copy) +
+                Key(Does.Action(Act.PASTE), "", Look.SYMBOL, "", 1.2f, descRes = R.string.common_paste, labelRes = R.string.common_paste),
+                height = 38, textDp = 17f),
+            Row(listOf(
+                tool("ESC", KeyEvent.KEYCODE_ESCAPE, R.string.kb_key_esc),
+                Key(Does.Code(KeyEvent.KEYCODE_TAB), "TAB", Look.TOOL, "Tab"),
+                Key(Does.Modifier(Mod.CTRL), "CTRL", Look.TOOL, "Ctrl"),
+                Key(Does.Modifier(Mod.ALT), "ALT", Look.TOOL, "Alt"),
+                Key(Does.Ch(' '), "", Look.CAP, "", 3.4f, hint = true, descRes = R.string.kb_space, labelRes = R.string.kb_space),
+                tool("HOME", KeyEvent.KEYCODE_MOVE_HOME, R.string.kb_key_home),
+                tool("END", KeyEvent.KEYCODE_MOVE_END, R.string.kb_key_end),
+                tool("PGUP", KeyEvent.KEYCODE_PAGE_UP, R.string.kb_key_pgup, repeat = true),
+                tool("PGDN", KeyEvent.KEYCODE_PAGE_DOWN, R.string.kb_key_pgdn, repeat = true),
+            ) + ARROWS + COLLAPSE, height = 38, textDp = 11f, gap = 3),
         )
     }
 }

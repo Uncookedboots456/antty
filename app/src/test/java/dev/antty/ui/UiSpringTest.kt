@@ -37,6 +37,20 @@ class UiSpringTest {
     }
 
     @Test
+    fun 欠阻尼越过一点再停在目标且步长不影响结果() {
+        var s = floatArrayOf(0f, 0f)
+        var max = 0f
+        repeat(1000) { s = UiSpring.step(s[0], s[1], 1f, 24f, 1f / 1000, 0.55f); max = maxOf(max, s[0]) }
+        assertTrue("越过 $max", max in 1.05f..1.2f)
+        assertEquals(1f, s[0], 0.002f)
+        var few = floatArrayOf(0f, 0f)
+        repeat(5) { few = UiSpring.step(few[0], few[1], 1f, 24f, 0.02f, 0.55f) }
+        var many = floatArrayOf(0f, 0f)
+        repeat(100) { many = UiSpring.step(many[0], many[1], 1f, 24f, 0.001f, 0.55f) }
+        assertEquals(many[0], few[0], 0.001f)
+    }
+
+    @Test
     fun 步长不影响结果() {
         // 解析解：走一步 0.1 秒和走 100 步 0.001 秒结果一样（掉帧时不会走歪）
         val big = UiSpring.step(0.2f, 3f, 1f, 30f, 0.1f)

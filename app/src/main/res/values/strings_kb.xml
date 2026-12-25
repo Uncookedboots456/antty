@@ -42,4 +42,11 @@
     <string name="kb_sym_ampersand">Ampersand</string>
     <string name="kb_sym_semicolon">Semicolon</string>
     <string name="kb_switch_ime">Switch to input method</string>
+    <string name="kb_key_home_pgup">Home, long press for Page Up</string>
+    <string name="kb_key_end_pgdn">End, long press for Page Down</string>
+    <string name="kb_key_pgup">Page Up</string>
+    <string name="kb_key_pgdn">Page Down</string>
+    <string name="kb_sym_backtick">Backtick</string>
+    <string name="kb_sym_backslash">Backslash</string>
+    <string name="kb_sym_squote">Single quote</string>
 </resources>

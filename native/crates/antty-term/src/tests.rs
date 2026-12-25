@@ -747,15 +747,30 @@ fn links_osc8_plain_and_wrapped() {
     t.write(b"see https://a.io/x\r\n");
     t.write(b"https://abc.example/0123456789 tail\r\n");
     let l = t.link_at(2, 0).unwrap().unwrap();
-    assert_eq!(l, Link { uri: "https://example.com/real".into(), explicit: true });
+    assert_eq!(l, Link { uri: "https://example.com/real".into(), explicit: true, text: "click here".into() });
+    assert!(l.disguised());
     assert_eq!(t.link_at(12, 0).unwrap(), None, "end 不在链接上");
-    assert_eq!(t.link_at(6, 1).unwrap().unwrap(), Link { uri: "https://a.io/x".into(), explicit: false });
+    assert_eq!(t.link_at(6, 1).unwrap().unwrap(), Link { uri: "https://a.io/x".into(), explicit: false, text: "https://a.io/x".into() });
     assert_eq!(t.link_at(1, 1).unwrap(), None);
     // 点在换行后的那一半上也认得整条
     let want = "https://abc.example/0123456789";
     assert_eq!(t.link_at(3, 3).unwrap().unwrap().uri, want);
     assert_eq!(t.link_at(3, 2).unwrap().unwrap().uri, want);
     assert_eq!(t.link_at(15, 3).unwrap(), None, "tail 不是网址");
+}
+
+#[test]
+fn osc8_shown_text() {
+    let mut t = Terminal::new(10, 5).unwrap();
+    // 含宽字符、跨软换行的一条，紧跟着另一个地址的链接
+    t.write("\x1b]8;;https://a.io\x1b\\查看构建日志 ok\x1b]8;;https://b.io\x1b\\B\x1b]8;;\x1b\\\r\n".as_bytes());
+    for (c, r) in [(0, 0), (3, 0), (1, 1)] {
+        assert_eq!(t.link_at(c, r).unwrap().unwrap().text, "查看构建日志 ok", "({c}, {r})");
+    }
+    // 显示的就是地址本身：不算伪装
+    let mut t = Terminal::new(30, 3).unwrap();
+    t.write(b"\x1b]8;;https://a.io\x1b\\https://a.io\x1b]8;;\x1b\\");
+    assert!(!t.link_at(1, 0).unwrap().unwrap().disguised());
 }
 
 #[test]

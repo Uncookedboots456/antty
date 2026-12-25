@@ -7,7 +7,10 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use antty_render::{CursorEffect, CursorStyle, GlFlavor, NextFrame, RenderOptions, Renderer};
+use antty_render::cursor::Rect;
+use antty_render::{
+    CursorEffect, CursorStyle, GlFlavor, GlassScene, NextFrame, RenderOptions, Renderer,
+};
 use antty_term::{RenderState, Rgb};
 use glutin::config::{Api, ConfigTemplateBuilder};
 use glutin::context::{
@@ -75,6 +78,58 @@ pub struct RenderCtx {
     last_frame: Option<Instant>,
     grid: (u16, u16),
     options: RenderOptions,
+    /// 界面交来的玻璃场景（界面主题 Liquid Glass），None 就是普通终端
+    glass: Option<GlassScene>,
+    /// 这台设备画不了玻璃（建着色器 / 离屏缓冲失败）
+    glass_failed: bool,
+    timer: Option<FrameTimer>,
+}
+
+/// 测每帧耗时：`adb shell setprop debug.antty.frametime 1`，切走再切回主屏（重建 Surface 时读一次），
+/// 每 120 帧往日志里报一次。开着时每帧都等 GPU 干完再计时，比平时慢一些；平时没有这个属性，什么都不做
+struct FrameTimer {
+    batch: Instant,
+    spent: Vec<f32>,
+}
+
+impl FrameTimer {
+    fn from_property() -> Option<Self> {
+        (read_property(c"debug.antty.frametime") == "1").then(|| Self {
+            batch: Instant::now(),
+            spent: Vec::new(),
+        })
+    }
+
+    fn record(&mut self, ms: f32) {
+        self.spent.push(ms);
+        if self.spent.len() >= 120 {
+            self.spent.sort_by(f32::total_cmp);
+            log::warn!(
+                "每帧 中位 {:.2} ms，95% {:.2} ms，最长 {:.2} ms，{:.0} 帧/秒",
+                self.spent[60],
+                self.spent[113],
+                self.spent[119],
+                120.0 / self.batch.elapsed().as_secs_f32()
+            );
+            self.spent.clear();
+            self.batch = Instant::now();
+        }
+    }
+}
+
+fn read_property(name: &std::ffi::CStr) -> String {
+    // PROP_VALUE_MAX 是 92，含结尾的 0
+    let mut buf = [0u8; 92];
+    // SAFETY: 名字以 0 结尾，缓冲够大
+    let n = unsafe { __system_property_get(name.as_ptr(), buf.as_mut_ptr().cast()) };
+    String::from_utf8_lossy(&buf[..n.clamp(0, 91) as usize]).into_owned()
+}
+
+unsafe extern "C" {
+    fn __system_property_get(
+        name: *const std::ffi::c_char,
+        value: *mut std::ffi::c_char,
+    ) -> std::ffi::c_int;
 }
 
 impl RenderCtx {
@@ -87,6 +142,9 @@ impl RenderCtx {
             last_frame: None,
             grid: (0, 0),
             options: RenderOptions::default(),
+            glass: None,
+            glass_failed: false,
+            timer: None,
         })
     }
 
@@ -158,6 +216,7 @@ impl RenderCtx {
         };
         renderer.resize(w, h);
         renderer.set_focused(self.focused);
+        renderer.set_glass(self.glass.clone());
         let m = renderer.metrics();
         log::info!("新引擎 Surface {w}×{h}，格子 {}×{}", m.width, m.height);
         self.gl = Some(Gl {
@@ -168,6 +227,7 @@ impl RenderCtx {
             _window: window,
         });
         self.last_frame = None;
+        self.timer = FrameTimer::from_property();
         self.regrid();
         Ok(())
     }
@@ -251,6 +311,54 @@ impl RenderCtx {
         if let Some(gl) = &mut self.gl {
             gl.bind();
             gl.renderer.set_options(self.options);
+        }
+    }
+
+    /// 网格只排在表面里的这一块（x、y、宽、高，像素），变了就重算行列
+    pub fn set_content(&mut self, content: Option<[u32; 4]>) {
+        if self.options.content == content {
+            return;
+        }
+        self.options.content = content;
+        if let Some(gl) = &mut self.gl {
+            gl.renderer.set_content(content);
+        }
+        self.regrid();
+    }
+
+    pub fn glass_failed(&self) -> bool {
+        self.glass_failed
+    }
+
+    /// 换玻璃场景（即使 Surface 还没建好也会记下）
+    pub fn set_glass(&mut self, scene: Option<GlassScene>) {
+        if let Some(gl) = &mut self.gl {
+            // 关掉时要删 GL 对象
+            gl.bind();
+            gl.renderer.set_glass(scene.clone());
+        }
+        self.glass = scene;
+    }
+
+    /// 换背景图 / 改它的位置。像素不留在这边：Surface 重建后由界面再交一次
+    pub fn set_wallpaper(&mut self, image: Option<(u32, u32, &[u8])>) -> bool {
+        let Some(gl) = &mut self.gl else {
+            return false;
+        };
+        gl.bind();
+        match gl.renderer.set_wallpaper(image) {
+            Ok(()) => true,
+            Err(e) => {
+                // 只是装饰：画不了就当没有图
+                log::warn!("背景图用不了：{e}");
+                false
+            }
+        }
+    }
+
+    pub fn place_wallpaper(&mut self, place: Rect, opacity: f32) {
+        if let Some(gl) = &mut self.gl {
+            gl.renderer.place_wallpaper(place, opacity);
         }
     }
 
@@ -349,6 +457,15 @@ impl RenderCtx {
                 return -1;
             }
         };
+        if let Some(e) = gl.renderer.take_glass_error() {
+            log::warn!("玻璃画不了，已关掉：{e}");
+            self.glass = None;
+            self.glass_failed = true;
+        }
+        if let Some(t) = &mut self.timer {
+            gl.renderer.wait_gpu();
+            t.record(now.elapsed().as_secs_f32() * 1000.0);
+        }
         if let Err(e) = gl.surface.swap_buffers(&gl.context) {
             // 不按 vsync 重试：表面坏了每帧都会失败，白白占满 GPU。等下一次输出或 Surface 事件
             log::warn!("交换缓冲失败：{e}");

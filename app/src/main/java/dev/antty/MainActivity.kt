@@ -54,8 +54,12 @@ import dev.antty.settings.Settings
 import dev.antty.ui.AnttyKeyboard
 import dev.antty.ui.Fonts
 import dev.antty.ui.ApprovalCard
+import dev.antty.ui.GlassScene
 import dev.antty.ui.Icon
+import dev.antty.ui.BtnStyle
 import dev.antty.ui.LayoutMetrics
+import dev.antty.ui.checkboxDrawable
+import dev.antty.ui.styledButton
 import dev.antty.ui.Palette
 import dev.antty.ui.PlusMenu
 import dev.antty.ui.SessionTab
@@ -64,6 +68,9 @@ import dev.antty.ui.TerminalCursor
 import dev.antty.ui.UiSpring
 import dev.antty.ui.dp
 import dev.antty.ui.rounded
+import dev.antty.ui.surface
+import dev.antty.ui.pageGround
+import dev.antty.ui.glassPanel
 import dev.antty.ui.settings.SettingsActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -143,10 +150,25 @@ class MainActivity : Activity() {
     /** 换回内置键盘时输入行要滑过的距离（跟着输入法下降的进度走，见 onProgress）；0 = 没在跟 */
     private var composeFollowDy = 0f
     private lateinit var rootLayout: FrameLayout
+
+    /** 界面主题是 Liquid Glass（建界面时定，换了就重建）。终端视图垫在整个窗口最底下，玻璃由它画。 */
+    private var glassMode = false
+    /** 现在真的有玻璃：当前会话用新引擎、终端看得见。否则各处退回实底。 */
+    private var glassOn = false
+    private var glassBare = false
+    private val glassScene by lazy { GlassScene(resources.displayMetrics.density) }
+    /** 有玻璃时要变透明的底：整块背景（视图 → 平时的颜色）和圆角底板（同） */
+    private val glassGrounds = ArrayList<Pair<View, Int>>()
+    private val glassFaces = ArrayList<Pair<android.graphics.drawable.GradientDrawable, Int>>()
+    private lateinit var topActions: View
+    private lateinit var windowLayer: FrameLayout
+    private lateinit var terminalFrame: FrameLayout
     private lateinit var keyboard: AnttyKeyboard
     private lateinit var card: ApprovalCard
     /** 卡片外面的滚动层（键盘开着、卡片放不下时能滑），显示 / 隐藏跟着卡片。 */
     private lateinit var cardHost: ApprovalCard.Host
+    /** 卡片正在滑下去（还看得见，但已经没有请求） */
+    private var cardLeaving = false
     /** 当前窗口自适应尺寸（随旋转、折叠展开、分屏拖拽更新）。 */
     private var metrics = LayoutMetrics(412, 892)
     private var sysInsetLeft = 0
@@ -254,6 +276,8 @@ class MainActivity : Activity() {
             window.navigationBarColor = 0
         }
 
+        glassMode = Palette.GLASS
+        if (savedInstanceState == null) dev.antty.ui.SnowView.pending = true
         setContentView(buildLayout())
         // 首帧投递到窗口后清除启动标记；如果前面卡死/崩溃，下次冷启动能识别并提示导出报告
         window.decorView.post { if (!isFinishing && !isDestroyed) dev.antty.diag.Diagnostics.markBootCompleted(this) }
@@ -284,6 +308,7 @@ class MainActivity : Activity() {
         }
         ui.launch { prepareAndAttach() }
         ui.launch { manager.settings.settings.collect { applySettings(it) } }
+        ui.launch { manager.settings.imageVersion.collect { applyTerminalImage(manager.settings.settings.value.appearance.terminalImage) } }
         ui.launch { manager.approvals.pending.collect { showApprovals(it) } }
         ui.launch { manager.hostKeyRequests.collect { syncHostKeys(it) } }
         // 环境检查发现问题：这次启动提醒一次
@@ -316,8 +341,20 @@ class MainActivity : Activity() {
                 if (ev.actionMasked == MotionEvent.ACTION_DOWN) collapseRevealedTabs(ev)
                 return super.dispatchTouchEvent(ev)
             }
+
+            override fun dispatchDraw(canvas: android.graphics.Canvas) {
+                // 内置键盘下面的导航栏那一条：玻璃模式下外层是透明的，单独补上底色
+                if (glassOn && keyboard.visibility == View.VISIBLE && paddingBottom > 0) {
+                    canvas.save()
+                    canvas.clipRect(0, height - paddingBottom, width, height)
+                    canvas.drawColor(Palette.SCREEN)
+                    canvas.restore()
+                }
+                super.dispatchDraw(canvas)
+            }
         }.apply { setBackgroundColor(Palette.SCREEN) }
         rootLayout = root
+        glassGrounds += root to Palette.SCREEN
         // targetSdk 35 强制全面屏：自己让出状态栏、导航栏和挖孔（外层的内边距对主屏和浮层都生效）
         root.setOnApplyWindowInsetsListener { v, insets ->
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -402,6 +439,7 @@ class MainActivity : Activity() {
             setBackgroundColor(Palette.TERMINAL_BG)
             addView(contentArea, FrameLayout.LayoutParams(MATCH, MATCH))
         }
+        glassGrounds += contentSlot to Palette.TERMINAL_BG
         column.addView(contentSlot, LinearLayout.LayoutParams(MATCH, 0, 1f))
         bottomBar = bottomBar()
         // 留着这个占位（键盘展开时和底栏一起藏），高 0 不显示
@@ -416,6 +454,9 @@ class MainActivity : Activity() {
         }
         column.addView(keyboard, LinearLayout.LayoutParams(MATCH, WRAP))
         root.addView(column, FrameLayout.LayoutParams(MATCH, MATCH))
+        if (dev.antty.ui.SnowView.wanted(manager.settings.settings.value.appearance.holidaySnow)) {
+            snow = dev.antty.ui.SnowView(this, manager.settings.settings.value.appearance.snowStyle).also { root.addView(it, FrameLayout.LayoutParams(MATCH, MATCH)) }
+        }
 
         // 「+」：选单展开时盖住下面，所以和选单一起放在浮层里，顶栏里只留同样大的空位（见 topBar）
         plusMenu = PlusMenu(this,
@@ -426,7 +467,9 @@ class MainActivity : Activity() {
             onNew = { id -> newSession(id) },
             sshHosts = { manager.ssh.hosts().map { it.id to it.name } },
             onSshHost = { id -> connectSsh(id) },
-            onSsh = { openSshSettings() }).apply {
+            onSsh = { openSshSettings() },
+            end = if (glassMode) GLASS_BAR_PAD + 46 else PlusMenu.END,
+            smallRadius = if (glassMode) GlassScene.RADIUS_BAR.toInt() else 12).apply {
             onCollapsed = { restoreTerminalFocus() }
         }
         root.addView(plusMenu, FrameLayout.LayoutParams(MATCH, MATCH))
@@ -434,7 +477,237 @@ class MainActivity : Activity() {
         plusMenu.plus.id = View.generateViewId()
         plusMenu.plus.accessibilityTraversalAfter = tabScroller.id
         contentArea.accessibilityTraversalAfter = plusMenu.plus.id
-        return root
+        if (!glassMode) {
+            root.viewTreeObserver.addOnPreDrawListener { syncTerminalImage(); true }
+            return root
+        }
+        // 玻璃模式：终端视图铺满窗口垫在最底下，主屏的一切（透明底）叠在上面
+        return FrameLayout(this).apply {
+            windowLayer = this
+            // 有终端时被它盖住；没有会话的引导页直接露出来
+            background = pageGround()
+            addView(engineView, FrameLayout.LayoutParams(MATCH, MATCH))
+            addView(root, FrameLayout.LayoutParams(MATCH, MATCH))
+            // 布局完就先告诉渲染器终端在哪一块，赶在表面建好之前，免得先按整个窗口算一次行列
+            viewTreeObserver.addOnGlobalLayoutListener { syncContentRect() }
+            viewTreeObserver.addOnPreDrawListener { syncGlass(); syncTerminalImage(); true }
+        }
+    }
+
+    // ---------- 圣诞飘雪 ----------
+
+    /** 正在飘的雪 */
+    private var snow: dev.antty.ui.SnowView? = null
+
+    /** 敲了一个键、输入行里打了字：默认从第一个字符起就不下了 */
+    private fun inputStarted() {
+        if (snow != null && manager.settings.settings.value.appearance.snowStopsOnInput) endSnow()
+    }
+
+    private fun endSnow() {
+        dev.antty.ui.SnowView.pending = false
+        val s = snow ?: return
+        snow = null
+        s.end { rootLayout.removeView(s) }
+    }
+
+    // ---------- 终端背景图 ----------
+
+    /** 现在的图；null = 没有（关着，或者还在后台读） */
+    private var image: dev.antty.ui.TerminalImage.Loaded? = null
+    private var imageCfg = Settings.TerminalImage()
+    /** 读的是哪一份：换图、改模糊才重新读 */
+    private var imageKey: Pair<Int, Int>? = null
+    private var imageJob: Job? = null
+    /** 图底下玻璃至少掺多少底色，见 [dev.antty.ui.TerminalImage.veilFor] */
+    private var imageVeil = 0f
+    /** 经典引擎的终端、和新引擎四周留白处的图；玻璃模式下新引擎铺满窗口，用不着它 */
+    private val imageBg by lazy { dev.antty.ui.TerminalImageDrawable(Palette.TERMINAL_BG) { v, _, out ->
+        imageFrame(out)
+        v.getLocationInWindow(imageLoc)
+        out.offset(-imageLoc[0].toFloat(), -imageLoc[1].toFloat())
+    } }
+    private val imageRect = android.graphics.RectF()
+    private val imageLoc = IntArray(2)
+
+    private fun applyTerminalImage(cfg: Settings.TerminalImage) {
+        imageCfg = cfg
+        val key = (manager.settings.imageVersion.value to cfg.blur).takeIf { cfg.enabled }
+        if (key != imageKey) {
+            imageKey = key
+            imageJob?.cancel()
+            if (key == null) {
+                image = null
+                dev.antty.ui.TerminalImage.forget()
+            } else dev.antty.ui.TerminalImage.cached(manager.settings.imageFile, cfg.blur)?.let { image = it } ?: run {
+                imageJob = ui.launch {
+                    val loaded = withContext(Dispatchers.IO) { dev.antty.ui.TerminalImage.load(manager.settings.imageFile, cfg.blur) }
+                    image = loaded
+                    refreshImageLook()
+                }
+            }
+        }
+        refreshImageLook()
+    }
+
+    private fun refreshImageLook() {
+        val img = image
+        imageVeil = if (img == null) 0f else dev.antty.ui.TerminalImage.veilFor(GlassScene.VEIL_BAR, img.extreme(Palette.DARK),
+            imageCfg.opacity / 100f, Palette.TERMINAL_BG, GlassScene.VEIL, listOf(Palette.TEXT, Palette.TEXT_DIM))
+        rootLayout.invalidate()
+    }
+
+    /** 图按哪个框来铺（窗口坐标）：玻璃铺满窗口时是整个窗口，否则是键盘收起时终端的那一块。键盘弹出时框不变，图就不动。 */
+    private fun imageFrame(out: android.graphics.RectF) {
+        val root = rootLayout.rootView
+        if (glassOn) return out.set(0f, 0f, root.width.toFloat(), root.height.toFloat())
+        contentSlot.getLocationInWindow(imageLoc)
+        val bar = if (bottomBar.height > 0) bottomBar.height else dp(64)
+        out.set(imageLoc[0].toFloat(), imageLoc[1].toFloat(), (imageLoc[0] + contentSlot.width).toFloat(),
+            maxOf(root.height - navInset() - bar, imageLoc[1] + 1).toFloat())
+    }
+
+    private fun navInset(): Int {
+        val i = rootLayout.rootWindowInsets ?: return 0
+        return if (Build.VERSION.SDK_INT >= 30) i.getInsets(android.view.WindowInsets.Type.navigationBars()).bottom
+            else @Suppress("DEPRECATION") i.stableInsetBottom
+    }
+
+    /** 每次界面重画前：图该画在哪一层、什么位置（没变就什么也不做）。引导页和安装提示上不铺图。 */
+    private fun syncTerminalImage() {
+        val img = image?.bitmap?.takeIf { emptyView.visibility != View.VISIBLE && installStatus.visibility != View.VISIBLE }
+        if (img != null && current?.isNewEngine == true) {
+            imageFrame(imageRect)
+            val p = dev.antty.ui.TerminalImage.place(imageCfg.fit, img.width, img.height, imageRect.width(), imageRect.height())
+            engineView.getLocationInWindow(imageLoc)
+            engineView.setWallpaper(img, floatArrayOf(imageRect.left + p[0] - imageLoc[0], imageRect.top + p[1] - imageLoc[1], p[2], p[3], imageCfg.opacity / 100f))
+        } else if (image == null) engineView.setWallpaper(null, null)
+
+        val inView = img != null && !glassOn
+        if (inView) {
+            if (imageBg.image !== img) imageBg.image = img
+            if (imageBg.fit != imageCfg.fit) imageBg.fit = imageCfg.fit
+            if (imageBg.percent != imageCfg.opacity) imageBg.percent = imageCfg.opacity
+        }
+        if (inView != (terminalFrame.background === imageBg)) {
+            if (inView) terminalFrame.background = imageBg
+            else terminalFrame.setBackgroundColor(if (glassOn || glassBare) 0 else Palette.TERMINAL_BG)
+            terminal.setBackgroundColor(if (inView) 0 else Palette.TERMINAL_BG)
+        }
+    }
+
+    // ---------- 界面主题 Liquid Glass ----------
+
+    private val glassRect = android.graphics.RectF()
+    private val glassClip = android.graphics.RectF()
+    private val glassLoc = IntArray(2)
+
+    /** [v] 在窗口最外层里的位置（算上位移和滚动） */
+    private fun placeOf(v: View, out: android.graphics.RectF): android.graphics.RectF {
+        windowLayer.getLocationInWindow(glassLoc)
+        val (x0, y0) = glassLoc
+        v.getLocationInWindow(glassLoc)
+        val l = (glassLoc[0] - x0).toFloat()
+        val t = (glassLoc[1] - y0).toFloat()
+        out.set(l, t, l + v.width, t + v.height)
+        return out
+    }
+
+    /** 终端占的那一块：和不开玻璃时终端视图的位置一样（[terminalFrame] 去掉内边距） */
+    private fun syncContentRect() {
+        val f = terminalFrame
+        if (f.width == 0) return
+        val r = placeOf(f, glassRect)
+        engineView.setContentRect(android.graphics.Rect(
+            r.left.toInt() + f.paddingLeft, r.top.toInt() + f.paddingTop, r.right.toInt() - f.paddingRight, r.bottom.toInt() - f.paddingBottom))
+    }
+
+    /** 每次界面重画前：看现在该不该有玻璃，把每片的位置交给渲染器（没变就不发） */
+    private fun syncGlass() {
+        syncContentRect()
+        val on = current?.isNewEngine == true && engineView.visibility == View.VISIBLE && engineView.error == null && !engineView.glassFailed &&
+            emptyView.visibility != View.VISIBLE && installStatus.visibility != View.VISIBLE
+        val bare = !on && emptyView.visibility == View.VISIBLE
+        if (on != glassOn || bare != glassBare) applyGlass(on, bare)
+        engineView.setGlass(if (on) buildGlass() else null)
+    }
+
+    /** [bare]：没有会话的引导页，没有终端可折射，露出彩色底图，顶栏按钮用 View 画的玻璃 */
+    private fun applyGlass(on: Boolean, bare: Boolean) {
+        if (!on) tabScroller.clipBounds = null
+        glassOn = on
+        glassBare = bare
+        for ((v, color) in glassGrounds) v.setBackgroundColor(if (on || bare) 0 else color)
+        topActions.background = if (bare) surface(14f) else null
+        for ((d, color) in glassFaces) d.setColor(if (on) 0 else color)
+        card.onGlass = on
+        plusMenu.onGlass = on
+        if (composeBar.visibility == View.VISIBLE) layoutCompose(composeSpring.value)
+        rootLayout.invalidate()
+    }
+
+    private fun buildGlass(): FloatArray {
+        val s = glassScene
+        s.minVeil = imageVeil
+        val w = windowLayer.width.toFloat()
+        val h = windowLayer.height.toFloat()
+        val kb = keyboard.visibility == View.VISIBLE
+        val top = placeOf(contentArea, glassRect).top
+        // 底边距比导航栏大得多：系统输入法开着，底图只排到它上沿
+        val pad = rootLayout.paddingBottom
+        val ime = pad > dp(100)
+        s.begin(
+            height = if (kb) placeOf(keyboard, glassRect).top else if (ime) h - pad else h,
+            top = top + dp(12),
+            // 键盘开着时底下没有玻璃，不放亮，免得影响最后几行字
+            bottom = if (kb) 0f else (if (ime) 0 else pad) + dp(72).toFloat(),
+        )
+        val all = glassClip.apply { set(0f, 0f, w, h) }
+        val bar = dp(GlassScene.RADIUS_BAR).toFloat()
+        fun add(v: View, alpha: Float = 1f, radius: Float = bar, veil: Float = GlassScene.VEIL_BAR, tint: Int = GlassScene.VEIL) {
+            if (v.isShown) s.pane(placeOf(v, glassRect), radius, veil, alpha, all, tint)
+        }
+        // 顶栏：标签一条胶囊（跟着标签的总宽），「+」和设置一条
+        if (tabs.childCount > 0) {
+            val r = placeOf(tabScroller, glassRect)
+            r.right = r.left + minOf(tabs.width, tabScroller.width)
+            r.inset(0f, (r.height() - dp(44)) / 2)
+            s.pane(r, bar, GlassScene.VEIL_BAR, 1f, all)
+        }
+        add(topActions)
+        if (bottomBar.visibility == View.VISIBLE) for (i in 0 until (bottomBar as ViewGroup).childCount) add((bottomBar as ViewGroup).getChildAt(i))
+        if (composeBar.visibility == View.VISIBLE) {
+            add(compose, compose.alpha)
+            // 输入法按钮收起时是强调色的玻璃，展开成输入行时褪成普通的
+            val q = composeSpring.value.coerceIn(0f, 1f)
+            if (imeButtonCfg.color == Settings.ImeColor.ACCENT) {
+                add(composeSwitch, 1f, switchShape.radius, GlassScene.VEIL_ACCENT + (GlassScene.VEIL_BAR - GlassScene.VEIL_ACCENT) * q,
+                    dev.antty.ui.Themes.blend(Palette.ACCENT, GlassScene.VEIL, q))
+            } else add(composeSwitch, 1f, switchShape.radius)
+            add(composeSend, composeSend.alpha, veil = GlassScene.VEIL_ACCENT, tint = Palette.ACCENT)
+        }
+        // 卡片最后画：压在别的上面。放不下要滚的时候，滚出终端区的部分不画
+        if (cardHost.visibility == View.VISIBLE && card.visibility == View.VISIBLE) {
+            if (card.height + dp(24) > contentArea.height) {
+                val c = placeOf(contentArea, glassRect)
+                all.top = c.top
+                all.bottom = c.bottom
+            }
+            s.pane(placeOf(card, glassRect), dp(GlassScene.RADIUS_CARD).toFloat(), GlassScene.VEIL_CARD, cardHost.alpha, all)
+        }
+        // 加号选单展开时压在最上面
+        val menu = plusMenu.glassBox(glassRect)
+        if (menu > 0f) {
+            val r = android.graphics.RectF(glassRect)
+            placeOf(plusMenu, glassRect)
+            r.offset(glassRect.left, glassRect.top)
+            all.set(0f, 0f, w, h)
+            s.pane(r, bar, GlassScene.VEIL_CARD, menu, all)
+            // 标签是 View，模糊不到：选单盖住的那一截不画，免得字透出来
+            val tabsLeft = placeOf(tabScroller, glassRect).left
+            tabScroller.clipBounds = android.graphics.Rect(0, 0, (r.left - tabsLeft).toInt().coerceAtLeast(0), tabScroller.height)
+        } else if (tabScroller.clipBounds != null) tabScroller.clipBounds = null
+        return s.toArray()
     }
 
     /** 顶栏（界面 v1.0，画布 01）：会话标签从左排起，右边「+」和设置（滑块图标）。 */
@@ -442,25 +715,51 @@ class MainActivity : Activity() {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         setBackgroundColor(Palette.SCREEN)
-        setPadding(dp(8), 0, dp(4), 0)
-        tabs = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        glassGrounds += this to Palette.SCREEN
+        if (glassMode) setPadding(dp(GLASS_BAR_PAD), 0, dp(GLASS_BAR_PAD), 0) else setPadding(dp(8), 0, dp(4), 0)
+        tabs = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            // 标签之间隔 4：由这一排统一留，关掉第一个标签后，新的第一个左边不会多出一截
+            showDividers = LinearLayout.SHOW_DIVIDER_MIDDLE
+            dividerDrawable = android.graphics.drawable.GradientDrawable().apply { setSize(dp(4), 0); setColor(0) }
+            // 胶囊 44 高、标签 36 高：左右也留 4，和上下同心
+            if (glassMode) setPadding(dp(4), 0, dp(4), 0)
+        }
         tabScroller = HorizontalScrollView(context).apply {
             id = View.generateViewId()
             isHorizontalScrollBarEnabled = false
             addView(tabs)
+            // 滚动时标签不冒出胶囊的圆角
+            if (glassMode) {
+                clipToOutline = true
+                outlineProvider = object : android.view.ViewOutlineProvider() {
+                    override fun getOutline(v: View, o: android.graphics.Outline) {
+                        val inset = (v.height - dp(44)) / 2
+                        o.setRoundRect(0, inset, minOf(tabs.width, v.width), v.height - inset, dp(GlassScene.RADIUS_BAR).toFloat())
+                    }
+                }
+                tabs.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> invalidateOutline() }
+            }
         }
-        addView(tabScroller, LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginEnd = dp(4) })
+        addView(tabScroller, LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginEnd = dp(if (glassMode) 8 else 4) })
         // 「+」本体在浮层里（PlusMenu），位置和这个空位重合：上下居中（52 - 44）/ 2 = 4，右边让出设置按钮
-        addView(Space(context), LinearLayout.LayoutParams(dp(PlusMenu.PLUS), dp(PlusMenu.PLUS)).apply { marginEnd = dp(2) })
-        addView(iconButton(Icon.Kind.SLIDERS, getString(R.string.main_settings)) { startActivity(Intent(context, SettingsActivity::class.java)) },
-            LinearLayout.LayoutParams(dp(44), dp(44)))
+        addView(LinearLayout(context).apply {
+            topActions = this
+            addView(Space(context), LinearLayout.LayoutParams(dp(PlusMenu.PLUS), dp(PlusMenu.PLUS)).apply { marginEnd = dp(2) })
+            addView(iconButton(Icon.Kind.SLIDERS, getString(R.string.main_settings)) { startActivity(Intent(context, SettingsActivity::class.java)) },
+                LinearLayout.LayoutParams(dp(44), dp(44)))
+        }, LinearLayout.LayoutParams(WRAP, WRAP))
     }
 
     /** 输出区：深色终端铺满（界面 v1.0 不再是卡片套卡片），键盘收起时占满；批准卡片浮在它上面，缩放时浮出尺寸。 */
     private fun content(): View = FrameLayout(this).apply {
         setBackgroundColor(Palette.TERMINAL_BG)
+        glassGrounds += this to Palette.TERMINAL_BG
         val frame = FrameLayout(context).apply {
+            terminalFrame = this
             setBackgroundColor(Palette.TERMINAL_BG)
+            glassGrounds += this to Palette.TERMINAL_BG
             setPadding(dp(12), dp(8), dp(12), dp(8))
         }
         // 终端字号用 dp，不跟系统字体缩放走（否则一行只剩三十几列）；双指缩放可调，会写回设置
@@ -503,9 +802,9 @@ class MainActivity : Activity() {
                 }
             }
             onMiddleClickPaste = { KeyboardListener().onPaste() }
-            onLink = { uri -> showLink(uri) }
+            onLink = { uri, shown -> showLink(uri, shown) }
         }
-        frame.addView(engineView, FrameLayout.LayoutParams(MATCH, MATCH))
+        if (!glassMode) frame.addView(engineView, FrameLayout.LayoutParams(MATCH, MATCH))
         selectionOverlay = SelectionOverlay(context, engineView) { text -> copyToClipboard(text) }
         frame.addView(selectionOverlay, FrameLayout.LayoutParams(MATCH, MATCH))
 
@@ -522,6 +821,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             setBackgroundColor(Palette.TERMINAL_BG)
+            glassGrounds += this to Palette.TERMINAL_BG
             visibility = View.GONE
             // 盖住下面已结束的终端：点空白处不落到终端上
             isClickable = true
@@ -535,12 +835,15 @@ class MainActivity : Activity() {
 
         card = ApprovalCard(context, { manager.settings.bridge.value.allowGlobal },
             sessionName = { id -> manager.sessions.firstOrNull { it.id == id }?.name },
-            route = { manager.router.preview(it) }) { id, d, prefix ->
+            route = { manager.router.preview(it) }, glass = glassMode) { id, d, prefix ->
             Log.i(TAG, "approval #$id -> $d${if (prefix) " (prefix)" else ""}")
+            val session = manager.approvals.pending.value.firstOrNull { it.id == id }?.sessionId
             manager.approvals.decide(id, d, prefix)
+            session?.let { tabViews[it] }?.flash(allowed = d != ApprovalCenter.Decision.DENY)
         }.apply {
             visibility = View.GONE
             onDismissFocus = { restoreTerminalFocus() }
+            onSettled = { if (!isDestroyed) showApprovals(manager.approvals.pending.value) }
             applyMetrics(metrics)
         }
         // 卡片四周的 12dp 由 Host 的内边距给（阴影画在里面），所以 Host 比卡片宽 24dp、不再要外边距
@@ -553,15 +856,16 @@ class MainActivity : Activity() {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         setBackgroundColor(Palette.SCREEN)
+        glassGrounds += this to Palette.SCREEN
         setPadding(dp(12), dp(8), dp(12), dp(12))
         addView(TextView(context).apply {
             text = getString(R.string.main_compose_hint)
             textSize = 15f
-            setTextColor(Palette.TEXT_3)
+            setTextColor(if (glassMode) Palette.TEXT else Palette.TEXT_3)
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(14), 0, dp(14), 0)
             background = android.graphics.drawable.RippleDrawable(
-                android.content.res.ColorStateList.valueOf(Palette.RIPPLE), context.rounded(Palette.RAISED, 12f), null)
+                android.content.res.ColorStateList.valueOf(Palette.RIPPLE), glassFace(Palette.RAISED), context.rounded(android.graphics.Color.WHITE, barRadius))
             contentDescription = getString(R.string.main_compose_desc)
             setOnClickListener { setCompose(true) }
         }, LinearLayout.LayoutParams(0, dp(44), 1f))
@@ -592,16 +896,21 @@ class MainActivity : Activity() {
         composeSpacer = View(context)
         addView(composeSpacer, LinearLayout.LayoutParams(0, 0, 0f))
         compose = EditText(context).apply {
+            addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { if (count > 0) inputStarted() }
+                override fun afterTextChanged(s: android.text.Editable?) = Unit
+            })
             hint = getString(R.string.main_compose_hint)
             textSize = 15f
             setTextColor(Palette.TEXT)
-            setHintTextColor(Palette.TEXT_3)
+            setHintTextColor(if (glassMode) Palette.TEXT_DIM else Palette.TEXT_3)
             highlightColor = Palette.accentTint()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 textCursorDrawable = context.rounded(Palette.ACCENT_FG, 0f).apply { setSize(dp(2), 0) }
             }
             // 正在输入：分组底色加一圈 2dp 强调色（焦点）
-            background = context.rounded(Palette.RAISED, 12f, Palette.ACCENT_FG, strokeDp = 2f)
+            background = context.rounded(Palette.RAISED, barRadius, Palette.ACCENT_FG, strokeDp = 2f).also { glassFaces += it to Palette.RAISED }
             setPadding(dp(14), dp(10), dp(14), dp(10))
             minHeight = dp(44)
             maxLines = 4
@@ -664,8 +973,9 @@ class MainActivity : Activity() {
         switchLp.width = size
         switchLp.height = size
         switchLp.marginStart = (dp(8) * q).toInt()
-        switchShape.color = dev.antty.ui.Themes.blend(bg, Palette.RAISED, q)
-        switchShape.radius = small * cfg.radiusClamped / 100f * (1 - q) + dp(12) * q
+        // 有玻璃时底板让给玻璃
+        switchShape.color = if (glassOn) 0 else dev.antty.ui.Themes.blend(bg, Palette.RAISED, q)
+        switchShape.radius = small * cfg.radiusClamped / 100f * (1 - q) + dp(barRadius) * q
         switchShape.smooth = cfg.corner == Settings.CornerCurve.SMOOTH
         composeSwitch.invalidateOutline()
         imeGlyph.color = dev.antty.ui.Themes.blend(ink, Palette.TEXT, q)
@@ -690,9 +1000,10 @@ class MainActivity : Activity() {
         if (compose.visibility == View.VISIBLE || composeSend.visibility == View.VISIBLE) inner = maxOf(inner, row)
         (composeBar.layoutParams as LinearLayout.LayoutParams).topMargin = if (composeDocked) 0 else -(inner + 2 * pad)
         // 收起时不画底色，只剩按钮本身
-        composeBar.setBackgroundColor((Palette.SCREEN and 0x00FFFFFF) or ((255 * q).toInt() shl 24))
+        composeBar.setBackgroundColor(if (glassOn) 0 else (Palette.SCREEN and 0x00FFFFFF) or ((255 * q).toInt() shl 24))
         composeSwitch.contentDescription = getString(if (composeOpen) R.string.main_switch_builtin_keyboard else R.string.kb_switch_ime)
         composeBar.requestLayout()
+        yieldToCard()
     }
 
     /**
@@ -856,6 +1167,12 @@ class MainActivity : Activity() {
         getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("antty", text))
     }
 
+    /** 输入行、图标按钮的圆角：玻璃模式是胶囊 / 圆 */
+    private val barRadius: Float get() = if (glassMode) GlassScene.RADIUS_BAR else 12f
+
+    /** 圆角底板，有玻璃时变透明 */
+    private fun glassFace(color: Int) = rounded(color, barRadius).also { glassFaces += it to color }
+
     /** 图标按钮（44dp、圆角 12）：[filled] 是主按钮（强调色），[tonal] 是分组底色，都不是就透明。 */
     private fun iconButton(
         kind: Icon.Kind, label: String,
@@ -866,14 +1183,14 @@ class MainActivity : Activity() {
         contentDescription = label
         scaleType = android.widget.ImageView.ScaleType.CENTER
         val face = when {
-            filled -> context.rounded(Palette.PRIMARY, 12f)
-            tonal -> context.rounded(Palette.RAISED, 12f)
+            filled -> glassFace(Palette.PRIMARY)
+            tonal -> glassFace(Palette.RAISED)
             else -> null
         }
         background = android.graphics.drawable.RippleDrawable(
             android.content.res.ColorStateList.valueOf(Palette.RIPPLE), face,
-            if (face == null) context.rounded(android.graphics.Color.WHITE, 12f) else null)
-        setOnClickListener { onClick() }
+            if (face == null || glassMode) context.rounded(android.graphics.Color.WHITE, barRadius) else null)
+        setOnClickListener { (drawable as? Icon)?.play(); onClick() }
     }
 
 
@@ -969,22 +1286,11 @@ class MainActivity : Activity() {
 
     private fun buildEmpty() {
         emptyView.removeAllViews()
-        fun action(label: String, primary: Boolean, onClick: () -> Unit) = TextView(this).apply {
-            text = label
-            textSize = 15f
-            gravity = Gravity.CENTER
-            minHeight = dp(48)
-            setPadding(dp(20), 0, dp(20), 0)
-            maxLines = 1
-            ellipsize = android.text.TextUtils.TruncateAt.END
-            setTextColor(if (primary) Palette.ON_PRIMARY else Palette.TEXT)
-            typeface = if (primary) dev.antty.ui.UiType.SEMIBOLD else dev.antty.ui.UiType.MEDIUM
-            isFocusable = true
-            background = android.graphics.drawable.RippleDrawable(
-                android.content.res.ColorStateList.valueOf(Palette.RIPPLE),
-                rounded(if (primary) Palette.PRIMARY else Palette.RAISED, 12f), null)
-            setOnClickListener { onClick() }
-        }
+        fun action(label: String, primary: Boolean, onClick: () -> Unit) =
+            styledButton(label, if (primary) BtnStyle.PRIMARY else BtnStyle.TONAL, onClick = onClick).apply {
+                minHeight = dp(48)
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            }
         val width = dp(minOf(320, metrics.widthDp - 48))
         fun lp(top: Int) = LinearLayout.LayoutParams(width, WRAP).apply { topMargin = dp(top) }
         emptyView.addView(TextView(this).apply {
@@ -1194,6 +1500,9 @@ class MainActivity : Activity() {
     private fun refreshTabs() {
         val sessions = manager.sessions
         val ids = sessions.mapTo(HashSet()) { it.id }
+        // 主屏刚建好、把已有会话摆上去时不演「+ 变 >_」
+        val live = tabViews.isNotEmpty() || showingEmpty
+        val waiting = manager.approvals.pending.value.mapTo(HashSet()) { it.sessionId }
         tabViews.entries.removeAll { (id, tab) ->
             (id !in ids).also { gone ->
                 if (gone) tabs.removeView(tab)
@@ -1201,15 +1510,15 @@ class MainActivity : Activity() {
         }
         sessions.forEachIndexed { i, entry ->
             val tab = tabViews.getOrPut(entry.id) {
-                SessionTab(this, entry.name, onSelect = { show(entry) }, onClose = { confirmClose(entry) })
+                SessionTab(this, entry.name, onSelect = { show(entry) }, onClose = { confirmClose(entry) }, glass = glassMode).also { if (live) it.bornFromPlus() }
             }
             // 顺序和会话列表一致（新会话排在最后）
             if (tabs.indexOfChild(tab) != i) {
                 (tab.parent as? ViewGroup)?.removeView(tab)
-                tabs.addView(tab, i, LinearLayout.LayoutParams(WRAP, dp(36)).apply { if (i > 0) marginStart = dp(4) })
+                tabs.addView(tab, i, LinearLayout.LayoutParams(WRAP, dp(SessionTab.TOUCH_DP)))
             }
-            (tab.layoutParams as LinearLayout.LayoutParams).marginStart = if (i > 0) dp(4) else 0
             tab.active = entry === current
+            tab.waiting = entry.id in waiting
         }
         tabs.requestLayout()
         // 当前标签滚到看得见的地方
@@ -1263,34 +1572,62 @@ class MainActivity : Activity() {
 
     private fun confirmClose(entry: SessionManager.Entry) {
         showDialog(getString(R.string.main_close_title, entry.name), getString(R.string.main_close_body), mono = false,
-            DialogButton(getString(R.string.common_cancel), DialogStyle.NEUTRAL) {},
-            DialogButton(getString(R.string.main_close_session), DialogStyle.DANGER) { closeSession(entry) })
+            DialogButton(getString(R.string.common_cancel), BtnStyle.TONAL) {},
+            DialogButton(getString(R.string.main_close_session), BtnStyle.DANGER) { closeSession(entry) })
     }
 
     /**
      * 点到了终端里的链接：先确认再打开。链接来自终端输出（可能是 Agent 写的，OSC 8 显示的文字也可以和地址不一样），
      * 所以框里显示完整地址；只有 http(s) 和 mailto 能直接打开，别的（file:// 等）只能复制。
+     *
+     * 屏幕上直接看得见地址的 http(s) 链接可以选「本会话不再询问」（记在 [SessionManager.Entry] 上，会话关了就没了）。
+     * [shown] 不为 null 是 OSC 8 链接、显示的文字和地址不一样：两样都写出来，每次都问。
      */
-    private fun showLink(uri: String) {
+    private fun showLink(uri: String, shown: String?) {
         val scheme = uri.substringBefore(':').lowercase(java.util.Locale.ROOT)
         val openable = scheme in setOf("http", "https", "mailto")
+        val entry = current
+        val canTrust = shown == null && entry != null && (scheme == "http" || scheme == "https")
+        if (canTrust && entry?.openLinksDirectly == true) {
+            openLink(uri)
+            return
+        }
+        val trust = if (!canTrust) null else android.widget.CheckBox(this).apply {
+            text = getString(R.string.main_link_dont_ask)
+            textSize = 14f
+            setTextColor(Palette.TEXT)
+            background = null
+            buttonTintList = null
+            buttonDrawable = android.graphics.drawable.StateListDrawable().apply {
+                addState(intArrayOf(android.R.attr.state_checked), checkboxDrawable(true))
+                addState(intArrayOf(), checkboxDrawable(false))
+            }
+            // 换勾选图时系统会把最小高度改成图的高度，所以放在它后面
+            minHeight = dp(48)
+            setPadding(dp(12), 0, 0, 0)
+        }
         val buttons = buildList {
-            add(DialogButton(getString(R.string.common_copy), if (openable) DialogStyle.NEUTRAL else DialogStyle.PRIMARY) {
+            add(DialogButton(getString(R.string.common_copy), if (openable) BtnStyle.TONAL else BtnStyle.PRIMARY) {
                 copyToClipboard(uri)
                 Toast.makeText(this@MainActivity, getString(R.string.main_link_copied), Toast.LENGTH_SHORT).show()
             })
-            if (openable) add(DialogButton(getString(R.string.main_link_open), DialogStyle.PRIMARY) {
-                val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(uri)).addCategory(Intent.CATEGORY_BROWSABLE)
-                runCatching { startActivity(intent) }.onFailure {
-                    Toast.makeText(this@MainActivity, getString(R.string.main_link_no_app), Toast.LENGTH_SHORT).show()
-                }
+            if (openable) add(DialogButton(getString(R.string.main_link_open), BtnStyle.PRIMARY) {
+                if (trust?.isChecked == true) entry?.openLinksDirectly = true
+                openLink(uri)
             })
         }
-        showDialog(getString(if (openable) R.string.main_link_title else R.string.main_link_title_copy), uri, mono = true, *buttons.toTypedArray())
+        showDialog(getString(if (openable) R.string.main_link_title else R.string.main_link_title_copy), uri, mono = true, *buttons.toTypedArray(),
+            lead = shown?.takeIf { it.isNotBlank() }?.let { getString(R.string.main_link_shown_as, it) }, extra = trust)
     }
 
-    private enum class DialogStyle { NEUTRAL, PRIMARY, DANGER }
-    private class DialogButton(val label: String, val style: DialogStyle, val onClick: () -> Unit)
+    private fun openLink(uri: String) {
+        val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(uri)).addCategory(Intent.CATEGORY_BROWSABLE)
+        runCatching { startActivity(intent) }.onFailure {
+            Toast.makeText(this, getString(R.string.main_link_no_app), Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private class DialogButton(val label: String, val style: BtnStyle, val onClick: () -> Unit)
 
     /** 主屏的居中对话框（关会话确认、链接）：OVERLAY 底、圆角 20，按钮一排平分。 */
     private fun showDialog(
@@ -1300,30 +1637,12 @@ class MainActivity : Activity() {
         onDismissed: ((quiet: Boolean) -> Unit)? = null,
     ): android.app.Dialog {
         closeDialog?.let { dismissQuietly(it) }
-        val dialog = android.app.Dialog(this, android.R.style.Theme_DeviceDefault_Dialog_NoActionBar)
+        val dialog = android.app.Dialog(this, R.style.AnttyDialog)
         var decided = false
-        fun button(b: DialogButton) = TextView(this).apply {
-            text = b.label
-            textSize = 15f
-            gravity = Gravity.CENTER
-            minHeight = dp(44)
-            maxLines = 1
-            setTextColor(when (b.style) {
-                DialogStyle.DANGER -> Palette.ON_DANGER
-                DialogStyle.PRIMARY -> Palette.ON_PRIMARY
-                DialogStyle.NEUTRAL -> Palette.TEXT
-            })
-            typeface = if (b.style == DialogStyle.NEUTRAL) dev.antty.ui.UiType.MEDIUM else dev.antty.ui.UiType.SEMIBOLD
-            background = rounded(when (b.style) {
-                DialogStyle.DANGER -> Palette.DANGER
-                DialogStyle.PRIMARY -> Palette.PRIMARY
-                DialogStyle.NEUTRAL -> Palette.FILL_2
-            }, 12f)
-            setOnClickListener { decided = true; dialog.dismiss(); b.onClick() }
-        }
+        fun button(b: DialogButton) = styledButton(b.label, b.style) { decided = true; dialog.dismiss(); b.onClick() }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = rounded(Palette.OVERLAY, 20f)
+            if (!Palette.GLASS) background = rounded(Palette.OVERLAY, 20f)
             setPadding(dp(24), dp(24), dp(24), dp(20))
             addView(TextView(context).apply {
                 text = title
@@ -1362,7 +1681,7 @@ class MainActivity : Activity() {
             }, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(20) })
         }
         dialog.setContentView(android.widget.FrameLayout(this).apply {
-            setPadding(dp(24), dp(24), dp(24), dp(24))
+            if (!Palette.GLASS) setPadding(dp(24), dp(24), dp(24), dp(24))
             addView(content)
         })
         dialog.setCanceledOnTouchOutside(true)
@@ -1419,8 +1738,8 @@ class MainActivity : Activity() {
             contentDescription = getString(R.string.ssh_password_title, host.address)
         }
         val dialog = showDialog(getString(R.string.ssh_password_title, host.address), "", mono = false,
-            DialogButton(getString(R.string.common_cancel), DialogStyle.NEUTRAL) {},
-            DialogButton(getString(R.string.ssh_connect), DialogStyle.PRIMARY) { startSsh(host, input.text.toString()) },
+            DialogButton(getString(R.string.common_cancel), BtnStyle.TONAL) {},
+            DialogButton(getString(R.string.ssh_connect), BtnStyle.PRIMARY) { startSsh(host, input.text.toString()) },
             extra = input)
         input.setOnEditorActionListener { _, _, _ ->
             val pw = input.text.toString()
@@ -1484,9 +1803,9 @@ class MainActivity : Activity() {
         self = showDialog(
             getString(if (changed) R.string.ssh_hostkey_changed_title else R.string.ssh_hostkey_new_title, addr),
             "${req.algorithm}\n${req.fingerprint}", mono = true,
-            DialogButton(getString(R.string.common_deny), DialogStyle.NEUTRAL) { req.respond(false) },
+            DialogButton(getString(R.string.common_deny), BtnStyle.TONAL) { req.respond(false) },
             DialogButton(getString(if (changed) R.string.ssh_hostkey_replace else R.string.ssh_hostkey_trust),
-                if (changed) DialogStyle.DANGER else DialogStyle.PRIMARY) { req.respond(true) },
+                if (changed) BtnStyle.DANGER else BtnStyle.PRIMARY) { req.respond(true) },
             lead = getString(if (changed) R.string.ssh_hostkey_changed_lead else R.string.ssh_hostkey_new_lead),
             onCancel = { req.respond(false) },
             // 按对话框比：同一个请求被顶掉后重新弹出时，旧对话框迟到的关闭回调不清掉新的
@@ -1522,8 +1841,8 @@ class MainActivity : Activity() {
         }
         var self: android.app.Dialog? = null
         self = showDialog(getString(R.string.ssh_failed_title), parts.getOrNull(2).orEmpty(), mono = true,
-            DialogButton(getString(R.string.common_close), DialogStyle.NEUTRAL) {},
-            DialogButton(getString(R.string.common_retry), DialogStyle.PRIMARY) { entry.sshHostId?.let { connectSsh(it) } },
+            DialogButton(getString(R.string.common_close), BtnStyle.TONAL) {},
+            DialogButton(getString(R.string.common_retry), BtnStyle.PRIMARY) { entry.sshHostId?.let { connectSsh(it) } },
             lead = getString(msg),
             onDismissed = { quiet ->
                 if (failureDialog === self) {
@@ -1540,6 +1859,7 @@ class MainActivity : Activity() {
 
     private fun updateCloseDialogWidth(dialog: android.app.Dialog) {
         val maxDp = LayoutMetrics.SHEET_CENTER_MAX_WIDTH_DP
+        if (Palette.GLASS) return dialog.glassPanel(dp(minOf(metrics.widthDp - 48, maxDp)), null)
         dialog.window?.setLayout(if (metrics.widthDp > maxDp) dp(maxDp) else MATCH, WRAP)
     }
 
@@ -1557,6 +1877,8 @@ class MainActivity : Activity() {
         }
         if (::keyboard.isInitialized) {
             keyboard.applyMetrics(next)
+            // 竖屏键盘比横屏窗口还高：转过去的那一次布局里终端高度是 0，系统会清掉它的焦点。换好尺寸后还给它
+            if (keyboard.visibility == View.VISIBLE) keyboard.post { if (currentFocus == null) restoreTerminalFocus() }
         }
         closeDialog?.let { updateCloseDialogWidth(it) }
     }
@@ -1623,6 +1945,8 @@ class MainActivity : Activity() {
         if (checkPalette()) return
         applyTerminalSettings(s.terminal)
         applyKeyboardSettings(s.keyboard)
+        applyTerminalImage(s.appearance.terminalImage)
+        if (!s.appearance.holidaySnow) endSnow() else snow?.style = s.appearance.snowStyle
     }
 
     /**
@@ -1737,7 +2061,7 @@ class MainActivity : Activity() {
         }
         if (fromAttachChange && k.autoPhysicalKeyboard && keyboard.visibility == View.VISIBLE) {
             if (physical && !wasPhysical) keyboard.barOnly = true
-            else if (!physical && wasPhysical) keyboard.barOnly = false
+            else if (!physical && wasPhysical) keyboard.barOnly = keyboard.defaultBarOnly()
         }
         if (hw && !blockIme && !composeOpen) {
             getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(activeTerminalView().windowToken, 0)
@@ -1778,7 +2102,7 @@ class MainActivity : Activity() {
     private fun showKeyboard(forceFull: Boolean = false) {
         // 展开内置键盘时收起系统键盘（不屏蔽系统输入法时可能开着）
         if (!blockIme) getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(activeTerminalView().windowToken, 0)
-        keyboard.barOnly = keyboard.physicalMode && !forceFull
+        keyboard.barOnly = !forceFull && keyboard.defaultBarOnly()
         keyboard.visibility = View.VISIBLE
         bottomBar.visibility = View.GONE
         // 打磨稿 01b：键盘直接接在输出区下面，中间没有分隔线
@@ -2087,6 +2411,7 @@ class MainActivity : Activity() {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val k = event.keyCode
+        if (event.action == KeyEvent.ACTION_DOWN && !isSystemPassThrough(k) && k != KeyEvent.KEYCODE_BACK && !KeyEvent.isModifierKey(k)) inputStarted()
         val kbSettings = manager.settings.settings.value.keyboard
         if (k == KeyEvent.KEYCODE_CAPS_LOCK && kbSettings.capsLockAction == Settings.CapsLockAction.CTRL) {
             remappedCtrlDown = event.action == KeyEvent.ACTION_DOWN
@@ -2219,6 +2544,7 @@ class MainActivity : Activity() {
 
     private inner class KeyboardListener : AnttyKeyboard.Listener {
         override fun onKey(keyCode: Int, meta: Int) {
+            inputStarted()
             val now = SystemClock.uptimeMillis()
             if (current?.isNewEngine == true) {
                 val m = withOneShot(meta)
@@ -2241,7 +2567,7 @@ class MainActivity : Activity() {
                     engineView.clearSelection()
                     if (!text.isNullOrEmpty()) copyToClipboard(text)
                 } else {
-                    val (x, y) = engineView.lastTap ?: (engineView.width / 2f to engineView.height / 2f)
+                    val (x, y) = engineView.lastTap ?: (engineView.contentW / 2f to engineView.contentH / 2f)
                     engineView.startSelectionAt(x, y)
                 }
                 return
@@ -2255,6 +2581,7 @@ class MainActivity : Activity() {
         }
 
         override fun onPaste() {
+            inputStarted()
             val clip = getSystemService(ClipboardManager::class.java).primaryClip ?: return
             val text = clip.getItemAt(0)?.coerceToText(this@MainActivity)?.toString() ?: return
             val entry = current ?: return
@@ -2272,15 +2599,41 @@ class MainActivity : Activity() {
 
     // ---------- 审批 ----------
 
+    /** 批准卡片开着时收起的输入法按钮让开：它叠在终端右下角，会压住卡片、挨着「允许一次」。 */
+    private fun yieldToCard() {
+        if (!::cardHost.isInitialized) return
+        val hide = cardHost.visibility == View.VISIBLE && !cardLeaving && !composeOpen
+        composeSwitch.visibility = if (hide) View.INVISIBLE else View.VISIBLE
+    }
+
     private fun showApprovals(list: List<ApprovalCenter.Pending>) {
+        val waiting = list.mapTo(HashSet()) { it.sessionId }
+        for ((id, tab) in tabViews) tab.waiting = id in waiting
+        if (waiting.isNotEmpty()) {
+            startTicker()
+        }
+        // 要人看清命令：有请求等着时先把雪藏起来
+        snow?.visibility = if (waiting.isEmpty()) View.VISIBLE else View.INVISIBLE
+        // 用户刚点完，盾牌还在变成 ✓ / ×：演完由 onSettled 再来一次
+        if (card.settling) return
         val first = list.firstOrNull()
         if (first == null) {
+            if (cardHost.visibility != View.VISIBLE || cardLeaving) return
             val hadFocus = card.hasFocus()
-            card.visibility = View.GONE
-            cardHost.visibility = View.GONE
+            cardLeaving = true
+            yieldToCard()
+            cardHost.animate().translationY(dp(40).toFloat()).alpha(0f).setDuration(CARD_OUT_MS)
+                .setInterpolator(android.view.animation.AccelerateInterpolator())
+                .withEndAction {
+                    cardLeaving = false
+                    card.visibility = View.GONE
+                    cardHost.visibility = View.GONE
+                }.start()
             if (hadFocus) restoreTerminalFocus()
             return
         }
+        val entering = cardHost.visibility != View.VISIBLE || cardLeaving
+        if (cardLeaving) { cardLeaving = false; cardHost.animate().cancel() }
         // 换了一个请求就从头（标题、命令）开始看；每秒刷新倒计时不动滚动位置
         val fresh = card.visibility != View.VISIBLE || cardHost.tag != first.id
         card.bind(first, list.size, System.currentTimeMillis())
@@ -2288,9 +2641,16 @@ class MainActivity : Activity() {
         cardHost.visibility = View.VISIBLE
         cardHost.tag = first.id
         if (fresh) cardHost.scrollTo(0, 0)
+        yieldToCard()
+        if (entering) {
+            cardHost.translationY = dp(40).toFloat()
+            cardHost.alpha = 0f
+            cardHost.animate().translationY(0f).alpha(1f).setDuration(CARD_IN_MS)
+                .setInterpolator(android.view.animation.DecelerateInterpolator(2f)).start()
+        }
     }
 
-    private fun notYet(what: String) = Toast.makeText(this, getString(R.string.main_not_yet_toast, what), Toast.LENGTH_SHORT).show()
+
 
     // 主屏在前台时审批走卡片，不在前台时走通知（SessionManager 里的 ApprovalNotifier）
     override fun onStart() {
@@ -2325,17 +2685,14 @@ class MainActivity : Activity() {
             if (issue == dev.antty.diag.Diagnostics.Issue.CRASH) R.string.main_diag_crash_title
             else R.string.main_diag_boot_title
         )
-        android.app.AlertDialog.Builder(this)
-            .setTitle(title)
-            .setMessage(getString(R.string.main_diag_msg))
-            .setPositiveButton(R.string.home_diag_save) { _, _ -> launchSaveDiagnostic() }
-            .setNeutralButton(R.string.home_diag_copy) { _, _ ->
+        showDialog(title, getString(R.string.main_diag_msg), mono = false,
+            DialogButton(getString(R.string.main_diag_continue), BtnStyle.TONAL) { clearStartupIssue() },
+            DialogButton(getString(R.string.home_diag_save), BtnStyle.PRIMARY) { launchSaveDiagnostic() },
+            // 三个按钮一行放不下：复制单独一行，点了不关，接着还能保存
+            extra = styledButton(getString(R.string.home_diag_copy)) {
                 copyDiagnosticReport(issue == dev.antty.diag.Diagnostics.Issue.BOOT_INCOMPLETE)
-                clearStartupIssue()
-            }
-            .setNegativeButton(R.string.main_diag_continue) { _, _ -> clearStartupIssue() }
-            .setOnCancelListener { clearStartupIssue() }
-            .show()
+            },
+            onCancel = { clearStartupIssue() })
     }
 
     private fun clearStartupIssue() {
@@ -2515,6 +2872,9 @@ class MainActivity : Activity() {
     }
 
     companion object {
+        /** 批准卡片滑进来 / 滑下去的时长。 */
+        private const val CARD_IN_MS = 320L
+        private const val CARD_OUT_MS = 200L
         /** 设置页要在终端里跑命令（编辑配置文件、环境修复）：打开主屏，新开一个会话跑 [SessionManager.consumeCommand] 给的命令。 */
         const val ACTION_OPEN_CONFIG = "dev.antty.action.OPEN_CONFIG"
         /** 设置页要重置环境：打开主屏，重置 [SessionManager.consumeReset] 给的环境。 */
@@ -2530,6 +2890,8 @@ class MainActivity : Activity() {
         /** 输入行换位置时滑过去的时长 */
         private const val COMPOSE_SLIDE_MS = 220L
         private const val PINCH_SAVE_MS = 500L
+        /** 玻璃顶栏左右的留白（dp） */
+        private const val GLASS_BAR_PAD = 12
         private const val STATE_SESSION = "session"
         private const val STATE_KEYBOARD = "keyboard"
         private const val STATE_PENDING_COMMAND = "pending_command"

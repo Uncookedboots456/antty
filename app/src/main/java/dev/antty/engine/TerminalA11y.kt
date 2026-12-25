@@ -150,15 +150,18 @@ internal class TerminalA11y(private val host: EngineView, private val session: (
     }
 
     private fun rowAt(y: Float): Int {
-        val i = ((y - host.paddingPx) / host.cellH.coerceAtLeast(1)).toInt()
-        return if (y >= host.paddingPx && rowVisible(i)) i else NONE
+        val top = host.contentY + host.paddingPx
+        val i = ((y - top) / host.cellH.coerceAtLeast(1)).toInt()
+        return if (y >= top && rowVisible(i)) i else NONE
     }
 
     private fun rowRect(i: Int): Rect {
         val pad = host.paddingPx
         val ch = host.cellH.coerceAtLeast(1)
-        val top = (pad + i * ch).coerceAtMost(host.height)
-        return Rect(pad, top, (host.width - pad).coerceAtLeast(pad), (top + ch).coerceAtMost(host.height))
+        val h = host.contentH
+        val top = (pad + i * ch).coerceAtMost(h)
+        return Rect(pad, top, (host.contentW - pad).coerceAtLeast(pad), (top + ch).coerceAtMost(h))
+            .apply { offset(host.contentX, host.contentY) }
     }
 
     @Suppress("DEPRECATION")

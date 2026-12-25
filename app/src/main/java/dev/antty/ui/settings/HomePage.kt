@@ -37,8 +37,6 @@ internal fun SettingsActivity.buildHome(body: LinearLayout) {
         addRow(g, r(R.string.home_row_engine, Icon.Kind.CHIP, engineLabel(s.terminal.engine)) { pickEngine() })
         addRow(g, r(R.string.home_row_scrollback, Icon.Kind.SCROLLBACK,
             resources.getQuantityString(R.plurals.home_rows, s.terminal.scrollbackRows, s.terminal.scrollbackRows)) { pickScrollback() })
-        addRow(g, r(R.string.home_row_prompt, Icon.Kind.PROMPT, todo = true))
-        addRow(g, r(R.string.home_row_layout, Icon.Kind.LAYOUT, todo = true))
     }
 
     section(body, getString(R.string.home_sec_appearance))
@@ -62,7 +60,7 @@ internal fun SettingsActivity.buildHome(body: LinearLayout) {
 
     section(body, getString(R.string.home_sec_system))
     group(body).let { g ->
-        addRow(g, r(R.string.home_row_bridge, Icon.Kind.SHIELD, "su · adb") { push(Screen.BRIDGE) })
+        addRow(g, r(R.string.home_row_bridge, Icon.Kind.SHIELD, bridgeSummary()) { push(Screen.BRIDGE) })
         addRow(g, r(R.string.home_row_repair, Icon.Kind.PULSE, trailing = repairStatusTag()) { push(Screen.REPAIR) })
         addRow(g, r(R.string.home_row_config, Icon.Kind.FILE) { openConfig() })
         addRow(g, r(R.string.home_row_diag, Icon.Kind.INFO) { showDiagnosticReport() })
@@ -156,19 +154,20 @@ private fun go(screen: Screen, anchorRes: Int? = null): SettingsActivity.() -> U
 /** 所有页面里的设置项（包括还没做的），文案和各页一致。 */
 private val ENTRIES = listOf(
     Entry(R.string.home_row_engine, intArrayOf(R.string.home_sec_terminal), "engine ghostty libghostty termux 渲染 经典 新") { pickEngine() },
-    Entry(R.string.home_row_prompt, intArrayOf(R.string.home_sec_terminal), "prompt ps1", todo = true),
-    Entry(R.string.home_row_layout, intArrayOf(R.string.home_sec_terminal), "标签 分屏 tab split", todo = true),
     Entry(R.string.home_row_scrollback, intArrayOf(R.string.home_sec_terminal), "scrollback 历史 行数") { pickScrollback() },
 
     Entry(R.string.home_row_theme, intArrayOf(R.string.home_sec_appearance), "主题 主題 配色 tokyo night storm moon day 深色 浅色 theme", action = go(Screen.APPEARANCE)),
-    Entry(R.string.home_e_import_scheme, intArrayOf(R.string.home_sec_appearance, R.string.home_row_theme), "导入 配色 iterm alacritty scheme", todo = true),
+    Entry(R.string.appearance_section_interface, intArrayOf(R.string.home_sec_appearance, R.string.home_row_theme), "界面主题 介面主題 liquid glass classic 液态玻璃 液態玻璃 毛玻璃 interface",
+        action = go(Screen.APPEARANCE, R.string.appearance_section_interface)),
+    Entry(R.string.appearance_section_image, intArrayOf(R.string.home_sec_appearance, R.string.home_row_theme), "背景图片 背景圖片 壁纸 桌布 填充 适应 拉伸 模糊 不透明度 wallpaper background image blur opacity fill fit stretch",
+        action = go(Screen.APPEARANCE, R.string.appearance_section_image)),
+    Entry(R.string.appearance_snow, intArrayOf(R.string.home_sec_appearance, R.string.home_row_theme), "圣诞 聖誕 下雪 飘雪 飄雪 驯鹿 馴鹿 christmas reindeer holiday snow",
+        action = go(Screen.APPEARANCE, R.string.appearance_section_interface)),
     Entry(R.string.home_e_accent, intArrayOf(R.string.home_sec_appearance, R.string.home_row_theme), "miku accent 自定义 跟随主题 取色 调色 rgb hsv 色相 饱和度 亮度 十六进制 hex 最近使用 picker",
         action = go(Screen.APPEARANCE, R.string.appearance_section_accent)),
     Entry(R.string.home_e_ansi16, intArrayOf(R.string.home_sec_appearance, R.string.home_row_theme), "颜色 色板 ansi color 十六进制 hex 背景 文字 光标颜色 background foreground cursor", action = go(Screen.APPEARANCE)),
     Entry(R.string.home_e_truecolor, intArrayOf(R.string.home_sec_appearance, R.string.home_row_theme, R.string.home_p_depth), "颜色深度 真彩色 truecolor 24-bit 24bit rgb colorterm 256 色",
         action = go(Screen.APPEARANCE, R.string.appearance_section_color_depth)),
-    Entry(R.string.home_e_background, intArrayOf(R.string.home_sec_appearance, R.string.home_row_theme), "纯色 图片 透明 background wallpaper", action = go(Screen.APPEARANCE, R.string.appearance_section_background)),
-    Entry(R.string.home_e_opacity, intArrayOf(R.string.home_sec_appearance, R.string.home_row_theme, R.string.home_e_background), "背景 透明 opacity", todo = true),
     Entry(R.string.home_row_cursor, intArrayOf(R.string.home_sec_appearance), "cursor 光标 游標", action = go(Screen.CURSOR)),
     Entry(R.string.home_e_cursor_shape, intArrayOf(R.string.home_sec_appearance, R.string.home_row_cursor), "cursor 游標 块 塊 竖线 豎線 下划线 下劃線 下划线 柔和 自动 decscusr", action = go(Screen.CURSOR)),
     Entry(R.string.home_e_cursor_blink, intArrayOf(R.string.home_sec_appearance, R.string.home_row_cursor), "cursor blink 闪烁 閃爍 周期 速度", action = go(Screen.CURSOR, R.string.appearance_section_blink)),
@@ -193,20 +192,14 @@ private val ENTRIES = listOf(
     Entry(R.string.home_e_kb_font, intArrayOf(R.string.home_sec_appearance, R.string.home_row_keyboard), "roboto bold 粗体 大写 keyboard font 键名", action = go(Screen.KEYBOARD)),
     Entry(R.string.home_e_haptics, intArrayOf(R.string.home_sec_appearance, R.string.home_row_keyboard), "haptics 震动 振动", action = go(Screen.KEYBOARD)),
     Entry(R.string.home_e_open_kb, intArrayOf(R.string.home_sec_appearance, R.string.home_row_keyboard), "keyboard 启动 展开", action = go(Screen.KEYBOARD)),
-    Entry(R.string.home_e_rime, intArrayOf(R.string.home_sec_appearance, R.string.home_row_keyboard), "中文 拼音 rime 词库", todo = true),
-    Entry(R.string.home_e_candidates, intArrayOf(R.string.home_sec_appearance, R.string.home_row_keyboard), "候选 中文", todo = true),
-    Entry(R.string.home_e_clip_preview, intArrayOf(R.string.home_sec_appearance, R.string.home_row_keyboard), "粘贴 预览 多行 clipboard paste 语音 voice", todo = true),
 
     Entry(R.string.home_row_daemon, intArrayOf(R.string.home_sec_session), "daemon 后台 背景 守护 守護", action = go(Screen.DAEMON)),
     Entry(R.string.home_e_keep_running, intArrayOf(R.string.home_sec_session, R.string.home_row_daemon), "后台 keep running", action = go(Screen.DAEMON)),
     Entry(R.string.home_e_restore, intArrayOf(R.string.home_sec_session, R.string.home_row_daemon), "restore 恢复", todo = true),
-    Entry(R.string.home_e_resume_agent, intArrayOf(R.string.home_sec_session, R.string.home_row_daemon), "agent 恢复", todo = true),
     Entry(R.string.home_e_browser, intArrayOf(R.string.home_sec_session, R.string.home_row_daemon), "共享 浏览器 tailscale 局域网", todo = true),
     Entry(R.string.home_row_cli, intArrayOf(R.string.home_sec_session), "antty cli 命令 自动化 run split capture events") { push(Screen.DAEMON, CLI_ANCHOR) },
     Entry(R.string.home_row_env, intArrayOf(R.string.home_sec_session), "linux debian trixie apt glibc proot 发行版 rootfs 环境 插件 ubuntu alpine arch oci docker import backup clone 导入 镜像 备份 克隆 匯入 映像 備份 複製", action = go(Screen.ENV)),
     Entry(R.string.home_row_ssh, intArrayOf(R.string.home_sec_session), "ssh key known_hosts 密钥 主机 金鑰 主機", action = go(Screen.SSH)),
-    Entry(R.string.home_e_android_shell, intArrayOf(R.string.home_sec_session, R.string.home_row_env), "插件 shell", todo = true),
-    Entry(R.string.home_e_vm, intArrayOf(R.string.home_sec_session, R.string.home_row_env), "avf vm 插件", todo = true),
 
     Entry(R.string.home_row_bridge, intArrayOf(R.string.home_sec_system), "su adb root 桥接 橋接 审批 批准 权限 權限", action = go(Screen.BRIDGE)),
     Entry(R.string.home_e_root_bridge, intArrayOf(R.string.home_sec_system, R.string.home_row_bridge), "su root", action = go(Screen.BRIDGE)),
@@ -215,7 +208,6 @@ private val ENTRIES = listOf(
     Entry(R.string.home_e_timeout, intArrayOf(R.string.home_sec_system, R.string.home_row_bridge), "超时 逾時 timeout 审批", action = go(Screen.BRIDGE)),
     Entry(R.string.home_e_allow_global, intArrayOf(R.string.home_sec_system, R.string.home_row_bridge), "全局 全域 global 危险", action = go(Screen.BRIDGE)),
     Entry(R.string.home_e_battery, intArrayOf(R.string.home_sec_system, R.string.home_row_bridge), "电池 電池 battery 后台 背景", action = go(Screen.BRIDGE)),
-    Entry(R.string.home_e_storage, intArrayOf(R.string.home_sec_system, R.string.home_row_bridge), "storage 文件 sdcard 共享存储", todo = true),
     Entry(R.string.home_row_config, intArrayOf(R.string.home_sec_system), "settings.json config 配置 設定檔") { openConfig() },
     Entry(R.string.home_row_repair, intArrayOf(R.string.home_sec_system), "dpkg apt 损坏 損壞 修复 修復 检查 檢查 体检 status status-old dpkg-tmp 重装 reinstall configure doctor repair",
         action = go(Screen.REPAIR)),

@@ -1,13 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="session_fnrow">功能键行</string>
-    <string name="session_customize_soon">自定义还没做</string>
-    <string name="session_fnrow_desc">功能键行：ESC、CTRL、ALT、HOME、END、方向键。自定义还没做</string>
-    <string name="session_customize_fnrow">自定义功能键行</string>
+    <string name="session_fnrow_desc">功能键行：ESC、CTRL、ALT、HOME、END、方向键</string>
     <string name="session_layout">布局</string>
     <string name="session_layout_title">键盘布局</string>
     <string name="session_layout_coding">编程</string>
-    <string name="session_layout_compact">紧凑</string>
     <string name="session_layout_physical">实体键盘</string>
     <string name="session_behavior">行为</string>
     <string name="session_block_ime">屏蔽系统输入法</string>
@@ -23,11 +20,6 @@
     <string name="session_right_alt">右 Alt 作 AltGr</string>
     <string name="session_back_esc">返回键映射为 Esc</string>
     <string name="session_tablet_shortcuts">平板快捷键</string>
-    <string name="session_rime">文字层 · librime</string>
-    <string name="session_rime_scheme">输入方案</string>
-    <string name="session_rime_candidates">候选词位置</string>
-    <string name="session_rime_clipboard">剪贴板预览</string>
-    <string name="session_rime_note">中文暂时用主屏的「插一句」。</string>
     <string name="session_caps_none">保持不变</string>
     <string name="session_meta_super">透传 Super</string>
     <string name="session_meta_alt">映射为 Alt</string>
@@ -43,12 +35,9 @@
     <string name="session_exit_other">命令自己的退出码</string>
     <string name="session_exit_desc">退出码 %1$s：%2$s</string>
     <string name="session_daemon_none">没有会话在运行</string>
-    <string name="session_daemon_manage_soon">管理还没做</string>
-    <string name="session_daemon_manage">会话管理</string>
     <string name="session_keep_restore">保持与恢复</string>
     <string name="session_keep_running">关闭界面后继续运行</string>
     <string name="session_restore_sessions">重启后恢复会话</string>
-    <string name="session_restore_agent">恢复 Agent 对话</string>
     <string name="session_sharing">共享</string>
     <string name="session_browser_access">从电脑浏览器接入</string>
     <string name="session_automation">自动化与 CLI</string>
@@ -65,8 +54,6 @@
     <string name="session_env_reset_title">重置 %1$s？</string>
     <string name="session_env_reset_msg">会关掉它的会话，用内置镜像重建系统。/root 保留；用 apt 装的软件包要重装（清单在 ~/antty-upgraded-packages.txt）。</string>
     <string name="session_env_reset_action">重置</string>
-    <string name="session_plugins">插件</string>
-    <string name="session_vm_avf">虚拟机（AVF）</string>
     <plurals name="session_daemon_running">
         <item quantity="other">%d 个会话运行中</item>
     </plurals>
@@ -84,4 +71,5 @@
     <string name="session_ime_radius">圆角</string>
     <string name="session_ime_square">方</string>
     <string name="session_ime_round">圆</string>
+    <string name="session_cli_adb">经批准后以 shell 身份操作 Android</string>
 </resources>

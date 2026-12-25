@@ -22,7 +22,6 @@
     <string name="bridge_battery_warn">后台会话可能被系统结束</string>
     <string name="bridge_battery_unrestricted">不受限</string>
     <string name="bridge_battery_restricted">受限</string>
-    <string name="bridge_storage">存储</string>
     <string name="bridge_section_danger">危险操作</string>
     <string name="bridge_allow_global">允许记住为「全局」</string>
     <string name="bridge_note_private">这一页不在配置文件里，Agent 改不了。</string>
@@ -77,4 +76,6 @@
     <string name="bridge_restart">重启</string>
     <string name="bridge_restart_title">重启 antty？</string>
     <string name="bridge_restart_body">所有会话都会结束。</string>
+    <string name="bridge_source_connected">已连接</string>
+    <string name="bridge_no_source">没有可用的来源</string>
 </resources>

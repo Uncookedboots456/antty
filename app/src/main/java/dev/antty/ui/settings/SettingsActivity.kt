@@ -39,11 +39,15 @@ import dev.antty.ui.Palette
 import dev.antty.ui.Themes
 import dev.antty.ui.dp
 import dev.antty.ui.rounded
+import dev.antty.ui.surface
+import dev.antty.ui.pageGround
+import dev.antty.ui.GlassDrawable
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** 设置里的各个页面，栈里放的就是它们。 */
 internal enum class Screen(val titleRes: Int) {
@@ -144,6 +148,12 @@ class SettingsActivity : Activity() {
     internal val exportDiagRequest = 44
     /** SSH 导入私钥：选文件。请求码不能和上面重复：44 曾经撞上诊断导出，选中的私钥文件被报告覆盖。 */
     internal val pickSshKeyRequest = 45
+    /** 终端背景：选图片。 */
+    internal val pickImageRequest = 46
+    /** 主题页：正在读预览用的背景图、要的模糊程度、「图片」卡片上的缩略图。 */
+    internal var previewJob: kotlinx.coroutines.Job? = null
+    internal var previewBlur = 0
+    internal var imageThumb: dev.antty.ui.TerminalImageDrawable? = null
 
     /** 环境详情页看的是哪个环境（id）。 */
     internal var selectedEnv: String? = null
@@ -186,6 +196,7 @@ class SettingsActivity : Activity() {
             }
         }
         ui.launch { store.bridge.collect { requestRender() } }
+        ui.launch { store.imageVersion.collect { requestRender() } }
         ui.launch { store.error.collect { requestRender() } }
         ui.launch { manager.approvals.remembered.collect { requestRender() } }
         ui.launch { manager.count.collect { requestRender() } }
@@ -244,7 +255,7 @@ class SettingsActivity : Activity() {
         val focus = captureFocus()
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Palette.SCREEN)
+            if (!Palette.GLASS) setBackgroundColor(Palette.SCREEN)
         }
         // targetSdk 35 强制全面屏：自己让出状态栏、导航栏、挖孔和输入法
         root.setOnApplyWindowInsetsListener { v, insets ->
@@ -290,9 +301,18 @@ class SettingsActivity : Activity() {
         header.addView(search, lp(height = dp(44), top = dp(12)))
         root.addView(header, lp(width = colW).apply { gravity = Gravity.CENTER_HORIZONTAL })
 
-        body = column().apply { setPadding(hPad, dp(4), hPad, dp(24)) }
+        body = column().apply {
+            setPadding(hPad, dp(4), hPad, dp(24))
+            // 主题缩略图的选中圈往两边多出 4dp，默认会被边距裁掉（最左、最右一列缺一截）
+            clipToPadding = false
+        }
         scroll = ScrollView(this).apply {
             isFillViewport = true
+            if (Palette.GLASS) {
+                // 顶栏是透明的：内容滚到顶上时淡出，不硬切
+                isVerticalFadingEdgeEnabled = true
+                setFadingEdgeLength(dp(20))
+            }
             addView(body, FrameLayout.LayoutParams(colW, WRAP, Gravity.CENTER_HORIZONTAL))
         }
         root.addView(scroll, lp(height = 0, weight = 1f))
@@ -300,7 +320,7 @@ class SettingsActivity : Activity() {
         footerContent = FrameLayout(this)
         footer = column().apply {
             visibility = View.GONE
-            setBackgroundColor(Palette.SCREEN)
+            if (!Palette.GLASS) setBackgroundColor(Palette.SCREEN)
             addView(View(context).apply { setBackgroundColor(Palette.FILL) }, lp(height = dp(1)))
             addView(footerContent, lp(width = colW).apply { gravity = Gravity.CENTER_HORIZONTAL })
         }
@@ -311,7 +331,8 @@ class SettingsActivity : Activity() {
         pageRoot = root
         setContentView(root)
         root.requestFocus()
-        window.decorView.setBackgroundColor(Palette.SCREEN)
+        window.decorView.background = pageGround()
+        if (Palette.GLASS) root.viewTreeObserver.addOnPreDrawListener { GlassDrawable.refreshMoved(); true }
         // 状态栏 / 导航栏图标深浅跟着主题（insetsController 要在 setContentView 之后才有）
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
@@ -356,21 +377,21 @@ class SettingsActivity : Activity() {
     }
 
     private fun topBar(colW: Int): View = FrameLayout(this).apply {
-        setBackgroundColor(Palette.SCREEN)
+        if (!Palette.GLASS) setBackgroundColor(Palette.SCREEN)
         val sidePad = if (metrics.widthClass == LayoutMetrics.WidthClass.NARROW) dp(4) else dp(8)
         topBarInner = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(sidePad, 0, sidePad, 0)
             addView(ImageButton(context).apply {
-                setImageDrawable(Icon(Icon.Kind.BACK, Palette.TEXT, dp(24)))
+                setImageDrawable(Icon(Icon.Kind.BACK, Palette.TEXT, dp(24), strokeWidth = 1.75f))
                 scaleType = ImageView.ScaleType.CENTER
                 contentDescription = getString(R.string.common_back)
-                background = pressable(null, 12f)
+                background = if (Palette.GLASS) pressable(surface(14f), 22f) else pressable(null, 12f)
                 setOnClickListener { back() }
             }, lp(dp(44), dp(44)))
             titleView = text(null, 20f, Palette.TEXT, weight = 600).apply { isAccessibilityHeading = true; maxLines = 1 }
-            addView(titleView, lp(0, WRAP, 1f, start = dp(4)))
+            addView(titleView, lp(0, WRAP, 1f, start = dp(if (Palette.GLASS) 12 else 4)))
         }
         addView(topBarInner, FrameLayout.LayoutParams(colW, MATCH, Gravity.CENTER_HORIZONTAL))
     }
@@ -383,8 +404,8 @@ class SettingsActivity : Activity() {
         highlightColor = Palette.accentTint()
         textCursorDrawable = rounded(Palette.ACCENT_FG, 0f).apply { setSize(dp(2), 0) }
         // 分组底色、不描边；有焦点时一圈 2dp 强调色
-        background = rounded(Palette.RAISED, 12f)
-        setCompoundDrawablesRelativeWithIntrinsicBounds(Icon(Icon.Kind.SEARCH, Palette.TEXT_3, dp(18)), null, null, null)
+        background = surface(12f)
+        setCompoundDrawablesRelativeWithIntrinsicBounds(Icon(Icon.Kind.SEARCH, Palette.TEXT_3, dp(18), strokeWidth = 1.75f), null, null, null)
         compoundDrawablePadding = dp(10)
         setPadding(dp(14), 0, dp(14), 0)
         isSingleLine = true
@@ -392,7 +413,7 @@ class SettingsActivity : Activity() {
         contentDescription = getString(R.string.settings_search)
         setText(query)
         setOnFocusChangeListener { v, has ->
-            background = if (has) rounded(Palette.RAISED, 12f, Palette.ACCENT_FG, strokeDp = 2f) else rounded(Palette.RAISED, 12f)
+            background = surface(12f, ring = if (has) Palette.ACCENT_FG else null)
             if (!has) hideIme(v)
         }
         setOnEditorActionListener { v, _, _ -> hideIme(v); true }
@@ -645,8 +666,28 @@ class SettingsActivity : Activity() {
 
     internal fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
 
-    /** 回到主屏，新开一个会话用编辑器打开 ~/.config/antty/settings.json。 */
-    internal fun openConfig() = runInTerminal(SessionManager.OPEN_CONFIG_COMMAND)
+    /** 打开 settings.json：交给别的 App，或者回到主屏新开一个会话用 vim / nano 打开（没装的先装）。 */
+    internal fun openConfig() {
+        ui.launch {
+            val editors = SessionManager.EDITORS
+            val installed = withContext(Dispatchers.IO) { editors.map { manager.hasCommand(it) } }
+            if (isFinishing || isDestroyed) return@launch
+            val labels = editors.mapIndexed { i, e -> if (installed[i]) e else getString(R.string.settings_editor_install, e) }
+            choose(getString(R.string.settings_open_config), null, listOf(getString(R.string.settings_open_other_app)) + labels, -1) { i ->
+                if (i == 0) openConfigElsewhere() else runInTerminal(manager.openConfigCommand(editors[i - 1]))
+            }
+        }
+    }
+
+    private fun openConfigElsewhere() {
+        val uri = dev.antty.settings.ConfigProvider.URI
+        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        fun intent(action: String) = Intent(action).setDataAndType(uri, "text/plain").addFlags(flags)
+        // 有的编辑器只登记了「编辑」，有的只登记了「查看」：两种都列出来
+        val chooser = Intent.createChooser(intent(Intent.ACTION_VIEW), null)
+            .putExtra(Intent.EXTRA_ALTERNATE_INTENTS, arrayOf(intent(Intent.ACTION_EDIT))).addFlags(flags)
+        runCatching { startActivity(chooser) }.onFailure { toast(getString(R.string.settings_no_editor_app)) }
+    }
 
     /** 回到主屏，新开一个会话跑 [command]（人看得见输出，可以随时 Ctrl+C）。 */
     internal fun runInTerminal(command: String) {
@@ -675,6 +716,7 @@ class SettingsActivity : Activity() {
         val uri = data?.data
         when (requestCode) {
             pickFontRequest -> if (resultCode == RESULT_OK && uri != null) importFont(uri)
+            pickImageRequest -> if (resultCode == RESULT_OK && uri != null) importImage(uri)
             pickRootfsRequest -> if (resultCode == RESULT_OK && uri != null) onRootfsPicked(uri)
             pickSshKeyRequest -> if (resultCode == RESULT_OK && uri != null) onSshKeyPicked(uri)
             backupRequest -> if (resultCode == RESULT_OK && uri != null) onBackupTarget(uri) else pendingBackup = null
@@ -690,10 +732,14 @@ class SettingsActivity : Activity() {
 
     /** 弹出本地脱敏诊断报告操作框：复制或保存为文本文件（不申请存储权限、不联网）。 */
     internal fun showDiagnosticReport() {
-        android.app.AlertDialog.Builder(this)
-            .setTitle(R.string.home_diag_title)
-            .setMessage(R.string.home_diag_desc)
-            .setPositiveButton(R.string.home_diag_save) { _, _ ->
+        choose(getString(R.string.home_diag_title), getString(R.string.home_diag_desc),
+            listOf(getString(R.string.home_diag_copy), getString(R.string.home_diag_save)), selected = -1) { i ->
+            if (i == 0) {
+                val report = dev.antty.diag.Diagnostics.buildReport(this, manager)
+                val cm = getSystemService(android.content.ClipboardManager::class.java)
+                cm?.setPrimaryClip(android.content.ClipData.newPlainText("antty diagnostic report", report))
+                toast(getString(R.string.home_diag_copied))
+            } else {
                 val version = runCatching { packageManager.getPackageInfo(packageName, 0).versionName ?: "unknown" }.getOrDefault("unknown")
                 val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
@@ -703,14 +749,7 @@ class SettingsActivity : Activity() {
                 runCatching { startActivityForResult(intent, exportDiagRequest) }
                     .onFailure { toast(getString(R.string.home_diag_save_failed)) }
             }
-            .setNeutralButton(R.string.home_diag_copy) { _, _ ->
-                val report = dev.antty.diag.Diagnostics.buildReport(this, manager)
-                val cm = getSystemService(android.content.ClipboardManager::class.java)
-                cm?.setPrimaryClip(android.content.ClipData.newPlainText("antty diagnostic report", report))
-                toast(getString(R.string.home_diag_copied))
-            }
-            .setNegativeButton(R.string.common_cancel, null)
-            .show()
+        }
     }
 
     companion object {

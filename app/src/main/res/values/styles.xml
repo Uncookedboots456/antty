@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 自己画底的对话框。windowIsTranslucent：没有它，系统不给窗口做背景模糊（界面主题 Liquid Glass） -->
+    <style name="AnttyDialog" parent="@android:style/Theme.DeviceDefault.Dialog.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
+    </style>
+</resources>

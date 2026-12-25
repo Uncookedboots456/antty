@@ -40,4 +40,8 @@ Using the last working settings. Changing anything here overwrites this file.</s
     <string name="about_version">Version %1$s</string>
     <string name="about_repo">Source code</string>
     <string name="about_license">License</string>
+    <string name="about_roadmap">Roadmap</string>
+    <string name="settings_open_other_app">Another app</string>
+    <string name="settings_editor_install">%1$s (install first)</string>
+    <string name="settings_no_editor_app">No app can open this file</string>
 </resources>

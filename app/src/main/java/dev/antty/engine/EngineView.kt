@@ -50,6 +50,10 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
         if (renderer != 0L && hasSurface) {
             // 返回 <0：不用再画；0：下一个 vsync；>0：过这么多毫秒再画（闪烁平台期、低帧率特效）
             val next = NativeEngine.rendererFrame(renderer)
+            if (glassSent && !glassFailed && NativeEngine.rendererGlassFailed(renderer)) {
+                glassFailed = true
+                post { rootView.invalidate() }
+            }
             // 光标动画在跑，或者连续出帧（大量输出、飞滑）：申请屏幕的最高刷新率；停下来一阵后撤回
             val now = System.nanoTime()
             val busy = next == 0L || now - lastFrameNs < BUSY_GAP_NS
@@ -126,6 +130,93 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
     @Volatile var paddingPx = 8
         private set
 
+    // ---------- 玻璃模式：视图铺满窗口，终端只占其中一块（仅 UI 线程） ----------
+
+    /** 终端那一块在视图里的位置；null = 整个视图。对外的坐标（触摸、选区、[lastTap]）都以它的左上角为原点 */
+    private var content: android.graphics.Rect? = null
+    val contentX: Int get() = content?.left ?: 0
+    val contentY: Int get() = content?.top ?: 0
+    val contentW: Int get() = content?.width() ?: width
+    val contentH: Int get() = content?.height() ?: height
+
+    fun setContentRect(r: android.graphics.Rect) {
+        if (r.isEmpty || r == content || released) return
+        val c = android.graphics.Rect(r)
+        content = c
+        handler.post {
+            if (renderer != 0L) {
+                NativeEngine.rendererSetContent(renderer, c.left, c.top, c.width(), c.height())
+                syncMetricsOnRenderThread()
+                schedule()
+            }
+        }
+    }
+
+    private var glass: FloatArray? = null
+    /** 只在渲染线程上读写 */
+    private var glassSent = false
+    /** 这台设备画不了玻璃：主屏看到后退回实底 */
+    @Volatile var glassFailed = false
+        private set
+
+    /** 换玻璃场景（见 [dev.antty.ui.GlassScene]），和上次一样时什么也不做。null = 不要玻璃 */
+    fun setGlass(scene: FloatArray?) {
+        if (released || scene.contentEquals(glass)) return
+        glass = scene
+        handler.post {
+            if (renderer != 0L) {
+                NativeEngine.rendererSetGlass(renderer, scene)
+                glassSent = scene != null
+                schedule()
+            }
+        }
+    }
+
+    // ---------- 背景图 ----------
+    private var wallpaper: android.graphics.Bitmap? = null
+    /** x、y、宽、高（视图里的像素，可以超出去）、不透明度 0..1 */
+    private var wallpaperPlace: FloatArray? = null
+    /** 渲染线程上的一份，Surface 重建后照它再交一次 */
+    private var sentWallpaper: android.graphics.Bitmap? = null
+    private var sentPlace: FloatArray? = null
+
+    /** 换背景图或它的位置，和上次一样时什么也不做；[bitmap] 为 null 就不要图。位图交过来之后不能再改、不能回收 */
+    fun setWallpaper(bitmap: android.graphics.Bitmap?, place: FloatArray?) {
+        if (released || (bitmap === wallpaper && place.contentEquals(wallpaperPlace))) return
+        wallpaper = bitmap
+        wallpaperPlace = place
+        handler.post {
+            if (renderer == 0L) return@post
+            val changed = bitmap !== sentWallpaper
+            sentWallpaper = bitmap
+            sentPlace = place
+            if (hasSurface) sendWallpaper(changed)
+            schedule()
+        }
+    }
+
+    /** 渲染线程上调，要有 Surface */
+    private fun sendWallpaper(pixels: Boolean) {
+        val b = sentWallpaper
+        if (pixels) {
+            val buf = b?.let { java.nio.ByteBuffer.allocateDirect(it.byteCount).also(it::copyPixelsToBuffer) }
+            NativeEngine.rendererSetWallpaper(renderer, buf, b?.width ?: 0, b?.height ?: 0)
+        }
+        sentPlace?.let { p -> NativeEngine.rendererPlaceWallpaper(renderer, p[0], p[1], p[2], p[3], p[4]) }
+    }
+
+    /** 把事件坐标换到终端那一块里交给 [block]，再换回来（事件是父视图的，不能留着改动） */
+    private inline fun <T> inContent(e: MotionEvent, block: () -> T): T {
+        val dx = contentX.toFloat()
+        val dy = contentY.toFloat()
+        e.offsetLocation(-dx, -dy)
+        try {
+            return block()
+        } finally {
+            e.offsetLocation(dx, dy)
+        }
+    }
+
     /** 设置里关掉「屏蔽系统输入法」时设为 true，让终端直接接受系统输入法文字 */
     var allowSystemIme = false
         set(v) {
@@ -146,7 +237,7 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
     var onGridChanged: ((cols: Int, rows: Int) -> Unit)? = null
     var onTap: ((MotionEvent) -> Unit)? = null
     /** 点到了链接（终端程序没开鼠标上报时）：交给界面确认后再打开 */
-    var onLink: ((String) -> Unit)? = null
+    var onLink: ((uri: String, shown: String?) -> Unit)? = null
     /** 双指缩放回调：传入累积比例，返回重置后的累积比例（和 TerminalViewClient.onScale 约定一致） */
     var onScale: ((scale: Float) -> Float)? = null
     /** 选区端点变化回调（null 表示已退出选区） */
@@ -229,9 +320,9 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
             // 程序没要鼠标事件时，点到链接就问要不要打开（不弹输入法）；程序要鼠标时点击照常交给它
             if (h != 0L && onLink != null && !NativeEngine.sessionMouseTracking(h)) {
                 val (col, row) = pixelToCell(e.x, e.y)
-                val uri = NativeEngine.sessionLinkAt(h, col, row)
-                if (uri != null) {
-                    onLink?.invoke(uri)
+                val link = NativeEngine.sessionLinkAt(h, col, row)
+                if (link != null) {
+                    onLink?.invoke(link.substringBefore('\n'), if ('\n' in link) link.substringAfter('\n') else null)
                     return true
                 }
             }
@@ -240,8 +331,8 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
                 (!e.isFromSource(InputDevice.SOURCE_MOUSE) || (e.buttonState and MotionEvent.BUTTON_PRIMARY) != 0)
             ) {
                 val pad = paddingPx
-                NativeEngine.sessionMouse(h, NativeEngine.MOUSE_PRESS, NativeEngine.MOUSE_BTN_LEFT, 0, e.x, e.y, false, width, height, cellW, cellH, pad)
-                NativeEngine.sessionMouse(h, NativeEngine.MOUSE_RELEASE, NativeEngine.MOUSE_BTN_LEFT, 0, e.x, e.y, false, width, height, cellW, cellH, pad)
+                NativeEngine.sessionMouse(h, NativeEngine.MOUSE_PRESS, NativeEngine.MOUSE_BTN_LEFT, 0, e.x, e.y, false, contentW, contentH, cellW, cellH, pad)
+                NativeEngine.sessionMouse(h, NativeEngine.MOUSE_RELEASE, NativeEngine.MOUSE_BTN_LEFT, 0, e.x, e.y, false, contentW, contentH, cellW, cellH, pad)
             }
             return true
         }
@@ -294,7 +385,7 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
     fun scrollRows(rows: Int, x: Float, y: Float) {
         val h = uiSession
         if (h == 0L || rows == 0) return
-        NativeEngine.sessionScroll(h, rows, x, y, width, height, cellW, cellH, paddingPx)
+        NativeEngine.sessionScroll(h, rows, x, y, contentW, contentH, cellW, cellH, paddingPx)
         if (selecting) notifySelectionBounds()
     }
 
@@ -360,6 +451,12 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        // 按在终端以外（玻璃顶栏、底栏的空处）：不接
+        if (content != null && event.actionMasked == MotionEvent.ACTION_DOWN && (event.y < contentY || event.y >= contentY + contentH)) return false
+        return inContent(event) { onContentTouch(event) }
+    }
+
+    private fun onContentTouch(event: MotionEvent): Boolean {
         val h = uiSession
         if (h != 0L && event.isFromSource(InputDevice.SOURCE_MOUSE) &&
             !pinchActive && event.pointerCount == 1 && !selecting && NativeEngine.sessionMouseTracking(h)
@@ -370,21 +467,21 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
                         requestFocus()
                         onTap?.invoke(event)
                         mousePressed = true
-                        NativeEngine.sessionMouse(h, NativeEngine.MOUSE_PRESS, NativeEngine.MOUSE_BTN_LEFT, event.metaState, event.x, event.y, true, width, height, cellW, cellH, paddingPx)
+                        NativeEngine.sessionMouse(h, NativeEngine.MOUSE_PRESS, NativeEngine.MOUSE_BTN_LEFT, event.metaState, event.x, event.y, true, contentW, contentH, cellW, cellH, paddingPx)
                     }
                     // 非主键（右键/中键）由 onGenericMotionEvent 的 ACTION_BUTTON_PRESS/RELEASE 处理，不落进 GestureDetector 误发左键
                     return true
                 }
                 MotionEvent.ACTION_MOVE -> {
                     if (mousePressed) {
-                        NativeEngine.sessionMouse(h, NativeEngine.MOUSE_MOTION, NativeEngine.MOUSE_BTN_LEFT, event.metaState, event.x, event.y, true, width, height, cellW, cellH, paddingPx)
+                        NativeEngine.sessionMouse(h, NativeEngine.MOUSE_MOTION, NativeEngine.MOUSE_BTN_LEFT, event.metaState, event.x, event.y, true, contentW, contentH, cellW, cellH, paddingPx)
                     }
                     return true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     if (mousePressed) {
                         mousePressed = false
-                        NativeEngine.sessionMouse(h, NativeEngine.MOUSE_RELEASE, NativeEngine.MOUSE_BTN_LEFT, event.metaState, event.x, event.y, false, width, height, cellW, cellH, paddingPx)
+                        NativeEngine.sessionMouse(h, NativeEngine.MOUSE_RELEASE, NativeEngine.MOUSE_BTN_LEFT, event.metaState, event.x, event.y, false, contentW, contentH, cellW, cellH, paddingPx)
                     }
                     return true
                 }
@@ -402,7 +499,10 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
         return true
     }
 
-    override fun onGenericMotionEvent(event: MotionEvent): Boolean {
+    override fun onGenericMotionEvent(event: MotionEvent): Boolean =
+        inContent(event) { onContentMotion(event) } || super.onGenericMotionEvent(event)
+
+    private fun onContentMotion(event: MotionEvent): Boolean {
         val h = uiSession
         when (event.actionMasked) {
             MotionEvent.ACTION_SCROLL -> if (h != 0L) {
@@ -420,7 +520,7 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
                 if (event.getAxisValue(MotionEvent.AXIS_HSCROLL) != 0f) return true
             }
             MotionEvent.ACTION_HOVER_MOVE -> if (h != 0L && NativeEngine.sessionMouseTracking(h)) {
-                NativeEngine.sessionMouse(h, NativeEngine.MOUSE_MOTION, NativeEngine.MOUSE_BTN_NONE, event.metaState, event.x, event.y, false, width, height, cellW, cellH, paddingPx)
+                NativeEngine.sessionMouse(h, NativeEngine.MOUSE_MOTION, NativeEngine.MOUSE_BTN_NONE, event.metaState, event.x, event.y, false, contentW, contentH, cellW, cellH, paddingPx)
                 return true
             }
             MotionEvent.ACTION_BUTTON_PRESS -> {
@@ -428,7 +528,7 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
                 if (btn != 0) {
                     requestFocus()
                     if (h != 0L && NativeEngine.sessionMouseTracking(h)) {
-                        NativeEngine.sessionMouse(h, NativeEngine.MOUSE_PRESS, btn, event.metaState, event.x, event.y, true, width, height, cellW, cellH, paddingPx)
+                        NativeEngine.sessionMouse(h, NativeEngine.MOUSE_PRESS, btn, event.metaState, event.x, event.y, true, contentW, contentH, cellW, cellH, paddingPx)
                         return true
                     } else if (event.actionButton == MotionEvent.BUTTON_TERTIARY) {
                         onMiddleClickPaste?.invoke()
@@ -439,12 +539,12 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
             MotionEvent.ACTION_BUTTON_RELEASE -> {
                 val btn = mouseButtonOf(event.actionButton)
                 if (btn != 0 && h != 0L && NativeEngine.sessionMouseTracking(h)) {
-                    NativeEngine.sessionMouse(h, NativeEngine.MOUSE_RELEASE, btn, event.metaState, event.x, event.y, false, width, height, cellW, cellH, paddingPx)
+                    NativeEngine.sessionMouse(h, NativeEngine.MOUSE_RELEASE, btn, event.metaState, event.x, event.y, false, contentW, contentH, cellW, cellH, paddingPx)
                     return true
                 }
             }
         }
-        return super.onGenericMotionEvent(event)
+        return false
     }
 
     private fun mouseButtonOf(actionButton: Int): Int = when (actionButton) {
@@ -614,6 +714,7 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
                 post { onError?.invoke(err) }
             } else {
                 syncMetricsOnRenderThread()
+                if (sentWallpaper != null) sendWallpaper(pixels = true)
             }
             schedule()
         }

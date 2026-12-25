@@ -21,16 +21,14 @@ import dev.antty.ui.rounded
 internal fun SettingsActivity.buildKeyboard(body: LinearLayout) {
     val k = store.settings.value.keyboard
 
-    // 功能键行：和主屏键盘的工具行一个样子（终端底色上一排键名），自定义还没做
-    section(body, getString(R.string.session_fnrow), top = 12, trailing = soon(getString(R.string.session_customize_soon)))
+    // 功能键行：和主屏键盘的工具行一个样子（终端底色上一排键名），只是给人看的
+    section(body, getString(R.string.session_fnrow), top = 12)
     val keys = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         setPadding(dp(6), dp(10), dp(6), dp(10))
-        background = pressable(rounded(Palette.KEYBOARD_PANEL, 14f), 14f)
+        background = rounded(Palette.KEYBOARD_PANEL, 14f)
         contentDescription = getString(R.string.session_fnrow_desc)
-        tag = "card:fn_row"
-        setOnClickListener { notYet(getString(R.string.session_customize_fnrow)) }
         for (label in listOf("ESC", "CTRL", "ALT", "HOME", "END")) {
             addView(text(label, 11f, Palette.KEY_TOOL_TEXT).apply {
                 typeface = Fonts.keyboard(context)
@@ -53,14 +51,13 @@ internal fun SettingsActivity.buildKeyboard(body: LinearLayout) {
 
     section(body, getString(R.string.session_layout))
     val activeLayout = if (k.layout == Settings.KeyboardLayout.PHYSICAL) Settings.KeyboardLayout.PHYSICAL else Settings.KeyboardLayout.QWERTY
-    fun kb(label: String, caption: String, kind: MiniPreview.Kb, v: Settings.KeyboardLayout, todo: Boolean) =
-        OptCard(label, caption, !todo && activeLayout == v, { MiniPreview(it, MiniPreview.Look.Keyboard(kind)) }, todo) {
+    fun kb(label: String, caption: String, kind: MiniPreview.Kb, v: Settings.KeyboardLayout) =
+        OptCard(label, caption, activeLayout == v, { MiniPreview(it, MiniPreview.Look.Keyboard(kind)) }) {
             updateSettings { it.copy(keyboard = it.keyboard.copy(layout = v)) }
         }
     optionCards(body, getString(R.string.session_layout_title), listOf(
-        kb(getString(R.string.session_layout_coding), "QWERTY", MiniPreview.Kb.QWERTY, Settings.KeyboardLayout.QWERTY, todo = false),
-        kb(getString(R.string.session_layout_compact), getString(R.string.common_not_yet), MiniPreview.Kb.COMPACT, Settings.KeyboardLayout.COMPACT, todo = true),
-        kb(getString(R.string.session_layout_physical), getString(R.string.session_fnrow), MiniPreview.Kb.PHYSICAL, Settings.KeyboardLayout.PHYSICAL, todo = false),
+        kb(getString(R.string.session_layout_coding), "QWERTY", MiniPreview.Kb.QWERTY, Settings.KeyboardLayout.QWERTY),
+        kb(getString(R.string.session_layout_physical), getString(R.string.session_fnrow), MiniPreview.Kb.PHYSICAL, Settings.KeyboardLayout.PHYSICAL),
     ))
 
     // 「输入法」按钮：内置键盘展开时浮在终端右下角，点它换系统输入法（2026-12-21 用户要求可调）
@@ -129,14 +126,6 @@ internal fun SettingsActivity.buildKeyboard(body: LinearLayout) {
             updateSettings { it.copy(keyboard = it.keyboard.copy(appShortcuts = on)) }
         })
     }
-
-    section(body, getString(R.string.session_rime))
-    group(body).let { g ->
-        addRow(g, row(getString(R.string.session_rime_scheme), todo = true))
-        addRow(g, row(getString(R.string.session_rime_candidates), todo = true))
-        addRow(g, row(getString(R.string.session_rime_clipboard), todo = true))
-    }
-    note(body, getString(R.string.session_rime_note))
 }
 
 private fun SettingsActivity.capsLockLabel(a: Settings.CapsLockAction): String = when (a) {
@@ -167,8 +156,8 @@ private fun SettingsActivity.pickMetaKey(current: Settings.MetaKeyMode) {
 
 // ---------- 会话守护 ----------
 
-/** 环境里现在真有的命令（照 antty.c 的用法说明），和设计稿里还没做的。 */
-private class Cli(val command: String, val desc: Int, val todo: Boolean = false)
+/** 环境里现在有的命令（照 antty.c 的用法说明）。 */
+private class Cli(val command: String, val desc: Int)
 
 /** 会话守护页里 CLI 那一节标题的 tag：首页「自动化与 CLI」进来时滚到这里。 */
 internal const val CLI_ANCHOR = "section:cli"
@@ -176,9 +165,8 @@ internal const val CLI_ANCHOR = "section:cli"
 private val CLI = listOf(
     Cli("antty info", R.string.session_cli_info),
     Cli("su -c 'id'", R.string.session_cli_su),
+    Cli("adb shell …", R.string.session_cli_adb),
     Cli("antty wait 12", R.string.session_cli_wait),
-    Cli("antty adb …", 0, todo = true),
-    Cli("run · split · capture · events", 0, todo = true),
 )
 
 /** 退出码：代码和含义（固定，见 BridgeProtocol）。 */
@@ -203,10 +191,9 @@ internal fun SettingsActivity.buildDaemon(body: LinearLayout) {
             icon = Icon.Kind.DAEMON,
             iconTone = if (n > 0) Tone.ACCENT else Tone.NEUTRAL,
             titleWeight = 600,
-            trailing = soon(getString(R.string.session_daemon_manage_soon)),
             minHeightDp = 72,
             key = "card:session_manage",
-        ) { notYet(getString(R.string.session_daemon_manage)) })
+        ))
     }
 
     section(body, getString(R.string.session_keep_restore))
@@ -215,7 +202,6 @@ internal fun SettingsActivity.buildDaemon(body: LinearLayout) {
             updateSettings { it.copy(session = it.session.copy(keepRunning = on)) }
         })
         addRow(g, row(getString(R.string.session_restore_sessions), todo = true))
-        addRow(g, row(getString(R.string.session_restore_agent), todo = true))
     }
 
     // 后台冻结会让环境里的 Agent 停住（OPlus 上真机遇到过），和「权限与桥接」那一组同一份
@@ -229,7 +215,7 @@ internal fun SettingsActivity.buildDaemon(body: LinearLayout) {
 
     section(body, getString(R.string.session_automation), anchor = CLI_ANCHOR)
     group(body).let { g ->
-        CLI.forEach { c -> addRow(g, row(c.command, if (c.desc != 0) getString(c.desc) else null, titleMono = true, todo = c.todo, key = "cli:${c.command}")) }
+        CLI.forEach { c -> addRow(g, row(c.command, getString(c.desc), titleMono = true, key = "cli:${c.command}")) }
     }
 
     section(body, getString(R.string.session_exit_codes))

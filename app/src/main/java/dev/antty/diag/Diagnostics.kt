@@ -113,12 +113,16 @@ object Diagnostics {
     /** 冷启动进入 [dev.antty.MainActivity.onCreate] 时先查上次有没有异常未完成。 */
     fun pendingIssue(context: Context): Issue? = when {
         crashFile(context.filesDir).isFile -> Issue.CRASH
-        bootFile(context.filesDir).isFile -> Issue.BOOT_INCOMPLETE
+        // 标记是本进程自己写的（覆盖安装时系统会连着建两次主屏）：不是上次没启动完
+        !bootStartedHere && bootFile(context.filesDir).isFile -> Issue.BOOT_INCOMPLETE
         else -> null
     }
 
+    @Volatile private var bootStartedHere = false
+
     /** 标记本次启动开始（在检查完 [pendingIssue] 之后调用）。 */
     fun markBootStarted(context: Context) {
+        bootStartedHere = true
         runCatching {
             val pi = context.packageManager.getPackageInfo(context.packageName, 0)
             bootFile(context.filesDir).writeText("${utcNow()} ${pi.versionName ?: "unknown"} (${pi.longVersionCode})")

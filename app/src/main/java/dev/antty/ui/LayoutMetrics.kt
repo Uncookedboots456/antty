@@ -118,7 +118,19 @@ data class LayoutMetrics(
             if (scale >= 0.999f) baseHeightDp else (baseHeightDp * scale).roundToInt().coerceAtLeast(24)
     }
 
+    /**
+     * 又矮又宽（手机横屏）：内置键盘换成横向排满的电脑键盘排法（[AnttyKeyboard.WIDE_ROWS]，5 行），默认只留最下面一行。
+     * 上下分屏那种又矮又窄的窗口放不下 14 个键一行，仍用竖屏排法压缩。
+     */
+    val wideKeyboard: Boolean get() = isShort && widthDp >= 600
+
     fun keyboardSpec(): KeyboardSpec {
+        if (wideKeyboard) {
+            // 键高 38dp 起步，只有特别矮的横屏才再收一点（不低于 32dp）
+            val target = ((heightDp - MAIN_TOP_BAR_DP) * 0.59f).roundToInt()
+            val scale = ((target - WIDE_KEYBOARD_CHROME_DP) / KEYBOARD_WIDE_ROWS_DP.toFloat()).coerceIn(0.84f, 1f)
+            return KeyboardSpec(scale = scale, rowGapDp = 3, topPadDp = 4, bottomPadDp = 6, textScale = scale, iconScale = 0.9f * scale)
+        }
         if (heightDp >= KEYBOARD_COMPRESS_BELOW_HEIGHT_DP) {
             return KeyboardSpec(scale = 1f, rowGapDp = 6, topPadDp = 4, bottomPadDp = 10, textScale = 1f, iconScale = 1f)
         }
@@ -150,6 +162,9 @@ data class LayoutMetrics(
         const val MAIN_TOP_BAR_DP = 52
         /** 完整 8 行键盘的基准键高之和（38+38+40+44+44+44+44+38）。 */
         const val KEYBOARD_BASE_ROWS_DP = 330
+        /** 横屏排法 5 行的基准键高之和（38 × 5），以及行距和上下边距（3 × 4 + 4 + 6）。 */
+        const val KEYBOARD_WIDE_ROWS_DP = 190
+        const val WIDE_KEYBOARD_CHROME_DP = 22
         const val THEME_GRID_GAP_DP = 10
         const val OPTION_CARD_GAP_DP = 8
         /** 选项卡片内缩边距（与外圆角 14dp、内预览圆角 8dp 同心：14 - 6 = 8）。 */

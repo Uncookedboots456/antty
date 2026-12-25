@@ -14,6 +14,7 @@ import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
+import dev.antty.ui.BtnStyle
 import dev.antty.R
 import dev.antty.engine.NativeEngine
 import dev.antty.ssh.SshHost

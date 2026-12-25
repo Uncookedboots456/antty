@@ -6,8 +6,6 @@
     <string name="home_sec_system">系统</string>
     <string name="home_row_engine">终端引擎</string>
     <string name="home_row_scrollback">回滚行数</string>
-    <string name="home_row_prompt">提示符样式</string>
-    <string name="home_row_layout">布局</string>
     <string name="home_row_theme">主题与配色</string>
     <string name="home_row_cursor">光标</string>
     <string name="home_row_font">字体</string>
@@ -38,12 +36,9 @@
     <string name="home_search_results">搜索结果</string>
     <string name="home_search_empty">没有找到「%1$s」相关的设置</string>
     <string name="home_p_depth">颜色深度</string>
-    <string name="home_e_import_scheme">导入配色方案</string>
     <string name="home_e_accent">强调色</string>
     <string name="home_e_ansi16">终端 16 色</string>
     <string name="home_e_truecolor">24 位真彩色</string>
-    <string name="home_e_background">背景</string>
-    <string name="home_e_opacity">不透明度</string>
     <string name="home_e_cursor_shape">光标形状</string>
     <string name="home_e_cursor_blink">光标闪烁</string>
     <string name="home_e_cursor_anim">移动动画与拖尾</string>
@@ -65,22 +60,15 @@
     <string name="home_e_kb_font">键盘字体</string>
     <string name="home_e_haptics">按键振动</string>
     <string name="home_e_open_kb">打开 App 时展开键盘</string>
-    <string name="home_e_rime">输入方案（librime）</string>
-    <string name="home_e_candidates">候选词位置</string>
-    <string name="home_e_clip_preview">剪贴板预览</string>
     <string name="home_e_keep_running">关闭界面后继续运行</string>
     <string name="home_e_restore">重启后恢复会话</string>
-    <string name="home_e_resume_agent">恢复 Agent 对话</string>
     <string name="home_e_browser">从电脑浏览器接入</string>
-    <string name="home_e_android_shell">Android Shell</string>
-    <string name="home_e_vm">虚拟机</string>
     <string name="home_e_root_bridge">Root 桥接</string>
     <string name="home_e_adb_bridge">ADB 桥接</string>
     <string name="home_e_grants">已记住的授权</string>
     <string name="home_e_timeout">等待批准超时</string>
     <string name="home_e_allow_global">允许记住为「全局」</string>
     <string name="home_e_battery">后台运行策略 · 电池优化</string>
-    <string name="home_e_storage">存储</string>
     <plurals name="home_rows">
         <item quantity="other">%d 行</item>
     </plurals>

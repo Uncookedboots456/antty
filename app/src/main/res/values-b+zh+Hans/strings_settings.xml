@@ -40,4 +40,8 @@
     <string name="about_version">版本 %1$s</string>
     <string name="about_repo">代码仓库</string>
     <string name="about_license">许可证</string>
+    <string name="about_roadmap">路线图</string>
+    <string name="settings_open_other_app">其他应用</string>
+    <string name="settings_editor_install">%1$s（先安装）</string>
+    <string name="settings_no_editor_app">没有能打开它的应用</string>
 </resources>

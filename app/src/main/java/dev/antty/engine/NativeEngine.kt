@@ -110,7 +110,8 @@ object NativeEngine {
 
     /** 选区：按词选中 / 指定范围 / 全选 / 拖动起止端（返回是否发生交叉交换）/ 清空 / 取文本 / 取视口端点坐标 */
     external fun sessionSelectWord(h: Long, col: Int, row: Int): Boolean
-    /** 视口 (col, row) 上的链接地址（OSC 8 超链接或认出来的网址），不在链接上返回 null */
+    /** 视口 (col, row) 上的链接地址（OSC 8 超链接或认出来的网址），不在链接上返回 null。
+     * 显示的文字和地址不一样时（只有 OSC 8 会）是「地址 \n 显示的文字」，文字可能是空的。 */
     external fun sessionLinkAt(h: Long, col: Int, row: Int): String?
     /** 视口每一行的文字（`\n` 分隔，读屏用）；会话已经没了返回 null */
     external fun sessionViewportLines(h: Long): String?
@@ -147,6 +148,16 @@ object NativeEngine {
     external fun rendererSetCursor(r: Long, style: Int, blink: Boolean, blinkPeriodMs: Int, animate: Boolean, trail: Float, effect: Int, glow: Float)
     /** 设置选区高亮色（ARGB） */
     external fun rendererSetSelectionColor(r: Long, argb: Int)
+    /** 网格只排在表面里的这一块（像素），变了就重算行列；宽或高不是正数 = 整个表面 */
+    external fun rendererSetContent(r: Long, x: Int, y: Int, w: Int, h: Int)
+    /** 换玻璃场景（格式见 [dev.antty.ui.GlassScene]），null = 不要玻璃 */
+    external fun rendererSetGlass(r: Long, scene: FloatArray?)
+    /** 玻璃画不了（画过一帧之后才知道），界面要退回实底 */
+    external fun rendererGlassFailed(r: Long): Boolean
+    /** 换终端背景图：直接缓冲、预乘 alpha 的 RGBA，null = 不要图。Surface 重建后要再交一次 */
+    external fun rendererSetWallpaper(r: Long, pixels: java.nio.ByteBuffer?, w: Int, h: Int): Boolean
+    /** 背景图放在表面里的哪一块（像素，可以超出去），opacity 0..1 */
+    external fun rendererPlaceWallpaper(r: Long, x: Float, y: Float, w: Float, h: Float, opacity: Float)
     /** 返回 `[cellW, cellH, cols, rows, padding]`，没有 Surface 时为 null */
     external fun rendererMetrics(r: Long): IntArray?
 }

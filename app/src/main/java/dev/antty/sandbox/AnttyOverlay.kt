@@ -38,6 +38,8 @@ class AnttyOverlay(val dir: File) {
         val dns: List<String> = emptyList(),
         /** 环境的包管理器（[Distros]，不认识的是 null）：决定找不到命令时的提示。 */
         val packageManager: Distros.PackageManager? = null,
+        /** 圣诞期间：开会话时先画一个 [Reindeer] */
+        val holiday: Boolean = false,
     )
 
     fun write(c: Content) {
@@ -48,7 +50,7 @@ class AnttyOverlay(val dir: File) {
         if (!Files.isRegularFile(RootPath.resolve(root, "bin/antty", followLast = false), NOFOLLOW_LINKS)) {
             write(root, "bin/antty", "", EXEC)
         }
-        write(root, "etc/profile.sh", profile(c.packageManager))
+        write(root, "etc/profile.sh", profile(c.packageManager, c.holiday))
         write(root, RESOLV_FILE, resolvConf(c.dns))
         write(root, "etc/hosts", HOSTS)
         write(root, "etc/hostname", "$HOSTNAME\n")
@@ -208,7 +210,7 @@ class AnttyOverlay(val dir: File) {
          * PS1 不 export：/bin/sh 可能是 dash，认不得 \w。
          * 找不到命令时的提示按包管理器 [pm] 的数据生成（安装命令、命令名 → 包名），不认识的包管理器不给提示。
          */
-        fun profile(pm: Distros.PackageManager?): String {
+        fun profile(pm: Distros.PackageManager?, holiday: Boolean = false): String {
             val hint = pm?.install
             val d = '$'
             val lines = mutableListOf(
@@ -219,6 +221,7 @@ class AnttyOverlay(val dir: File) {
                 "if [ -n \"${d}{BASH_VERSION-}\" ]; then",
                 "  PS1='\\w \\$ '",
             )
+            lines += HISTORY
             if (hint != null) lines += listOf(
                 "  # Minimal images lack common tools. On a missing command, suggest installing it; a command-not-found package takes over if installed.",
                 "  if ! declare -F command_not_found_handle >/dev/null; then",
@@ -239,10 +242,14 @@ class AnttyOverlay(val dir: File) {
             lines += listOf(
                 "else",
                 "  PS1='$ '",
+                "  export HISTFILESIZE=$HISTORY_LINES", // busybox 的 ash 每条命令都会存，只要放宽上限
                 "fi",
                 "# Hints only for interactive shells: agents often run bash -lc 'command' (a non-interactive login shell), and the hints would mix into the command output",
                 "case \"${d}-\" in *i*)",
                 "  if [ -z \"${d}{ANTTY_QUIET-}\" ]; then",
+            )
+            if (holiday) lines += "    printf '${Reindeer.lines().joinToString("\\n", postfix = "\\n")}'"
+            lines += listOf(
                 "    [ -f \"${d}HOME/AGENTS.md\" ] && echo \"antty: see ~/AGENTS.md for this environment; bridge commands: antty --help\"",
                 "    [ -d \"${d}HOME/$oldHome\" ] && echo \"antty: the home directory from before Debian is in ~/$oldHome\"",
                 "  fi",
@@ -251,5 +258,42 @@ class AnttyOverlay(val dir: File) {
             )
             return lines.joinToString("\n", postfix = "\n")
         }
+
+        /** 命令历史保留多少条。用户自己设得更大、不限或者 0（不记）时听用户的。 */
+        const val HISTORY_LINES = 10_000
+
+        /**
+         * bash 的历史：每条命令执行完就写进 ~/.bash_history（bash 自己只在退出时写，App 被系统杀掉就全丢了），
+         * 多个会话往同一个文件里追加，不互相覆盖。
+         *
+         * 发行版的 ~/.bashrc 常把上限设成 1000 / 2000，而 bash 一设 HISTFILESIZE 就当场把文件截短。所以读启动文件期间
+         * 先把 HISTFILE 留空，到第一个提示符再定上限、读历史。这段挂在 PROMPT_COMMAND 数组靠后的一格：
+         * 启动文件里写 PROMPT_COMMAND=… 只动第 0 格。bash 5.1 之前没有数组，只能直接设，不留空。
+         * 上限导出给嵌套的 bash：它们默认 500 条，退出时会把文件截短。
+         */
+        private val HISTORY = """
+            |  case "${'$'}-" in *i*)
+            |    # History: saved after every command, $HISTORY_LINES entries (set HISTSIZE / HISTFILESIZE higher, or to 0, in ~/.bashrc to change it)
+            |    export HISTSIZE=$HISTORY_LINES HISTFILESIZE=$HISTORY_LINES
+            |    shopt -s histappend
+            |    __antty_history() {
+            |      if [ -n "${'$'}{__antty_history_new-}" ]; then
+            |        unset __antty_history_new
+            |        case "${'$'}{HISTSIZE-}" in ""|0|*[!0-9]*) ;; *) [ "${'$'}HISTSIZE" -ge $HISTORY_LINES ] || HISTSIZE=$HISTORY_LINES ;; esac
+            |        # Still empty: no startup file chose another history file
+            |        if [ "${'$'}{HISTFILE-unset}" = "" ]; then HISTFILE="${'$'}HOME/.bash_history"; history -r 2>/dev/null; fi
+            |        case "${'$'}{HISTFILESIZE-}" in ""|0|*[!0-9]*) ;; *) [ "${'$'}HISTFILESIZE" -ge $HISTORY_LINES ] || HISTFILESIZE=$HISTORY_LINES ;; esac
+            |      fi
+            |      [ -z "${'$'}{HISTFILE-}" ] || history -a
+            |    }
+            |    __antty_history_new=1
+            |    if [ "${'$'}{BASH_VERSINFO[0]}" -gt 5 ] || { [ "${'$'}{BASH_VERSINFO[0]}" -eq 5 ] && [ "${'$'}{BASH_VERSINFO[1]}" -ge 1 ]; }; then
+            |      HISTFILE=
+            |      PROMPT_COMMAND[9]=__antty_history
+            |    else
+            |      PROMPT_COMMAND="__antty_history${'$'}{PROMPT_COMMAND:+; ${'$'}PROMPT_COMMAND}"
+            |    fi
+            |  esac
+        """.trimMargin().lines()
     }
 }

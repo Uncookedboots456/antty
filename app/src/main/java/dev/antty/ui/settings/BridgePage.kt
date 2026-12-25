@@ -6,6 +6,7 @@ import android.text.format.DateFormat
 import android.os.PowerManager
 import android.provider.Settings as SystemSettings
 import android.widget.LinearLayout
+import dev.antty.ui.BtnStyle
 import dev.antty.settings.BridgeConfig
 import dev.antty.priv.PrivilegeSource
 import dev.antty.priv.SourceStatus
@@ -98,7 +99,6 @@ internal fun SettingsActivity.buildBridge(body: LinearLayout) {
     section(body, getString(R.string.bridge_section_background))
     group(body).let { g ->
         addBackgroundRows(g)
-        addRow(g, row(getString(R.string.bridge_storage), icon = Icon.Kind.FOLDER, todo = true))
     }
 
     // 危险操作：标题用危险色、图标是危险色淡底，不画虚线框
@@ -159,6 +159,20 @@ private fun SettingsActivity.preferLabel(pref: String): String = when (pref) {
     BridgeConfig.OFF -> getString(R.string.bridge_prefer_off)
     else -> manager.router.sources.firstOrNull { it.id == pref }?.let { it.label() ?: dev.antty.ui.ApprovalCard.sourceName(this, it.id) }
         ?: getString(R.string.bridge_prefer_auto)
+}
+
+/** 首页「权限与桥接」一行的值：su / adb 现在会走哪个来源、连上没有。规则和执行时一样（[dev.antty.priv.HostRouter.preview]）。 */
+internal fun SettingsActivity.bridgeSummary(): String {
+    if (store.bridge.value.preferredSource == BridgeConfig.OFF) return getString(R.string.bridge_prefer_off)
+    val p = manager.router.preview(dev.antty.priv.Identity.SHELL) ?: manager.router.preview(dev.antty.priv.Identity.ROOT)
+        ?: return getString(R.string.bridge_no_source)
+    val state = when {
+        !p.available -> R.string.bridge_source_unavailable
+        p.source.status.value is SourceStatus.Ready -> R.string.bridge_source_connected
+        p.source.status.value == SourceStatus.Connecting -> R.string.bridge_source_connecting
+        else -> R.string.bridge_source_available
+    }
+    return getString(R.string.bridge_source_ids, p.source.label() ?: dev.antty.ui.ApprovalCard.sourceName(this, p.source.id), getString(state))
 }
 
 private fun SettingsActivity.pickPreferred() {

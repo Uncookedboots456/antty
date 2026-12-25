@@ -10,6 +10,15 @@ pub struct Link {
     pub uri: String,
     /// 程序用 OSC 8 标的超链接（显示的文字和地址可能不一样）；false 是从文字里认出来的网址
     pub explicit: bool,
+    /// 屏幕上显示的文字；普通网址就是 `uri` 本身
+    pub text: String,
+}
+
+impl Link {
+    /// 显示的文字和地址不一样（只可能是 OSC 8）：打开前一定要让人看到真正的地址
+    pub fn disguised(&self) -> bool {
+        self.explicit && self.text != self.uri
+    }
 }
 
 /// 选区两端在当前视口中的坐标（列, 行）。某端滚出视口外时为 None。
@@ -483,9 +492,53 @@ impl Terminal {
     pub fn link_at(&self, col: u16, row: u32) -> Result<Option<Link>, Error> {
         let gr = self.grid_ref_viewport(col, row)?;
         if let Some(uri) = self.hyperlink_uri(&gr)? {
-            return Ok(Some(Link { uri, explicit: true }));
+            let text = self.hyperlink_text(col, row, &uri)?;
+            return Ok(Some(Link { uri, explicit: true, text }));
         }
-        Ok(self.plain_url_at(col, row)?.map(|(_, _, uri)| Link { uri, explicit: false }))
+        Ok(self.plain_url_at(col, row)?.map(|(_, _, uri)| Link { text: uri.clone(), uri, explicit: false }))
+    }
+
+    /// (col, row) 所在的那一段 OSC 8 链接显示的文字：往两边找地址相同的格子，跨软换行，最多各看 8 行。
+    fn hyperlink_text(&self, col: u16, row: u32, uri: &str) -> Result<String, Error> {
+        let (cols, rows) = self.size()?;
+        let rows = rows as u32;
+        let same = |c: u16, r: u32| -> Result<bool, Error> {
+            Ok(self.hyperlink_uri(&self.grid_ref_viewport(c, r)?)?.as_deref() == Some(uri))
+        };
+        let (mut c, mut r) = (col.min(cols.saturating_sub(1)), row.min(rows.saturating_sub(1)));
+        let at = r;
+        loop {
+            let prev = if c > 0 {
+                (c - 1, r)
+            } else if r > 0 && at - r < 8 && self.row_wraps(r - 1)? {
+                (cols - 1, r - 1)
+            } else {
+                break;
+            };
+            if !same(prev.0, prev.1)? {
+                break;
+            }
+            (c, r) = prev;
+        }
+        let mut text = String::new();
+        loop {
+            // 宽字符的第二格不出字
+            if let Some(t) = self.cell_text(c, r)? {
+                text.push_str(if t.is_empty() { " " } else { &t });
+            }
+            let next = if c + 1 < cols {
+                (c + 1, r)
+            } else if r + 1 < rows && r < at + 8 && self.row_wraps(r)? {
+                (0, r + 1)
+            } else {
+                break;
+            };
+            if !same(next.0, next.1)? {
+                break;
+            }
+            (c, r) = next;
+        }
+        Ok(text.trim().to_owned())
     }
 
     /// 视口 (col, row) 上文字里的普通网址：(第一格, 最后一格, 网址)，格子是 (col, row)。

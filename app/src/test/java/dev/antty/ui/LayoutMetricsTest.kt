@@ -89,16 +89,30 @@ class LayoutMetricsTest {
     }
 
     @Test
-    fun 键盘竖屏保持原尺寸_手机横屏按比例压缩保留终端区() {
+    fun 键盘竖屏保持原尺寸_又矮又窄按比例压缩_手机横屏换排法() {
         val portrait = LayoutMetrics(412, 915).keyboardSpec()
         assertEquals(1f, portrait.scale, 0.001f)
         assertEquals(44, portrait.rowHeightDp(44))
         assertEquals(6, portrait.rowGapDp)
 
-        val landscape = LayoutMetrics(915, 412).keyboardSpec()
+        // 手机横屏：5 行、键高 38，展开后也给终端留 ≥ 110dp
+        assertTrue(LayoutMetrics(915, 412).wideKeyboard)
+        assertFalse(LayoutMetrics(412, 412).wideKeyboard)
+        assertFalse(LayoutMetrics(1120, 760).wideKeyboard)
+        val wide = LayoutMetrics(915, 412).keyboardSpec()
+        assertEquals(38, wide.rowHeightDp(38))
+        for ((w, h) in listOf(915 to 412, 800 to 360, 640 to 336)) {
+            val s = LayoutMetrics(w, h).keyboardSpec()
+            assertTrue("$h: ${s.rowHeightDp(38)}", s.rowHeightDp(38) >= 32)
+            val kb = s.topPadDp + s.bottomPadDp + s.rowGapDp * 4 + s.rowHeightDp(38) * 5
+            assertTrue("$h: kb=$kb", h - LayoutMetrics.MAIN_TOP_BAR_DP - kb >= 100)
+        }
+
+        // 上下分屏（又矮又窄）：仍是竖屏排法压缩
+        val landscape = LayoutMetrics(412, 412).keyboardSpec()
         assertTrue("scale=${landscape.scale}", landscape.scale < 0.75f)
         assertTrue(landscape.rowHeightDp(44) in 24..34)
-        // 压缩后 8 行总高应为手机横屏终端留出足够空间
+        // 压缩后 8 行总高应为终端留出足够空间
         val baseHeights = listOf(38, 38, 40, 44, 44, 44, 44, 38)
         val totalKb = landscape.topPadDp + landscape.bottomPadDp + landscape.rowGapDp * 7 +
             baseHeights.sumOf { landscape.rowHeightDp(it) }

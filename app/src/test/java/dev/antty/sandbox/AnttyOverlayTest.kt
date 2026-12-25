@@ -107,7 +107,7 @@ class AnttyOverlayTest {
 
     @Test fun profileBannerOnlyForInteractiveShells() {
         val p = AnttyOverlay.profile(apt)
-        val gate = p.indexOf("case \"\$-\" in *i*)")
+        val gate = p.lastIndexOf("case \"\$-\" in *i*)")
         assertTrue("提示要放在交互式判断里", gate >= 0)
         assertTrue("bash -lc 不应打印提示", p.indexOf("antty: see ~/AGENTS.md") > gate)
         assertTrue(p.lastIndexOf("esac") > p.indexOf("antty: see ~/AGENTS.md"))
@@ -119,6 +119,66 @@ class AnttyOverlayTest {
         val p = ProcessBuilder("sh", "-n", f.path).redirectErrorStream(true).start()
         val out = p.inputStream.bufferedReader().readText()
         assertEquals(out, 0, p.waitFor())
+    }
+
+    /** 驯鹿只在圣诞期间、只在交互式 shell 里打印；ANTTY_QUIET 能关掉 */
+    @Test fun reindeerOnlyWhenInteractiveInSeason() {
+        val f = tmp.newFile("holiday.sh").apply { writeText(AnttyOverlay.profile(apt, holiday = true)) }
+        fun run(vararg args: String, quiet: Boolean = false): String {
+            val pb = ProcessBuilder("sh", *args).redirectErrorStream(true)
+            if (quiet) pb.environment()["ANTTY_QUIET"] = "1"
+            return pb.start().run { outputStream.close(); inputStream.bufferedReader().readText().also { waitFor() } }
+        }
+        val out = run("-ic", ". ${f.path}")
+        assertTrue(out, "\u001b[38;2;" in out && "▀" in out && "Happy holidays 🦌" in out)
+        assertFalse("\\033" in out)
+        assertFalse("▀" in run("-c", ". ${f.path}"))
+        assertFalse("▀" in run("-ic", ". ${f.path}", quiet = true))
+        assertFalse("▀" in AnttyOverlay.profile(apt))
+        // 每行一样宽（问候那行除外）
+        val widths = Reindeer.lines().map { it.replace(Regex("""\\033\[[0-9;]*m"""), "").length }
+        assertEquals(1, widths.filterIndexed { i, _ -> i != 5 }.distinct().size)
+    }
+
+    /** 在一个假的 HOME 里开交互式 bash（没有 bash 的机器上跳过）：先读 [bashrc] 之前的 profile，和登录 shell 一样 */
+    private fun bash(home: File, bashrc: String, input: String) {
+        val profile = File(home, "p.sh").apply { writeText(AnttyOverlay.profile(apt)) }
+        val rc = File(home, "rc").apply { writeText(". ${profile.path}\n$bashrc\n") }
+        val pb = ProcessBuilder("bash", "--noprofile", "--rcfile", rc.path, "-i").redirectErrorStream(true)
+        pb.environment().apply { clear(); put("HOME", home.path); put("PATH", "/usr/bin:/bin"); put("TERM", "dumb") }
+        val p = pb.start()
+        p.outputStream.use { it.write(input.toByteArray()) }
+        p.inputStream.bufferedReader().readText()
+        p.waitFor()
+    }
+
+    private fun assumeBash() = org.junit.Assume.assumeTrue(runCatching { ProcessBuilder("bash", "-c", "exit 0").start().waitFor() == 0 }.getOrDefault(false))
+
+    @Test fun historyKeeps10000EvenWhenBashrcSaysLess() {
+        assumeBash()
+        val home = tmp.newFolder("home")
+        val h = File(home, ".bash_history").apply { writeText((1..12000).joinToString("") { "echo $it\n" }) }
+        // Ubuntu 的 root 就是这么写的；PROMPT_COMMAND 也被人改掉
+        bash(home, "HISTSIZE=1000\nHISTFILESIZE=2000\nPROMPT_COMMAND='true'", "true new-one\nkill -9 \$\$\n")
+        val lines = h.readLines()
+        assertTrue("${lines.size}", lines.size in 10000..10002)
+        // 被强行结束也已经写进去了
+        assertEquals(listOf("echo 12000", "true new-one"), lines.takeLast(3).filterNot { "kill" in it }.takeLast(2))
+    }
+
+    @Test fun historySurvivesNestedBashAndRespectsUserChoice() {
+        assumeBash()
+        val home = tmp.newFolder("home2")
+        val h = File(home, ".bash_history").apply { writeText((1..5000).joinToString("") { "echo $it\n" }) }
+        bash(home, "", "bash --norc -i\ntrue inner\nexit\ntrue outer\n")
+        assertTrue(h.readLines().size >= 5000)
+        assertTrue("true outer" in h.readLines())
+        // 用户选了别的文件、不限条数：听用户的
+        val other = File(home, "other")
+        bash(home, "HISTFILE=${other.path}\nHISTSIZE=-1\nHISTFILESIZE=-1", "true mine\n[ \$HISTSIZE = -1 ] && true unlimited > ${home.path}/ok\n")
+        assertTrue("true mine" in other.readLines())
+        assertTrue(File(home, "ok").exists())
+        assertFalse("true mine" in h.readLines())
     }
 
     @Test fun mountPointsAreEmptyAndKeepExisting() {
