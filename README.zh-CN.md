@@ -19,6 +19,7 @@
 
 <p align="center">
   <a href="README.md">English</a> ·
+  <a href="#亮点">亮点</a> ·
   <a href="#安装">安装</a> ·
   <a href="#审批怎么工作">审批怎么工作</a> ·
   <a href="#给-agent">给 Agent</a> ·
@@ -63,14 +64,142 @@ Debian 13 slim（glibc、标准路径）随 APK 发布，proot 运行，不需�
 </tr>
 </table>
 
+## 亮点
+
+下面的图都是真机截图的局部（一加 12，Android 17）。
+
+### 手机先问你
+
+<table>
+<tr>
+<td width="33%" valign="top">
+
+<img src="docs/assets/shots/card-shell-zh.webp" width="100%" alt="adb shell getprop 的批准卡片：拒绝、允许并记住、允许一次">
+
+**看清楚要跑什么**<br>
+完整命令、谁在请求、会以什么身份执行，都写在卡片上。
+
+</td>
+<td width="33%" valign="top">
+
+<img src="docs/assets/shots/card-root-zh.webp" width="100%" alt="su 的高风险批准卡片，没有「记住」按钮">
+
+**高风险没有捷径**<br>
+`su`、安装、重启每次都问，卡片上没有「记住」，不会误点。
+
+</td>
+<td width="33%" valign="top">
+
+<img src="docs/assets/shots/agent.webp" width="100%" alt="终端：先得到退出码 75，antty wait 后打印结果">
+
+**Agent 得到明确的答复**<br>
+退出码固定，回复是简单的英文，Agent 知道什么时候该等、什么时候该停。
+
+</td>
+</tr>
+</table>
+
+### Liquid Glass，由终端自己画出来
+
+<table>
+<tr>
+<td width="33%" valign="top">
+
+<img src="docs/assets/shots/glass-zh.webp" width="100%" alt="Liquid Glass 的设置页，图标是圆玻璃片">
+
+**真的有折射**<br>
+标签、卡片、输入行会弯曲、磨砂后面的内容。主屏上，画字和画玻璃的是同一个 GPU 渲染器。
+
+</td>
+<td width="33%" valign="top">
+
+<img src="docs/assets/shots/wallpaper.webp" width="100%" alt="文字后面铺着图片的终端">
+
+**自己的图片当背景**<br>
+填充、适应、拉伸三种铺法，不透明度和模糊用滑条调。图片会去掉元数据重新编码，不进 Linux 环境。
+
+</td>
+<td width="33%" valign="top">
+
+<img src="docs/assets/shots/themes.webp" width="100%" alt="主题页：Classic 或 Liquid Glass，主题底色或图片">
+
+**Classic 或玻璃，深色或浅色**<br>
+两种界面样式，十二套配色。配色同时管界面和终端的 16 色。
+
+</td>
+</tr>
+</table>
+
+### 现代终端
+
+<table>
+<tr>
+<td width="33%" valign="top">
+
+<img src="docs/assets/shots/terminal.webp" width="100%" alt="24 位渐变色、框线、中文对齐、emoji、方块和 Powerline 字符">
+
+**难画的都画对**<br>
+24 位颜色、中文对齐、彩色 emoji、Nerd Font 图标；框线、方块和盲文字符按像素画，线条总能接上。
+
+</td>
+<td width="33%" valign="top">
+
+<img src="docs/assets/shots/cursor-zh.webp" width="100%" alt="光标设置，选项带动态预览">
+
+**有物理感的光标**<br>
+五种形状，弹簧移动，带拖尾，可加光晕和特效。每个选项都有会动的预览。
+
+</td>
+<td width="33%" valign="top">
+
+<img src="docs/assets/shots/keyboard.webp" width="100%" alt="内置编程键盘">
+
+**写代码用的键盘**<br>
+ESC、CTRL、ALT、方向键和符号都在面上，发的是真正的按键事件；点一下就能换到你常用的输入法。
+
+</td>
+</tr>
+</table>
+
+### 小地方
+
+<table>
+<tr>
+<td width="33%" valign="top">
+
+<img src="docs/assets/shots/menu-zh.webp" width="100%" alt="「+」菜单：环境和 SSH 主机">
+
+**几个系统放在一起**<br>
+长按「+」新开 Debian、导入的发行版或 SSH 主机。SSH 私钥用 Android Keystore 加密，Agent 读不到。
+
+</td>
+<td width="33%" valign="top">
+
+<img src="docs/assets/shots/doctor.webp" width="100%" alt="antty doctor 的输出">
+
+**出问题能说清楚**<br>
+`antty doctor` 检查证书、DNS、apt、dpkg，还有会杀掉后台任务的 Android 限制。
+
+</td>
+<td width="33%" valign="top">
+
+<img src="docs/assets/shots/snow.webp" width="100%" alt="终端里的红鼻子驯鹿和 ASCII 雪花，下面是 emoji 雪花">
+
+**圣诞快乐**<br>
+12 月 18 日到 1 月 2 日会下雪，敲下第一个字符就停。可以选雪花、emoji 或 ASCII，也能关掉。
+
+</td>
+</tr>
+</table>
+
 ## 安装
 
 到 [Releases](https://github.com/Uncookedboots456/antty/releases) 下载最新的 APK，装在 **arm64-v8a**、
 **Android 10 及以上**的设备上。目前是 debug 签名。
 
 - Linux 环境任何设备都能用，不需要 Root。
-- 环境里的 `su`、`adb` 现在需要 Root 设备（Magisk、KernelSU 或 APatch）。没有 Root 的设备接下来用 Shizuku 支持。
-- `main` 上比最新发布版新的功能（`adb` 门面、多环境、`antty doctor`）要[从源码构建](#从源码构建)。
+- 环境里的 `adb` 需要 Shizuku 或 Root 设备，`su` 需要 Root，见[权限来源](#权限来源)。
+- 下载名字里不带 `-debug` 的 APK。新版可以直接覆盖安装，环境都会保留。
 
 ## 审批怎么工作
 
@@ -155,10 +284,10 @@ antty --json info                    # 机器可读的回复
 |---|---|
 | **环境** | Debian 13（trixie）slim，Debian 官方 debuerreotype 构建，按提交和 SHA-256 钉住；首次启动离线解压。每个环境一个目录，App 升级不动它。自带环境检查与修复（dpkg 损坏）。 |
 | **桥接** | `su` 经 libsu RootService helper 以 root 执行；`adb` 是 `shell`、`exec-out`、`install`、`uninstall`、`push`、`pull`、`logcat`、`reboot` 的门面，在手机本机以 uid 2000 执行。流式、二进制安全、没有大小上限。 |
-| **终端** | 经典引擎基于 Termux 的 terminal-view。新的 GPU 引擎（libghostty-vt + Rust + GLES 3，光标是弹簧动画）可以从「+」菜单试用。 |
+| **终端** | GPU 引擎，用 libghostty-vt、Rust 和 GLES 3 做成；基于 Termux terminal-view 的经典引擎留作备用。内置 SSH 客户端（russh）。命令历史每执行一条就存盘，最多 10000 条。 |
 | **输入** | 内置编程键盘，发真正的按键事件：功能键行、符号、数字、QWERTY。支持实体键盘和修饰键重映射。 |
-| **外观** | Tokyo Night（四个变体）、Titanium、Graphite、Obsidian、Onyx、Mahogany、Light、Alabaster、Birch。圆角光标五种形状，跟随 DECSCUSR。 |
-| **设置** | 所有设置都在一个 JSON 文件里，可以在环境里直接改，保存即生效。审批相关的设置放在环境外面。 |
+| **外观** | Tokyo Night（四个变体）、Titanium、Graphite、Obsidian、Onyx、Mahogany、Light、Alabaster、Birch。界面有 Classic 和 Liquid Glass 两种样式，可以用图片做背景。圆角光标五种形状，跟随 DECSCUSR。 |
+| **设置** | 所有设置都在一个 JSON 文件里，可以用 vim、nano 或其他应用改，保存即生效。审批相关的设置放在环境外面。 |
 | **语言** | English、简体中文、繁體中文。 |
 
 ## 路线图
@@ -172,8 +301,12 @@ antty --json info                    # 机器可读的回复
 - [x] Shizuku（没有 Root 时的 adb）、特权来源设置、前缀规则
 - [x] MCP 服务器（`antty mcp`，stdio；支持 2026-07-28 和老客户端，可选 tasks）
 - [x] 导入其他发行版（tar、OCI 镜像、签名的发行版目录）
-- [ ] 新终端引擎转正，然后去掉 Termux
-- [ ] SSH 会话
+- [x] 新终端引擎成为默认
+- [x] SSH 会话（密码和密钥登录、主机公钥确认）
+- [x] Liquid Glass 界面
+- [ ] 重启后恢复会话
+- [ ] 从电脑浏览器接入会话
+- [ ] 去掉 Termux 引擎
 
 ## 从源码构建
 
@@ -216,7 +349,8 @@ antty 建立在 [PRoot](https://github.com/proot-me/proot)、[Debian](https://ww
 [Termux](https://github.com/termux/termux-app) 的终端模拟器、[libghostty-vt](https://ghostty.org)、
 [libsu](https://github.com/topjohnwu/libsu) 和 [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) 之上。
 沙盒的做法改编自 [Mika](https://github.com/wangzan101/mika)，材质和浅色主题的色值来自
-[oh-my-pi](https://github.com/can1357/oh-my-pi)。详见 [NOTICE](NOTICE)。
+[oh-my-pi](https://github.com/can1357/oh-my-pi)。图标动效的思路参考了
+[Animate UI](https://github.com/imskyleen/animate-ui)（没有使用它的代码），在此感谢。详见 [NOTICE](NOTICE)。
 
 ## 授权
 

@@ -19,6 +19,7 @@
 
 <p align="center">
   <a href="README.zh-CN.md">简体中文</a> ·
+  <a href="#highlights">Highlights</a> ·
   <a href="#install">Install</a> ·
   <a href="#how-approval-works">How approval works</a> ·
   <a href="#for-agents">For agents</a> ·
@@ -63,16 +64,142 @@ for you, whether a person or an agent typed it. No string filters to slip past.
 </tr>
 </table>
 
+## Highlights
+
+Every picture below is a crop from a real phone (OnePlus 12, Android 17).
+
+### Your phone asks you first
+
+<table>
+<tr>
+<td width="33%" valign="top">
+
+<img src="docs/assets/shots/card-shell.webp" width="100%" alt="Approval card for adb shell getprop, with Deny, Allow & remember and Allow once">
+
+**See exactly what will run**<br>
+The full command, who asks, and the identity it will run as.
+
+</td>
+<td width="33%" valign="top">
+
+<img src="docs/assets/shots/card-root.webp" width="100%" alt="High-risk approval card for su, without a remember button">
+
+**High risk never gets a shortcut**<br>
+`su`, installs and reboots are asked every time. There is no "remember" button to hit by accident.
+
+</td>
+<td width="33%" valign="top">
+
+<img src="docs/assets/shots/agent.webp" width="100%" alt="Terminal: exit code 75, then antty wait prints the result">
+
+**Agents get clear answers**<br>
+Fixed exit codes and plain English replies, so an agent knows when to wait and when to stop.
+
+</td>
+</tr>
+</table>
+
+### Liquid Glass, drawn by the terminal itself
+
+<table>
+<tr>
+<td width="33%" valign="top">
+
+<img src="docs/assets/shots/glass.webp" width="100%" alt="Settings in Liquid Glass with round glass icons">
+
+**Real refraction**<br>
+Tabs, cards and the input bar bend and frost what is behind them. On the main screen, the GPU renderer that draws your text also draws the glass.
+
+</td>
+<td width="33%" valign="top">
+
+<img src="docs/assets/shots/wallpaper.webp" width="100%" alt="Terminal with a picture behind the text">
+
+**Your own picture behind the text**<br>
+Fill, fit or stretch, with sliders for opacity and blur. The picture is re-encoded without metadata and stays out of the environment.
+
+</td>
+<td width="33%" valign="top">
+
+<img src="docs/assets/shots/themes.webp" width="100%" alt="Theme page: Classic or Liquid Glass, theme color or picture">
+
+**Classic or glass, dark or light**<br>
+Two interface styles times twelve color themes. Themes cover the app and the 16 terminal colors together.
+
+</td>
+</tr>
+</table>
+
+### A modern terminal
+
+<table>
+<tr>
+<td width="33%" valign="top">
+
+<img src="docs/assets/shots/terminal.webp" width="100%" alt="24-bit gradient, box drawing, CJK alignment, emoji, block and Powerline glyphs">
+
+**Gets the hard parts right**<br>
+24-bit color, CJK alignment, color emoji, Nerd Font icons, and box, block and Braille characters drawn to the pixel so lines always join.
+
+</td>
+<td width="33%" valign="top">
+
+<img src="docs/assets/shots/cursor.webp" width="100%" alt="Cursor settings with live previews">
+
+**A cursor with physics**<br>
+Five shapes, spring motion, a trail, optional glow and effects. Every option previews itself live.
+
+</td>
+<td width="33%" valign="top">
+
+<img src="docs/assets/shots/keyboard.webp" width="100%" alt="Built-in coding keyboard">
+
+**A keyboard for code**<br>
+ESC, CTRL, ALT, arrows and symbols without layers. It sends real key events, and one tap switches to your usual input method.
+
+</td>
+</tr>
+</table>
+
+### Little things
+
+<table>
+<tr>
+<td width="33%" valign="top">
+
+<img src="docs/assets/shots/menu.webp" width="100%" alt="The + menu with environments and SSH hosts">
+
+**Several systems side by side**<br>
+Long-press + to open Debian, an imported distribution, or an SSH host. SSH keys are encrypted with the Android Keystore, where agents cannot read them.
+
+</td>
+<td width="33%" valign="top">
+
+<img src="docs/assets/shots/doctor.webp" width="100%" alt="Output of antty doctor">
+
+**It can tell you what is wrong**<br>
+`antty doctor` checks certificates, DNS, apt, dpkg and the Android limits that kill background work.
+
+</td>
+<td width="33%" valign="top">
+
+<img src="docs/assets/shots/snow.webp" width="100%" alt="A red-nosed reindeer printed in the terminal with ASCII snow, and emoji snow below">
+
+**Merry Christmas**<br>
+From December 18 to January 2 it snows until you type. Pick snowflakes, emoji or ASCII, or turn it off.
+
+</td>
+</tr>
+</table>
+
 ## Install
 
 Grab the latest APK from [Releases](https://github.com/Uncookedboots456/antty/releases) and install it on an
 **arm64-v8a** device running **Android 10 or later**. Builds are debug-signed for now.
 
 - The Linux environment works on any device. Root is not required.
-- `su` and `adb` from the environment currently need a rooted device (Magisk, KernelSU or APatch).
-  Shizuku support for devices without root is next.
-- Features on `main` that are newer than the last release (the `adb` facade, multiple environments, `antty doctor`)
-  need a [build from source](#build-from-source).
+- `adb` from the environment needs Shizuku or a rooted device; `su` needs root. See [Privilege sources](#privilege-sources).
+- Pick the APK without `-debug` in its name. Updates install over older versions and keep your environments.
 
 ## How approval works
 
@@ -165,10 +292,10 @@ separately in `ANTTY_USER_LANG`.
 |---|---|
 | **Environment** | Debian 13 (trixie) slim from the official debuerreotype build, pinned by commit and SHA-256. Unpacked offline on first launch. Each environment lives in its own directory, and app updates never touch it. Environment check and repair for dpkg damage. |
 | **Bridge** | `su` runs as root through a libsu RootService helper. `adb` is a facade for `shell`, `exec-out`, `install`, `uninstall`, `push`, `pull`, `logcat` and `reboot`, executed on the phone as uid 2000. Streaming, binary-safe, no size limit. |
-| **Terminal** | Classic engine based on Termux's terminal-view. A new GPU engine (libghostty-vt + Rust + GLES 3, with a spring-animated cursor) can be tried from the "+" menu. |
+| **Terminal** | GPU engine built on libghostty-vt, Rust and GLES 3. The classic engine, based on Termux's terminal-view, is still there as a fallback. Built-in SSH client (russh). Shell history is saved after every command, up to 10,000 entries. |
 | **Input** | Built-in coding keyboard that sends real key events: function row, symbols, numbers, QWERTY. Hardware keyboards with modifier remapping. |
-| **Look** | Tokyo Night (four variants), Titanium, Graphite, Obsidian, Onyx, Mahogany, Light, Alabaster, Birch. Rounded cursor in five shapes, honoring DECSCUSR. |
-| **Settings** | All settings live in one JSON file you can edit from inside the environment; changes apply as soon as you save. Approval settings are kept outside the environment. |
+| **Look** | Tokyo Night (four variants), Titanium, Graphite, Obsidian, Onyx, Mahogany, Light, Alabaster, Birch. Classic and Liquid Glass interface styles, picture backgrounds. Rounded cursor in five shapes, honoring DECSCUSR. |
+| **Settings** | All settings live in one JSON file. Edit it with vim, nano or another app; changes apply as soon as you save. Approval settings are kept outside the environment. |
 | **Languages** | English, 简体中文, 繁體中文. |
 
 ## Roadmap
@@ -182,8 +309,12 @@ separately in `ANTTY_USER_LANG`.
 - [x] Shizuku (adb without root), privilege source settings, prefix rules
 - [x] MCP server (`antty mcp`, stdio; 2026-07-28 and older clients, optional tasks)
 - [x] Import other distributions (tar, OCI images, a signed catalog)
-- [ ] New terminal engine as the default, then drop Termux
-- [ ] SSH sessions
+- [x] New terminal engine as the default
+- [x] SSH sessions (password and key login, host key confirmation)
+- [x] Liquid Glass interface style
+- [ ] Restore sessions after a restart
+- [ ] Join a session from a computer's browser
+- [ ] Drop the Termux engine
 
 ## Build from source
 
@@ -228,6 +359,7 @@ antty stands on [PRoot](https://github.com/proot-me/proot), [Debian](https://www
 [libsu](https://github.com/topjohnwu/libsu) and [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono).
 The sandbox setup is adapted from [Mika](https://github.com/wangzan101/mika), and the material and light themes
 use colors from [oh-my-pi](https://github.com/can1357/oh-my-pi).
+Thanks also to [Animate UI](https://github.com/imskyleen/animate-ui) for ideas behind the icon motion; none of its code is used.
 See [NOTICE](NOTICE) for details.
 
 ## License
