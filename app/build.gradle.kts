@@ -14,8 +14,8 @@ android {
         minSdk = 29
         // 可以高于 28：所有可执行文件都放在 jniLibs，安装时解到 nativeLibraryDir 执行，不碰数据目录的 W^X 限制
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.3.1"
+        versionCode = 7
+        versionName = "0.4.0"
         ndk { abiFilters += "arm64-v8a" }
     }
 
