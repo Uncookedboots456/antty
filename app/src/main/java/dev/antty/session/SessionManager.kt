@@ -413,6 +413,9 @@ class SessionManager private constructor(context: Context) {
         /** 用户在链接确认框里选了「本会话不再询问」：看得见地址的 http(s) 链接点了直接打开（只在界面线程读写） */
         var openLinksDirectly = false
 
+        /** 终端大小和放大状态（新引擎） */
+        val view = dev.antty.engine.TermView()
+
         val isNewEngine: Boolean get() = session == null
 
         private val handleLock = Any()
@@ -483,6 +486,12 @@ class SessionManager private constructor(context: Context) {
     private val _sessions = mutableListOf<Entry>()
     val sessions: List<Entry> get() = synchronized(_sessions) { _sessions.toList() }
 
+    /** 设置里选了「所有会话用同一个大小」时，把它写到每个会话上（界面线程）。改回各管各的之后，会话留着当时的大小 */
+    fun syncSizes() {
+        val t = settings.settings.value.terminal
+        if (t.sizeScope == dev.antty.settings.Settings.SizeScope.ALL) sessions.forEach { it.view.size = t.gridSize }
+    }
+
     /** 新建经典引擎会话，开在环境 [env]（默认环境）里。[client] 是界面层的 TerminalSessionClient；会话结束时会收到 onSessionFinished。 */
     fun create(client: TerminalSessionClient, env: EnvDirs = defaultEnv()): Entry {
         val id = UUID.randomUUID().toString().take(8)
@@ -517,14 +526,16 @@ class SessionManager private constructor(context: Context) {
             val name = SessionNames.next(envName(env), _sessions.map { it.name })
             Entry.engine(id, name, env.id)
         }
+        val size = t.gridSize
+        entry.view.size = size
         dev.antty.bridge.HostProcess.lockDown()
         val h = NativeEngine.sessionStart(
             dirs.proot.path,
             ProotCommand.args(dirs, env),
             ProotCommand.env(dirs, env, bridge.name, token, id, trueColor = t.trueColor, userLang = userLang()),
             appContext.filesDir.path,
-            80,
-            24,
+            size?.cols ?: 80,
+            size?.rows ?: 24,
             t.scrollbackRows,
             Palette.TERMINAL_FG,
             Palette.TERMINAL_BG,
@@ -602,7 +613,7 @@ class SessionManager private constructor(context: Context) {
     /**
      * 开一个 SSH 会话（新引擎）。[password] 给密码登录用；主机配了密钥时用密钥（Keystore 解开，只在内存里交给 native）。
      * 主机公钥：已知且一致直接连；新的或变了放进 [hostKeyRequests] 由主屏显示，等人决定（最多 [HOST_KEY_WAIT_S] 秒），信任了才记住。
-     * [cols] / [rows] 是界面上终端现在的大小（远端第一屏的欢迎词按它排版，免得接上界面后再折行）。
+     * [cols] / [rows] 是界面上终端跟随屏幕时的大小，设置里固定了大小就不用它（远端第一屏的欢迎词按它排版，免得接上界面后再折行）。
      * 返回 null 表示没开起来（私钥解不开、native 失败）。
      */
     fun openSsh(host: dev.antty.ssh.SshHost, password: String?, cols: Int = 80, rows: Int = 24): Entry? {
@@ -612,9 +623,11 @@ class SessionManager private constructor(context: Context) {
         val entry = synchronized(_sessions) {
             Entry.ssh(id, SessionNames.next(host.name, _sessions.map { it.name }), host.id)
         }
+        val size = t.gridSize
+        entry.view.size = size
         val h = NativeEngine.sshStart(
             host.host, host.port, host.user, if (keyPem == null) password.orEmpty() else null, keyPem,
-            cols, rows, t.scrollbackRows, Palette.TERMINAL_FG, Palette.TERMINAL_BG, Palette.CURSOR, Palette.ANSI,
+            size?.cols ?: cols, size?.rows ?: rows, t.scrollbackRows, Palette.TERMINAL_FG, Palette.TERMINAL_BG, Palette.CURSOR, Palette.ANSI,
             object : NativeEngine.SshListener {
                 override fun onOutput() {
                     entry.onEngineOutput?.invoke()

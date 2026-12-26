@@ -5,6 +5,7 @@
     <string name="home_sec_session">工作階段</string>
     <string name="home_sec_system">系統</string>
     <string name="home_row_engine">終端機引擎</string>
+    <string name="home_row_size">大小與縮放</string>
     <string name="home_row_scrollback">回捲行數</string>
     <string name="home_row_theme">主題與配色</string>
     <string name="home_row_cursor">游標</string>

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use antty_render::cursor::Rect;
 use antty_render::{
-    CursorEffect, CursorStyle, GlFlavor, GlassScene, NextFrame, RenderOptions, Renderer,
+    CursorEffect, CursorStyle, GlFlavor, GlassScene, NextFrame, RenderOptions, Renderer, View,
 };
 use antty_term::{RenderState, Rgb};
 use glutin::config::{Api, ConfigTemplateBuilder};
@@ -70,13 +70,51 @@ impl Drop for Gl {
     }
 }
 
+/// 界面给定的网格（终端大小固定，或者正在放大画面）：行列数不按表面和字号算。
+/// `cell_w` / `cell_h` 是告诉程序的格子像素（尺寸查询、图片排版），和屏幕上画多大是两回事，缩放时不变。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Canvas {
+    pub cols: u16,
+    pub rows: u16,
+    pub cell_w: u32,
+    pub cell_h: u32,
+    pub view: View,
+}
+
+impl Canvas {
+    /// JNI 传来的 `[列, 行, 格宽, 格高, x, y, 缩放, 压暗]`，格式不对返回 None
+    pub fn from_floats(v: &[f32]) -> Option<Self> {
+        let &[cols, rows, cell_w, cell_h, x, y, scale, shade] = v else {
+            return None;
+        };
+        if v.iter().any(|f| !f.is_finite()) || cols < 1.0 || rows < 1.0 || scale <= 0.0 {
+            return None;
+        }
+        Some(Self {
+            cols: cols.min(u16::MAX as f32) as u16,
+            rows: rows.min(u16::MAX as f32) as u16,
+            cell_w: cell_w.clamp(1.0, 4096.0) as u32,
+            cell_h: cell_h.clamp(1.0, 4096.0) as u32,
+            view: View {
+                x,
+                y,
+                scale: scale.clamp(0.05, 20.0),
+                shade: shade.clamp(0.0, 1.0),
+            },
+        })
+    }
+}
+
 pub struct RenderCtx {
     gl: Option<Gl>,
     session: Option<Arc<Shared>>,
     rs: RenderState,
     focused: bool,
     last_frame: Option<Instant>,
-    grid: (u16, u16),
+    /// 上次告诉会话的（列, 行, 格宽, 格高）
+    grid: (u16, u16, u32, u32),
+    /// None：行列数按表面大小和字号算
+    canvas: Option<Canvas>,
     options: RenderOptions,
     /// 界面交来的玻璃场景（界面主题 Liquid Glass），None 就是普通终端
     glass: Option<GlassScene>,
@@ -140,7 +178,8 @@ impl RenderCtx {
             rs: RenderState::new().map_err(|e| e.to_string())?,
             focused: true,
             last_frame: None,
-            grid: (0, 0),
+            grid: (0, 0, 0, 0),
+            canvas: None,
             options: RenderOptions::default(),
             glass: None,
             glass_failed: false,
@@ -217,6 +256,7 @@ impl RenderCtx {
         renderer.resize(w, h);
         renderer.set_focused(self.focused);
         renderer.set_glass(self.glass.clone());
+        renderer.set_view(self.canvas.map(|c| c.view));
         let m = renderer.metrics();
         log::info!("新引擎 Surface {w}×{h}，格子 {}×{}", m.width, m.height);
         self.gl = Some(Gl {
@@ -250,8 +290,36 @@ impl RenderCtx {
 
     pub fn attach(&mut self, session: Option<Arc<Shared>>) {
         self.session = session;
-        self.grid = (0, 0);
+        self.grid = (0, 0, 0, 0);
         self.regrid();
+    }
+
+    /// 换界面给定的网格和画面（None 回到按表面算），同时可以换光栅器：两样一起变，中间不会按错的大小通知程序。
+    ///
+    /// # Safety
+    /// 在渲染线程（挂在 JVM 上）调用；rasterizer 是 GlyphRasterizer 或 null（不换）
+    pub unsafe fn set_canvas(&mut self, canvas: Option<Canvas>, rasterizer: jobject) -> bool {
+        self.canvas = canvas;
+        let Some(gl) = &mut self.gl else {
+            return false;
+        };
+        if !rasterizer.is_null() {
+            let Some(raster) = (unsafe { JniRasterizer::new(rasterizer) }) else {
+                return false;
+            };
+            if !gl.bind() {
+                return false;
+            }
+            gl.renderer.set_rasterizer(Box::new(raster));
+        }
+        gl.renderer.set_view(canvas.map(|c| c.view));
+        self.regrid();
+        true
+    }
+
+    /// 上一帧光标在视口的（列, 行, 看得见）
+    pub fn cursor_cell(&self) -> Option<(u16, u16, bool)> {
+        self.gl.as_ref()?.renderer.cursor_cell()
     }
 
     pub fn set_focused(&mut self, f: bool) {
@@ -277,7 +345,6 @@ impl RenderCtx {
             return false;
         }
         gl.renderer.set_rasterizer(Box::new(raster));
-        self.grid = (0, 0);
         self.regrid();
         true
     }
@@ -410,7 +477,9 @@ impl RenderCtx {
     pub fn metrics(&self) -> Option<[i32; 5]> {
         self.gl.as_ref().map(|g| {
             let m = g.renderer.metrics();
-            let (cols, rows) = g.renderer.grid_size();
+            let (cols, rows) = self
+                .canvas
+                .map_or_else(|| g.renderer.grid_size(), |c| (c.cols, c.rows));
             [
                 m.width as i32,
                 m.height as i32,
@@ -421,29 +490,28 @@ impl RenderCtx {
         })
     }
 
-    /// Surface 能放下的行列变了：告诉终端和 PTY（SIGWINCH）
+    /// 行列数或格子像素变了：告诉终端和 PTY（SIGWINCH）
     fn regrid(&mut self) {
         let (Some(gl), Some(s)) = (&self.gl, &self.session) else {
             return;
         };
-        let grid = gl.renderer.grid_size();
+        let grid = match self.canvas {
+            Some(c) => (c.cols, c.rows, c.cell_w, c.cell_h),
+            None => {
+                let (cols, rows) = gl.renderer.grid_size();
+                let m = gl.renderer.metrics();
+                (cols, rows, m.width, m.height)
+            }
+        };
         if grid == self.grid {
             return;
         }
         self.grid = grid;
-        let m = gl.renderer.metrics();
-        let _ = s
-            .term
-            .lock()
-            .unwrap()
-            .resize(grid.0, grid.1, m.width, m.height);
-        s.resize_io(
-            grid.0,
-            grid.1,
-            (grid.0 as u32 * m.width) as u16,
-            (grid.1 as u32 * m.height) as u16,
-        );
-        log::info!("终端 {}×{}", grid.0, grid.1);
+        let (cols, rows, cw, ch) = grid;
+        let _ = s.term.lock().unwrap().resize(cols, rows, cw, ch);
+        let px = |cells: u16, size: u32| (cells as u32 * size).min(u16::MAX as u32) as u16;
+        s.resize_io(cols, rows, px(cols, cw), px(rows, ch));
+        log::info!("终端 {cols}×{rows}");
     }
 
     /// 画一帧，返回什么时候再画：<0 不用再画（直到有新输出或设置变化），0 下一个 vsync，

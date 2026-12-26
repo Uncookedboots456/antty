@@ -111,6 +111,7 @@ internal class TerminalA11y(private val host: EngineView, private val session: (
                 if (focused != virtualViewId) {
                     val old = focused
                     focused = virtualViewId
+                    host.revealRow(virtualViewId)
                     if (old != NONE) sendRowEvent(old, AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUS_CLEARED)
                     sendRowEvent(virtualViewId, AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED)
                 }
@@ -150,17 +151,18 @@ internal class TerminalA11y(private val host: EngineView, private val session: (
     }
 
     private fun rowAt(y: Float): Int {
-        val top = host.contentY + host.paddingPx
-        val i = ((y - top) / host.cellH.coerceAtLeast(1)).toInt()
+        val top = host.contentY + host.originY
+        val i = ((y - top) / host.stepY.coerceAtLeast(1f)).toInt()
         return if (y >= top && rowVisible(i)) i else NONE
     }
 
     private fun rowRect(i: Int): Rect {
         val pad = host.paddingPx
-        val ch = host.cellH.coerceAtLeast(1)
         val h = host.contentH
-        val top = (pad + i * ch).coerceAtMost(h)
-        return Rect(pad, top, (host.contentW - pad).coerceAtLeast(pad), (top + ch).coerceAtMost(h))
+        val step = host.stepY.toInt()
+        // 画面移动后在屏幕外的行停在最近的边上，念到它时画面会移过去
+        val top = (host.originY + i * host.stepY).toInt().coerceIn(0, (h - step).coerceAtLeast(0))
+        return Rect(pad, top, (host.contentW - pad).coerceAtLeast(pad), (top + step).coerceAtMost(h))
             .apply { offset(host.contentX, host.contentY) }
     }
 

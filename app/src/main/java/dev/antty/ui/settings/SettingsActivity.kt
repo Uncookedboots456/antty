@@ -55,6 +55,7 @@ internal enum class Screen(val titleRes: Int) {
     APPEARANCE(R.string.settings_title_appearance),
     FONT(R.string.settings_title_font),
     CURSOR(R.string.settings_title_cursor),
+    SIZE(R.string.home_row_size),
     KEYBOARD(R.string.settings_title_keyboard),
     DAEMON(R.string.settings_title_daemon),
     ENV(R.string.settings_title_env),
@@ -507,6 +508,7 @@ class SettingsActivity : Activity() {
             Screen.APPEARANCE -> buildAppearance(body)
             Screen.FONT -> buildFont(body)
             Screen.CURSOR -> buildCursor(body)
+            Screen.SIZE -> buildSize(body)
             Screen.KEYBOARD -> buildKeyboard(body)
             Screen.DAEMON -> buildDaemon(body)
             Screen.ENV -> buildEnv(body)

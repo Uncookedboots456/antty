@@ -5,6 +5,7 @@
     <string name="home_sec_session">Sessions</string>
     <string name="home_sec_system">System</string>
     <string name="home_row_engine">Terminal engine</string>
+    <string name="home_row_size">Size &amp; zoom</string>
     <string name="home_row_scrollback">Scrollback</string>
     <string name="home_row_theme">Theme &amp; colors</string>
     <string name="home_row_cursor">Cursor</string>

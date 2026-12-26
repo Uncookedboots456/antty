@@ -47,6 +47,32 @@ class SettingsTest {
         assertEquals(Settings.Session(), s.session)
     }
 
+    @Test fun terminalSizeIsParsedAndNormalized() {
+        assertNull(Settings().terminal.gridSize)
+        assertEquals(GridSize(120, 40), parseOk("""{"terminal":{"size":"120x40"}}""").terminal.gridSize)
+        // 人手写的几种写法都认，写回时统一
+        assertEquals("80x24", parseOk("""{"terminal":{"size":" 80 × 24 "}}""").terminal.size)
+        // 写错、超出范围：跟随屏幕，不影响别的设置
+        for (bad in listOf("", "80", "80x", "0x0", "9999x24", "80x2", "big")) {
+            val t = parseOk("""{"terminal":{"size":"$bad","fontSize":14}}""").terminal
+            assertEquals(bad, Settings.SIZE_AUTO, t.size)
+            assertEquals(14, t.fontSize)
+        }
+        assertEquals(GridSize(20, 200), GridSize.near(3, 999))
+    }
+
+    @Test fun gestureDefaults() {
+        val t = parseOk("{}").terminal
+        assertEquals(Settings.Pinch.ZOOM_FIXED, t.pinch)
+        assertEquals(Settings.ZoomDrag.PAN, t.zoomDrag)
+        assertEquals(Settings.SizeScope.SESSION, t.sizeScope)
+        val u = parseOk("""{"terminal":{"pinch":"font","zoomDrag":"scroll","sizeScope":"all"}}""").terminal
+        assertEquals(Settings.Pinch.FONT, u.pinch)
+        assertEquals(Settings.ZoomDrag.SCROLL, u.zoomDrag)
+        assertEquals(Settings.SizeScope.ALL, u.sizeScope)
+        assertEquals(Settings.Pinch.ZOOM_FIXED, parseOk("""{"terminal":{"pinch":"dance"}}""").terminal.pinch)
+    }
+
     @Test fun outOfRangeNumbersAreClamped() {
         val low = parseOk("""{"terminal": {"scrollbackRows": 1, "fontSize": 0}}""")
         assertEquals(Settings.SCROLLBACK_MIN, low.terminal.scrollbackRows)

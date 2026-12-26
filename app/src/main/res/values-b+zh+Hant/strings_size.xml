@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="size_title">終端機大小</string>
+    <string name="size_auto">跟隨螢幕</string>
+    <string name="size_now">目前 %1$s</string>
+    <string name="size_custom">自訂</string>
+    <string name="size_cols">欄</string>
+    <string name="size_rows">列</string>
+    <string name="size_range">%1$d–%2$d 欄，%3$d–%4$d 列</string>
+    <string name="size_all">所有工作階段使用相同大小</string>
+    <string name="size_note_new">新的工作階段才會生效。已開啟的請再點一次它的分頁來變更</string>
+    <string name="size_note_fixed">固定後，彈出鍵盤、旋轉螢幕、變更字型大小都不會改變欄列數</string>
+    <string name="size_note_engine">僅適用於新的終端機引擎</string>
+    <string name="size_section_gestures">手勢</string>
+    <string name="size_pinch">雙指縮放</string>
+    <string name="size_pinch_font">調整字型大小</string>
+    <string name="size_pinch_fixed">固定大小時放大</string>
+    <string name="size_pinch_fixed_full">固定大小時放大畫面，否則調整字型大小</string>
+    <string name="size_pinch_zoom">放大畫面</string>
+    <string name="size_drag">放大後單指拖曳</string>
+    <string name="size_drag_pan">移動畫面</string>
+    <string name="size_drag_pan_full">移動畫面，到邊緣後再捲動內容</string>
+    <string name="size_drag_scroll">捲動內容</string>
+    <string name="size_drag_scroll_full">上下一律捲動內容，左右移動畫面</string>
+</resources>

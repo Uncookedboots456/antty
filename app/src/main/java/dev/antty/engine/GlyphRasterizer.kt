@@ -28,19 +28,36 @@ class GlyphRasterizer(private val regular: Typeface, private val bold: Typeface,
     }
     private val bounds = Rect()
 
-    private val cellW: Int
-    private val cellH: Int
+    val cellW: Int
+    val cellH: Int
+    /** 一格的精确宽度，[cellW] 是它取整 */
+    private val advance: Float
     private val baseline: Int
     private val underlineTop: Int
     private val stroke: Int
 
     init {
         val fm = paint.fontMetrics
-        cellW = max(1, paint.measureText("M").roundToInt())
+        advance = max(1f, paint.measureText("M"))
+        cellW = max(1, advance.roundToInt())
         cellH = max(1, ceil(fm.descent - fm.ascent).toInt())
         baseline = ceil(-fm.ascent).toInt()
         stroke = max(1, paint.underlineThickness.roundToInt())
         underlineTop = (baseline + paint.underlinePosition).roundToInt().coerceIn(0, cellH - stroke)
+    }
+
+    /** 同样的字体换个字号，让格子正好 [width] 像素宽（放大画面用：按整像素重新画，字才清楚） */
+    fun withCellWidth(width: Int): GlyphRasterizer {
+        if (width == cellW) return this
+        var px = textPx * width / advance
+        var r = GlyphRasterizer(regular, bold, px)
+        // 小字号的宽度带字体提示，不完全按比例，差一点就再凑一下
+        repeat(4) {
+            if (r.cellW == width) return r
+            px += (width - r.advance) * textPx / advance
+            r = GlyphRasterizer(regular, bold, max(1f, px))
+        }
+        return r
     }
 
     /** [宽, 高, 基线, 下划线顶, 线宽]，单位像素 */

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="size_title">Terminal size</string>
+    <string name="size_auto">Fit screen</string>
+    <string name="size_now">Now %1$s</string>
+    <string name="size_custom">Custom</string>
+    <string name="size_cols">Columns</string>
+    <string name="size_rows">Rows</string>
+    <string name="size_range">Columns %1$d–%2$d, rows %3$d–%4$d</string>
+    <string name="size_all">Same size for all sessions</string>
+    <string name="size_note_new">Applies to new sessions. For an open one, tap its tab again.</string>
+    <string name="size_note_fixed">A fixed size stays the same when the keyboard opens, the screen rotates or the font size changes.</string>
+    <string name="size_note_engine">Only works with the new terminal engine</string>
+    <string name="size_section_gestures">Gestures</string>
+    <string name="size_pinch">Pinch</string>
+    <string name="size_pinch_font">Change font size</string>
+    <string name="size_pinch_fixed">Zoom when size is fixed</string>
+    <string name="size_pinch_fixed_full">Zoom the view when the size is fixed, otherwise change font size</string>
+    <string name="size_pinch_zoom">Zoom the view</string>
+    <string name="size_drag">One-finger drag when zoomed</string>
+    <string name="size_drag_pan">Move the view</string>
+    <string name="size_drag_pan_full">Move the view, scroll once it reaches the edge</string>
+    <string name="size_drag_scroll">Scroll</string>
+    <string name="size_drag_scroll_full">Always scroll up and down, move the view sideways</string>
+</resources>

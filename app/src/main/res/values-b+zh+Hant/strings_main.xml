@@ -42,4 +42,8 @@
     <string name="main_switch_builtin_keyboard">切換到內建鍵盤</string>
     <string name="main_link_dont_ask">此工作階段不再詢問</string>
     <string name="main_link_shown_as">終端機裡顯示的是「%1$s」</string>
+    <string name="main_size_desc">終端機大小，%1$d 欄 %2$d 列</string>
+    <string name="main_size_fix">固定終端機大小</string>
+    <string name="main_size_zoom">放大畫面</string>
+    <string name="main_size_zoomed">已放大 %1$s</string>
 </resources>

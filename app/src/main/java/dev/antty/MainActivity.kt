@@ -50,6 +50,7 @@ import dev.antty.engine.SelectionOverlay
 import dev.antty.sandbox.EnvDirs
 import dev.antty.sandbox.RootfsInstaller
 import dev.antty.session.SessionManager
+import dev.antty.settings.GridSize
 import dev.antty.settings.Settings
 import dev.antty.ui.AnttyKeyboard
 import dev.antty.ui.Fonts
@@ -63,7 +64,8 @@ import dev.antty.ui.styledButton
 import dev.antty.ui.Palette
 import dev.antty.ui.PlusMenu
 import dev.antty.ui.SessionTab
-import dev.antty.ui.SizeChip
+import dev.antty.ui.SizeBar
+import dev.antty.ui.SizePicker
 import dev.antty.ui.SplashView
 import dev.antty.ui.TerminalCursor
 import dev.antty.ui.UiSpring
@@ -90,7 +92,7 @@ import java.util.Properties
  * - 围绕 Agent：键盘默认收起，输出区占满；有请求要批准时浮出卡片。
  * - 顶栏：会话标签是胶囊（ui/SessionTab），运行中图标光标闪、底边流光；长按露出 × 才能关。
  *   「+」点按新建默认环境，长按展开选单（ui/PlusMenu，画在铺满主屏的浮层里）。
- * - 状态行去掉了：列×行只在双指缩放时浮出一下（ui/SizeChip）。
+ * - 状态行去掉了：列×行、固定大小、放大在 ui/SizeBar，捏合或点当前标签时浮出来。
  * - 默认屏蔽系统输入法：窗口不和输入法交互，打字只走内置键盘（键盘层）和实体键盘。
  *   内置键盘只发按键事件，和蓝牙 / USB 键盘走同一条管线。
  * - 「插一句」暂时借用系统输入法（兼容方案）：只在这一行输入框里放开，结果插到终端光标处；
@@ -114,7 +116,7 @@ class MainActivity : Activity() {
     private lateinit var tabs: LinearLayout
     private lateinit var tabScroller: HorizontalScrollView
     private lateinit var plusMenu: PlusMenu
-    private lateinit var sizeChip: SizeChip
+    private lateinit var sizeBar: SizeBar
     private lateinit var contentArea: View
     /** 输出区外面的一层：输出区按它的高度铺满，但不超过 [termCap]（多出来的留成终端底色的空白） */
     private lateinit var contentSlot: CappedSlot
@@ -591,7 +593,7 @@ class MainActivity : Activity() {
 
     /** 光标左边超过它，就不在第一列 */
     private fun firstColumn(): Float =
-        if (current?.isNewEngine == true) engineView.contentX + engineView.paddingPx + engineView.cellW * .5f else 1f
+        if (current?.isNewEngine == true) engineView.contentX + engineView.originX + engineView.stepX * .5f else 1f
 
     private suspend fun readCursor(): FloatArray? {
         if (current?.isNewEngine != true) return cursorView.look()
@@ -607,7 +609,7 @@ class MainActivity : Activity() {
         val x = at[0] - base[0] + c[0]
         val y = at[1] - base[1] + c[1]
         val color = android.graphics.Color.argb((c[7] * 255).toInt(), c[4].toInt(), c[5].toInt(), c[6].toInt())
-        val cell = if (current?.isNewEngine == true) engineView.cellW.toFloat() else maxOf(c[2], c[3] / 2)
+        val cell = if (current?.isNewEngine == true) engineView.stepX else maxOf(c[2], c[3] / 2)
         view.landOn(android.graphics.RectF(x, y, x + c[2], y + c[3]), color, dev.antty.ui.TerminalCursor.cornerRadius(cell, c[2], c[3]))
     }
 
@@ -723,7 +725,7 @@ class MainActivity : Activity() {
         }
         if (inView != (terminalFrame.background === imageBg)) {
             if (inView) terminalFrame.background = imageBg
-            else terminalFrame.setBackgroundColor(if (glassOn || glassBare) 0 else Palette.TERMINAL_BG)
+            else terminalFrame.setBackgroundColor(if (glassOn || glassBare) 0 else frameColor())
             terminal.setBackgroundColor(if (inView) 0 else Palette.TERMINAL_BG)
         }
     }
@@ -769,7 +771,7 @@ class MainActivity : Activity() {
         if (!on) tabScroller.clipBounds = null
         glassOn = on
         glassBare = bare
-        for ((v, color) in glassGrounds) v.setBackgroundColor(if (on || bare) 0 else color)
+        for ((v, color) in glassGrounds) v.setBackgroundColor(if (on || bare) 0 else if (v === terminalFrame) frameColor() else color)
         topActions.background = if (bare) surface(14f) else null
         for ((d, color) in glassFaces) d.setColor(if (on) 0 else color)
         card.onGlass = on
@@ -918,8 +920,10 @@ class MainActivity : Activity() {
                 showSystemIme()
             }
             onScale = { scale -> handlePinchScale(scale) }
-            onGridChanged = { cols, rows ->
-                if (current?.isNewEngine == true && pinchDp != null) sizeChip.show(cols, rows)
+            onGridChanged = { _, _ -> sizeBar.update(sizeState()) }
+            onViewChanged = {
+                if (engineView.pinching) showSize()
+                viewChanged()
             }
             onSelectionChanged = { bounds -> selectionOverlay.refresh(bounds) }
             onImeText = { text ->
@@ -961,9 +965,10 @@ class MainActivity : Activity() {
         frame.addView(emptyView, FrameLayout.LayoutParams(MATCH, MATCH))
         addView(frame, FrameLayout.LayoutParams(MATCH, MATCH))
 
-        // 列×行：双指缩放时在终端上方居中浮出一下
-        sizeChip = SizeChip(context)
-        addView(sizeChip, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(20) })
+        sizeBar = SizeBar(context, onSize = { pickSize() }, onFix = {
+            applySize(if (engineView.fixedSize != null) null else engineView.screenGrid().let { (c, r) -> GridSize.near(c, r) })
+        }, onZoom = { engineView.toggleZoom(); showSize() })
+        addView(sizeBar, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP or Gravity.END).apply { topMargin = dp(10); marginEnd = dp(10) })
 
         card = ApprovalCard(context, { manager.settings.bridge.value.allowGlobal },
             sessionName = { id -> manager.sessions.firstOrNull { it.id == id }?.name },
@@ -1421,6 +1426,7 @@ class MainActivity : Activity() {
         current = null
         showingEmpty = true
         engineView.attach(0L)
+        sizeBar.hide()
         if (engineView.visibility == View.VISIBLE) {
             engineView.visibility = View.GONE
             selectionOverlay.refresh(null)
@@ -1624,8 +1630,9 @@ class MainActivity : Activity() {
             cursorView.visibility = View.GONE
             engineView.visibility = View.VISIBLE
             val h = entry.retainEngineHandle()
+            manager.syncSizes()
             try {
-                engineView.attach(h)
+                engineView.attach(h, entry.view)
             } finally {
                 if (h != 0L) NativeEngine.sessionRelease(h)
             }
@@ -1641,6 +1648,7 @@ class MainActivity : Activity() {
             entry.session?.let { terminal.attachSession(it) }
             terminal.requestFocus()
         }
+        viewChanged()
         refreshTabs()
     }
 
@@ -1663,7 +1671,7 @@ class MainActivity : Activity() {
         }
         sessions.forEachIndexed { i, entry ->
             val tab = tabViews.getOrPut(entry.id) {
-                SessionTab(this, entry.name, onSelect = { show(entry) }, onClose = { confirmClose(entry) }, glass = glassMode).also { if (live) it.bornFromPlus() }
+                SessionTab(this, entry.name, onSelect = { selectTab(entry) }, onClose = { confirmClose(entry) }, glass = glassMode).also { if (live) it.bornFromPlus() }
             }
             // 顺序和会话列表一致（新会话排在最后）
             if (tabs.indexOfChild(tab) != i) {
@@ -1676,6 +1684,12 @@ class MainActivity : Activity() {
         tabs.requestLayout()
         // 当前标签滚到看得见的地方
         current?.let { tabViews[it.id] }?.let { t -> t.post { t.requestRectangleOnScreen(android.graphics.Rect(0, 0, t.width, t.height), false) } }
+    }
+
+    /** 点标签：切过去；已经在这个会话上就浮出大小条 */
+    private fun selectTab(entry: SessionManager.Entry) {
+        if (entry === current) showSize()
+        show(entry)
     }
 
     /** 手指按下时：露出 × 的标签，点的不是它的 × 就收回去。 */
@@ -1745,20 +1759,7 @@ class MainActivity : Activity() {
             openLink(uri)
             return
         }
-        val trust = if (!canTrust) null else android.widget.CheckBox(this).apply {
-            text = getString(R.string.main_link_dont_ask)
-            textSize = 14f
-            setTextColor(Palette.TEXT)
-            background = null
-            buttonTintList = null
-            buttonDrawable = android.graphics.drawable.StateListDrawable().apply {
-                addState(intArrayOf(android.R.attr.state_checked), checkboxDrawable(true))
-                addState(intArrayOf(), checkboxDrawable(false))
-            }
-            // 换勾选图时系统会把最小高度改成图的高度，所以放在它后面
-            minHeight = dp(48)
-            setPadding(dp(12), 0, 0, 0)
-        }
+        val trust = if (!canTrust) null else checkRow(getString(R.string.main_link_dont_ask))
         val buttons = buildList {
             add(DialogButton(getString(R.string.common_copy), if (openable) BtnStyle.TONAL else BtnStyle.PRIMARY) {
                 copyToClipboard(uri)
@@ -1780,7 +1781,25 @@ class MainActivity : Activity() {
         }
     }
 
-    private class DialogButton(val label: String, val style: BtnStyle, val onClick: () -> Unit)
+    /** 对话框里的一行复选框 */
+    private fun checkRow(label: String) = android.widget.CheckBox(this).apply {
+        text = label
+        textSize = 14f
+        setTextColor(Palette.TEXT)
+        background = null
+        buttonTintList = null
+        buttonDrawable = android.graphics.drawable.StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_checked), checkboxDrawable(true))
+            addState(intArrayOf(), checkboxDrawable(false))
+        }
+        // 换勾选图时系统会把最小高度改成图的高度，所以放在它后面
+        minHeight = dp(48)
+        setPadding(dp(12), 0, 0, 0)
+    }
+
+    private class DialogButton(val label: String, val style: BtnStyle, val onClick: () -> Unit) {
+        var view: TextView? = null
+    }
 
     /** 主屏的居中对话框（关会话确认、链接）：OVERLAY 底、圆角 20，按钮一排平分。 */
     private fun showDialog(
@@ -1792,7 +1811,7 @@ class MainActivity : Activity() {
         closeDialog?.let { dismissQuietly(it) }
         val dialog = android.app.Dialog(this, R.style.AnttyDialog)
         var decided = false
-        fun button(b: DialogButton) = styledButton(b.label, b.style) { decided = true; dialog.dismiss(); b.onClick() }
+        fun button(b: DialogButton) = styledButton(b.label, b.style) { decided = true; dialog.dismiss(); b.onClick() }.also { b.view = it }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             if (!Palette.GLASS) background = rounded(Palette.OVERLAY, 20f)
@@ -1825,7 +1844,8 @@ class MainActivity : Activity() {
                 }
                 setLineSpacing(0f, if (mono) 1.25f else 1.4f)
             }, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(if (lead != null) 12 else 8) })
-            if (extra != null) addView(extra, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(16) })
+            // 能滚动的内容放不下时自己变矮，按钮总在屏幕里
+            if (extra != null) addView(extra, LinearLayout.LayoutParams(MATCH, WRAP, if (extra is android.widget.ScrollView) 1f else 0f).apply { topMargin = dp(16) })
             addView(LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 buttons.forEachIndexed { i, b ->
@@ -1905,7 +1925,8 @@ class MainActivity : Activity() {
     }
 
     private fun startSsh(host: dev.antty.ssh.SshHost, password: String?) {
-        val entry = manager.openSsh(host, password, engineView.gridCols, engineView.gridRows)
+        val (cols, rows) = engineView.screenGrid()
+        val entry = manager.openSsh(host, password, cols, rows)
         if (entry == null) {
             Toast.makeText(this, getString(R.string.ssh_start_failed), Toast.LENGTH_SHORT).show()
             return
@@ -2049,13 +2070,74 @@ class MainActivity : Activity() {
         }
     }
 
-    /** 双指缩放时浮出「列×行」。 */
+    // ---------- 终端大小和放大 ----------
+
+    /** 终端四周留白的颜色：大小固定时和网格外面一样压暗 */
+    private fun frameColor(): Int =
+        dev.antty.ui.Themes.blend(Palette.TERMINAL_BG, android.graphics.Color.BLACK, if (engineView.visibility == View.VISIBLE) engineView.shade else 0f)
+
+    /** 大小、放大状态变了：大小条和终端四周跟着变 */
+    private fun viewChanged() {
+        sizeBar.update(sizeState())
+        if (!glassOn && !glassBare && terminalFrame.background !== imageBg) terminalFrame.setBackgroundColor(frameColor())
+    }
+
+    /** 双指缩放、点当前标签时浮出大小条。 */
     private fun showSize() {
-        if (current?.isNewEngine == true) {
-            sizeChip.show(engineView.gridCols, engineView.gridRows)
-        } else {
-            val e = terminal.mEmulator ?: return
-            sizeChip.show(e.mColumns, e.mRows)
+        val s = sizeState()
+        if (s.cols > 0) sizeBar.show(s)
+    }
+
+    private fun sizeState(): SizeBar.State {
+        if (current?.isNewEngine != true) {
+            val e = if (current == null) null else terminal.mEmulator
+            return SizeBar.State(e?.mColumns ?: 0, e?.mRows ?: 0, fixed = false, zoom = null, controls = false)
+        }
+        val f = engineView.fixedSize
+        return SizeBar.State(f?.cols ?: engineView.gridCols, f?.rows ?: engineView.gridRows, f != null,
+            if (engineView.zoomed) engineView.zoomFactor else null, controls = true)
+    }
+
+    /** 「终端大小」对话框 */
+    private fun pickSize() {
+        val wide = resources.configuration.screenWidthDp >= 600
+        val picker = SizePicker(this, engineView.fixedSize, engineView.screenGrid().let { (c, r) -> GridSize.of(c, r) }, columns = if (wide) 6 else 3)
+        val all = checkRow(getString(R.string.size_all)).apply {
+            isChecked = manager.settings.settings.value.terminal.sizeScope == Settings.SizeScope.ALL
+        }
+        val extra = android.widget.ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(picker, LinearLayout.LayoutParams(MATCH, WRAP))
+                addView(all, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) })
+            })
+        }
+        showDialog(getString(R.string.size_title), "", mono = false,
+            DialogButton(getString(R.string.common_cancel), BtnStyle.TONAL) {},
+            DialogButton(getString(R.string.common_apply), BtnStyle.PRIMARY) {
+                if (picker.valid) applySize(picker.picked, all.isChecked)
+            }.also { b -> picker.onChange = { b.view?.apply { isEnabled = picker.valid; alpha = if (picker.valid) 1f else .4f } } },
+            extra = extra)
+    }
+
+    /** 改终端大小（null 跟随屏幕）：只改当前会话，或者写进设置、所有会话一起改 */
+    private fun applySize(size: GridSize?, all: Boolean = manager.settings.settings.value.terminal.sizeScope == Settings.SizeScope.ALL) {
+        val entry = current?.takeIf { it.isNewEngine } ?: return
+        val shared = manager.settings.settings.value.terminal.sizeScope == Settings.SizeScope.ALL
+        ui.launch {
+            if (all || shared) withContext(Dispatchers.IO) {
+                manager.settings.update { s ->
+                    s.copy(terminal = if (all) s.terminal.copy(sizeScope = Settings.SizeScope.ALL, size = size?.toString() ?: Settings.SIZE_AUTO)
+                    else s.terminal.copy(sizeScope = Settings.SizeScope.SESSION))
+                }
+            }
+            if (!all) entry.view.size = size
+            manager.syncSizes()
+            if (entry === current) {
+                engineView.sizeChanged()
+                showSize()
+            }
         }
     }
 
@@ -2150,6 +2232,10 @@ class MainActivity : Activity() {
         if (old != null && (sizeChanged || fontChanged)) {
             engineView.setRasterizer(newRasterizer())
         }
+        engineView.pinch = t.pinch
+        engineView.zoomDrag = t.zoomDrag
+        manager.syncSizes()
+        engineView.sizeChanged()
         // 经典引擎：自绘光标；新引擎：GPU 弹簧光标（形状与 DECSCUSR 同步）
         cursorView.style = t.cursorStyle
         cursorView.blink = t.cursorBlink
@@ -2416,13 +2502,14 @@ class MainActivity : Activity() {
             KeyEvent.KEYCODE_C -> if (shift && repeatCount == 0) { copySelectionOrWord(); true } else false
             KeyEvent.KEYCODE_V -> if (shift && repeatCount == 0) { KeyboardListener().onPaste(); true } else false
             KeyEvent.KEYCODE_EQUALS, KeyEvent.KEYCODE_PLUS, KeyEvent.KEYCODE_NUMPAD_ADD -> {
-                stepFontSize(+1); true
+                stepSize(+1); true
             }
             KeyEvent.KEYCODE_MINUS, KeyEvent.KEYCODE_NUMPAD_SUBTRACT -> {
-                stepFontSize(-1); true
+                stepSize(-1); true
             }
             KeyEvent.KEYCODE_0, KeyEvent.KEYCODE_NUMPAD_0 -> if (!shift) {
-                setFontSizeDp(Settings.Terminal().fontSize); true
+                if (engineView.zoomed) engineView.endZoom() else setFontSizeDp(Settings.Terminal().fontSize)
+                true
             } else false
             KeyEvent.KEYCODE_TAB -> {
                 switchTabRelative(if (shift) -1 else +1); true
@@ -2461,10 +2548,22 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Ctrl +/-：放大时调倍数，否则调字号 */
+    private fun stepSize(delta: Int) {
+        if (engineView.zoomed) {
+            engineView.stepZoom(delta)
+            showSize()
+        } else stepFontSize(delta)
+    }
+
     private fun stepFontSize(delta: Int) {
         val now = pinchDp ?: manager.settings.settings.value.terminal.fontSize
-        setFontSizeDp((now + delta).coerceIn(Settings.FONT_SIZE_MIN, Settings.FONT_SIZE_MAX))
+        val next = (now + delta).coerceIn(Settings.FONT_SIZE_MIN, Settings.FONT_SIZE_MAX)
+        if (fontStepShows(now, next)) setFontSizeDp(next) else showSize()
     }
+
+    /** 固定大小的终端改字号看不出变化时不改，只浮出大小条（上面有放大） */
+    private fun fontStepShows(now: Int, next: Int): Boolean = current?.isNewEngine != true || engineView.fontStepShows(now, next)
 
     private fun setFontSizeDp(dpSize: Int) {
         val target = dpSize.coerceIn(Settings.FONT_SIZE_MIN, Settings.FONT_SIZE_MAX)
@@ -2684,7 +2783,7 @@ class MainActivity : Activity() {
         if (scale in 0.9f..1.1f) return scale
         val now = pinchDp ?: manager.settings.settings.value.terminal.fontSize
         val next = (now + if (scale > 1f) 1 else -1).coerceIn(Settings.FONT_SIZE_MIN, Settings.FONT_SIZE_MAX)
-        if (next != now) {
+        if (next != now && fontStepShows(now, next)) {
             pinchDp = next
             fontPx = dp(next)
             terminal.setTextSize(fontPx)

@@ -150,6 +150,14 @@ object NativeEngine {
     external fun rendererSetSelectionColor(r: Long, argb: Int)
     /** 网格只排在表面里的这一块（像素），变了就重算行列；宽或高不是正数 = 整个表面 */
     external fun rendererSetContent(r: Long, x: Int, y: Int, w: Int, h: Int)
+    /**
+     * 行列数和画面由界面给定（终端大小固定，或者正在放大）：`[列, 行, 告诉程序的格宽, 格高, x, y, 缩放, 网格外压暗]`，
+     * x、y 是网格左上角在内容区里的位置，缩放是在光栅器的格子上再放大几倍。null 回到按表面大小和字号算。
+     * [rasterizer] 不为 null 时同时换字号，两样一起生效，中间不会按错的大小通知程序。没有 Surface 时只记下网格，返回 false。
+     */
+    external fun rendererSetCanvas(r: Long, canvas: FloatArray?, rasterizer: GlyphRasterizer?): Boolean
+    /** 上一帧光标在视口的哪一格：`列 | 行 << 16 | 看得见 << 32`，看不到光标那一屏时 -1 */
+    external fun rendererCursorCell(r: Long): Long
     /** 换玻璃场景（格式见 [dev.antty.ui.GlassScene]），null = 不要玻璃 */
     external fun rendererSetGlass(r: Long, scene: FloatArray?)
     /** 玻璃画不了（画过一帧之后才知道），界面要退回实底 */

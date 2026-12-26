@@ -57,7 +57,42 @@ data class Settings(
          * 新引擎起不来时 MainActivity 回退到经典。已有的 settings.json 里写着 classic 的保持不变。
          */
         val engine: Engine = Engine.NEW,
-    )
+        /**
+         * 终端大小：`auto` 跟随屏幕（默认），`80x24` 这样的「列x行」是固定。固定后转屏、弹键盘、改字号都不通知程序改尺寸，
+         * 屏幕放不下就缩小或移动着看。只对新引擎有效。
+         */
+        val size: String = SIZE_AUTO,
+        /** [size] 管谁：只当新会话的默认值，还是所有会话都用它。主屏上改大小时，前者只改当前会话。 */
+        val sizeScope: SizeScope = SizeScope.SESSION,
+        /** 双指捏合做什么（新引擎）。已经点开放大时，捏合总是调放大倍数。 */
+        val pinch: Pinch = Pinch.ZOOM_FIXED,
+        /** 画面比屏幕大时，单指拖动做什么（新引擎）。双指拖动总是移动画面。 */
+        val zoomDrag: ZoomDrag = ZoomDrag.PAN,
+    ) {
+        /** 固定的大小，null 是跟随屏幕 */
+        val gridSize: GridSize? get() = GridSize.parse(size)
+    }
+
+    @Serializable
+    enum class SizeScope {
+        @SerialName("session") SESSION,
+        @SerialName("all") ALL,
+    }
+
+    /** `font`：调字号；`zoom-fixed`：终端大小固定时放大画面，否则调字号；`zoom`：总是放大画面。 */
+    @Serializable
+    enum class Pinch {
+        @SerialName("font") FONT,
+        @SerialName("zoom-fixed") ZOOM_FIXED,
+        @SerialName("zoom") ZOOM,
+    }
+
+    /** `pan`：先移动画面，到边了再滚动内容；`scroll`：上下总是滚动内容。 */
+    @Serializable
+    enum class ZoomDrag {
+        @SerialName("pan") PAN,
+        @SerialName("scroll") SCROLL,
+    }
 
     /** 终端引擎（新旧并存期间由用户在设置里切换，新开的会话生效）。 */
     @Serializable
@@ -284,6 +319,7 @@ data class Settings(
             cursorBlinkPeriodMs = terminal.cursorBlinkPeriodMs.coerceIn(BLINK_PERIOD_MIN, BLINK_PERIOD_MAX),
             cursorTrailLength = terminal.cursorTrailLength.coerceIn(0, 100),
             cursorGlow = terminal.cursorGlow.coerceIn(0, 100),
+            size = terminal.gridSize?.toString() ?: SIZE_AUTO,
         ),
         appearance = appearance.copy(
             accentColor = normalizeHexColor(appearance.accentColor) ?: DEFAULT_ACCENT_COLOR,
@@ -305,6 +341,7 @@ data class Settings(
         /** 环境 id 的样子（和 SandboxDirs.isValidId 一致）。 */
         private val ENV_ID = Regex("[a-z0-9][a-z0-9-]{0,31}")
         const val LANGUAGE_SYSTEM = "system"
+        const val SIZE_AUTO = "auto"
         val LANGUAGES = setOf(LANGUAGE_SYSTEM, "en", "zh-Hans", "zh-Hant")
         /** 内置字体（2026-12-21 加 Maple Mono、OpenMono）：`builtin` 是 JetBrains Mono，沿用旧值，老配置不用改 */
         const val FONT_BUILTIN = "builtin"

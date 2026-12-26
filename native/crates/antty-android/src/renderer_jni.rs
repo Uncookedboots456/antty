@@ -8,7 +8,7 @@ use antty_term::Rgb;
 use jni_sys::{JNIEnv, jboolean, jfloat, jfloatArray, jint, jintArray, jlong, jobject, jstring};
 
 use crate::jni_util::to_jstring;
-use crate::render::RenderCtx;
+use crate::render::{Canvas, RenderCtx};
 use crate::session;
 
 unsafe fn renderer<'a>(r: jlong) -> Option<&'a mut RenderCtx> {
@@ -268,6 +268,68 @@ pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_rendererSetCont
     }
 }
 
+/// 读 float[]；null 返回 None
+///
+/// # Safety
+/// env 是当前线程的，arr 是 float[] 或 null
+unsafe fn floats(env: *mut JNIEnv, arr: jfloatArray) -> Option<Vec<f32>> {
+    if arr.is_null() {
+        return None;
+    }
+    let n = unsafe { ((**env).v1_1.GetArrayLength)(env, arr) }.max(0);
+    let mut v = vec![0f32; n as usize];
+    // SAFETY: 缓冲正好 n 个
+    unsafe { ((**env).v1_1.GetFloatArrayRegion)(env, arr, 0, n, v.as_mut_ptr()) };
+    Some(v)
+}
+
+/// `rendererSetCanvas(r, canvas: FloatArray?, rasterizer: GlyphRasterizer?): Boolean`：换界面给定的网格和画面，
+/// 格式见 [`Canvas::from_floats`]，null 是回到按表面算；rasterizer 为 null 就不换字号
+///
+/// # Safety
+/// 只由 JVM 在渲染线程上调用；r 有效，canvas 是 float[] 或 null，rasterizer 是 GlyphRasterizer 或 null。
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_rendererSetCanvas(
+    env: *mut JNIEnv,
+    _this: jobject,
+    r: jlong,
+    canvas: jfloatArray,
+    rasterizer: jobject,
+) -> jboolean {
+    let Some(ctx) = (unsafe { renderer(r) }) else {
+        return false;
+    };
+    let parsed = match unsafe { floats(env, canvas) } {
+        None => None,
+        Some(v) => match Canvas::from_floats(&v) {
+            Some(c) => Some(c),
+            None => {
+                // 不能当成 null：那会按表面重算行列，给程序发一次尺寸变化
+                log::warn!("画面参数不对：{v:?}");
+                return false;
+            }
+        },
+    };
+    unsafe { ctx.set_canvas(parsed, rasterizer) }
+}
+
+/// `rendererCursorCell(r): Long`：上一帧光标在视口的哪一格，`列 | 行 << 16 | 看得见 << 32`；看不到光标那一屏时 -1
+///
+/// # Safety
+/// 只由 JVM 在渲染线程上调用；r 有效。
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_rendererCursorCell(
+    _env: *mut JNIEnv,
+    _this: jobject,
+    r: jlong,
+) -> jlong {
+    unsafe { renderer(r) }
+        .and_then(|ctx| ctx.cursor_cell())
+        .map_or(-1, |(c, r, v)| {
+            c as i64 | (r as i64) << 16 | (v as i64) << 32
+        })
+}
+
 /// `rendererSetGlass(r, scene: FloatArray?)`：换玻璃场景，格式见 [`GlassScene::from_floats`]；
 /// null 或格式不对就关掉
 ///
@@ -283,17 +345,13 @@ pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_rendererSetGlas
     let Some(ctx) = (unsafe { renderer(r) }) else {
         return;
     };
-    let mut parsed = None;
-    if !scene.is_null() {
-        let n = unsafe { ((**env).v1_1.GetArrayLength)(env, scene) }.max(0);
-        let mut v = vec![0f32; n as usize];
-        // SAFETY: 缓冲正好 n 个
-        unsafe { ((**env).v1_1.GetFloatArrayRegion)(env, scene, 0, n, v.as_mut_ptr()) };
-        parsed = GlassScene::from_floats(&v);
-        if parsed.is_none() {
-            log::warn!("玻璃场景的格式不对（{n} 个数）");
+    let parsed = unsafe { floats(env, scene) }.and_then(|v| {
+        let s = GlassScene::from_floats(&v);
+        if s.is_none() {
+            log::warn!("玻璃场景的格式不对（{} 个数）", v.len());
         }
-    }
+        s
+    });
     ctx.set_glass(parsed);
 }
 

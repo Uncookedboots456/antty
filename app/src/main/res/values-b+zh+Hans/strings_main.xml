@@ -42,4 +42,8 @@
     <string name="main_switch_builtin_keyboard">切换到内置键盘</string>
     <string name="main_link_dont_ask">本会话不再询问</string>
     <string name="main_link_shown_as">终端里显示的是「%1$s」</string>
+    <string name="main_size_desc">终端大小，%1$d 列 %2$d 行</string>
+    <string name="main_size_fix">固定终端大小</string>
+    <string name="main_size_zoom">放大画面</string>
+    <string name="main_size_zoomed">已放大 %1$s</string>
 </resources>

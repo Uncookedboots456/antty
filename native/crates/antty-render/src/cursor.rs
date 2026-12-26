@@ -126,6 +126,13 @@ impl CursorSpring {
         self.target = target;
     }
 
+    /// 整个画面挪了：位置和目标一起平移，不算光标移动
+    pub fn translate(&mut self, d: Vec2) {
+        for p in self.pos.iter_mut().chain(&mut self.target) {
+            *p += d;
+        }
+    }
+
     /// 直接到位（不动画），比如关掉动画或程序隐藏光标后再出现
     pub fn snap(&mut self) {
         self.pos = self.target;
@@ -293,6 +300,24 @@ mod tests {
         s.set_target(at(3.0, 2.0), 20.0);
         assert_eq!(s.corners(), at(3.0, 2.0).corners());
         assert!(!s.is_moving());
+    }
+
+    #[test]
+    fn panning_the_view_is_not_a_move() {
+        let mut s = CursorSpring::new(SpringParams::default());
+        s.set_target(at(3.0, 2.0), 20.0);
+        let d = Vec2::new(-15.0, 40.0);
+        s.translate(d);
+        s.set_target(
+            Rect {
+                x: 15.0,
+                y: 80.0,
+                ..CELL
+            },
+            20.0,
+        );
+        assert!(!s.is_moving());
+        assert_eq!(s.corners()[0], Vec2::new(15.0, 80.0));
     }
 
     #[test]

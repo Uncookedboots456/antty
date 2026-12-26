@@ -22,6 +22,7 @@ import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.widget.OverScroller
+import dev.antty.settings.GridSize
 import dev.antty.settings.Settings
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -50,6 +51,7 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
         if (renderer != 0L && hasSurface) {
             // 返回 <0：不用再画；0：下一个 vsync；>0：过这么多毫秒再画（闪烁平台期、低帧率特效）
             val next = NativeEngine.rendererFrame(renderer)
+            reportCursor()
             if (glassSent && !glassFailed && NativeEngine.rendererGlassFailed(renderer)) {
                 glassFailed = true
                 post { rootView.invalidate() }
@@ -142,7 +144,9 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
     fun setContentRect(r: android.graphics.Rect) {
         if (r.isEmpty || r == content || released) return
         val c = android.graphics.Rect(r)
+        val oldH = contentH
         content = c
+        contentResized(oldH)
         handler.post {
             if (renderer != 0L) {
                 NativeEngine.rendererSetContent(renderer, c.left, c.top, c.width(), c.height())
@@ -238,7 +242,7 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
     var onTap: ((MotionEvent) -> Unit)? = null
     /** 点到了链接（终端程序没开鼠标上报时）：交给界面确认后再打开 */
     var onLink: ((uri: String, shown: String?) -> Unit)? = null
-    /** 双指缩放回调：传入累积比例，返回重置后的累积比例（和 TerminalViewClient.onScale 约定一致） */
+    /** 双指缩放调字号的回调（捏合不是放大画面时）：传入累积比例，返回重置后的累积比例（和 TerminalViewClient.onScale 约定一致） */
     var onScale: ((scale: Float) -> Float)? = null
     /** 选区端点变化回调（null 表示已退出选区） */
     var onSelectionChanged: ((IntArray?) -> Unit)? = null
@@ -269,7 +273,7 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
             val dy = y - lastFlingY
             lastFlingY = y
             flingRemainderPx += dy
-            val step = cellH.coerceAtLeast(1).toFloat()
+            val step = stepY.coerceAtLeast(1f)
             val rows = (flingRemainderPx / step).toInt()
             if (rows != 0) {
                 flingRemainderPx -= rows * step
@@ -284,11 +288,16 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
             pinchActive = true
             scaleAccum = 1f
             abortFling()
-            onScale?.invoke(1f)
+            pinchZooms = view.zoomed || pinch == Settings.Pinch.ZOOM || (pinch == Settings.Pinch.ZOOM_FIXED && fixed != null)
+            if (pinchZooms) beginPinch() else onScale?.invoke(1f)
             return true
         }
 
         override fun onScale(detector: ScaleGestureDetector): Boolean {
+            if (pinchZooms) {
+                pinchTo(detector.focusX, detector.focusY, detector.scaleFactor)
+                return true
+            }
             scaleAccum *= detector.scaleFactor
             scaleAccum = onScale?.invoke(scaleAccum) ?: 1f
             return true
@@ -296,6 +305,8 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
 
         override fun onScaleEnd(detector: ScaleGestureDetector) {
             scaleAccum = 1f
+            if (pinchZooms) endPinch()
+            pinchZooms = false
         }
     }).apply {
         // 关掉双击后上下滑动缩放（quick scale），免得快速双击被误判成缩放
@@ -306,6 +317,7 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
         override fun onDown(e: MotionEvent): Boolean {
             abortFling()
             scrollRemainderPx = 0f
+            drag = Drag.UNDECIDED
             return true
         }
 
@@ -330,9 +342,8 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
             if (h != 0L && NativeEngine.sessionMouseTracking(h) &&
                 (!e.isFromSource(InputDevice.SOURCE_MOUSE) || (e.buttonState and MotionEvent.BUTTON_PRIMARY) != 0)
             ) {
-                val pad = paddingPx
-                NativeEngine.sessionMouse(h, NativeEngine.MOUSE_PRESS, NativeEngine.MOUSE_BTN_LEFT, 0, e.x, e.y, false, contentW, contentH, cellW, cellH, pad)
-                NativeEngine.sessionMouse(h, NativeEngine.MOUSE_RELEASE, NativeEngine.MOUSE_BTN_LEFT, 0, e.x, e.y, false, contentW, contentH, cellW, cellH, pad)
+                mouse(h, NativeEngine.MOUSE_PRESS, NativeEngine.MOUSE_BTN_LEFT, 0, e.x, e.y, false)
+                mouse(h, NativeEngine.MOUSE_RELEASE, NativeEngine.MOUSE_BTN_LEFT, 0, e.x, e.y, false)
             }
             return true
         }
@@ -346,8 +357,13 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
 
         override fun onScroll(e1: MotionEvent?, e2: MotionEvent, distanceX: Float, distanceY: Float): Boolean {
             if (pinchActive || uiSession == 0L) return true
+            if (drag == Drag.UNDECIDED) drag = decideDrag(-distanceX, -distanceY)
+            if (drag == Drag.PAN) {
+                panBy(-distanceX, -distanceY)
+                return true
+            }
             scrollRemainderPx += distanceY
-            val step = cellH.coerceAtLeast(1).toFloat()
+            val step = stepY.coerceAtLeast(1f)
             val rows = (scrollRemainderPx / step).toInt()
             if (rows != 0) {
                 scrollRemainderPx -= rows * step
@@ -359,6 +375,13 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
         override fun onFling(e1: MotionEvent?, e2: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
             if (pinchActive || uiSession == 0L) return false
             abortFling()
+            if (drag == Drag.PAN) {
+                panFlingX = 0
+                panFlingY = 0
+                scroller.fling(0, 0, velocityX.toInt(), velocityY.toInt(), -200_000, 200_000, -200_000, 200_000)
+                postOnAnimation(panFlingTick)
+                return true
+            }
             lastFlingY = 0
             flingRemainderPx = 0f
             flingX = e2.x
@@ -378,6 +401,9 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
 
     private fun abortFling() {
         removeCallbacks(flingTick)
+        removeCallbacks(panFlingTick)
+        panX.stop()
+        panY.stop()
         if (!scroller.isFinished) scroller.forceFinished(true)
     }
 
@@ -385,12 +411,28 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
     fun scrollRows(rows: Int, x: Float, y: Float) {
         val h = uiSession
         if (h == 0L || rows == 0) return
-        NativeEngine.sessionScroll(h, rows, x, y, contentW, contentH, cellW, cellH, paddingPx)
+        if (canvas) {
+            val (pw, ph) = reportedCell()
+            NativeEngine.sessionScroll(h, rows, vp.colAt(x) * pw + pw / 2f, vp.rowAt(y) * ph + ph / 2f, vp.cols * pw, vp.rows * ph, pw, ph, 0)
+        } else NativeEngine.sessionScroll(h, rows, x, y, contentW, contentH, cellW, cellH, paddingPx)
         if (selecting) notifySelectionBounds()
+    }
+
+    /** 鼠标上报。画面缩放、移动过时先换回程序眼里的坐标（按告诉它的格子像素算）；按在网格外面不报 */
+    private fun mouse(h: Long, action: Int, button: Int, meta: Int, x: Float, y: Float, pressed: Boolean): Boolean {
+        if (!canvas) return NativeEngine.sessionMouse(h, action, button, meta, x, y, pressed, contentW, contentH, cellW, cellH, paddingPx)
+        if (action == NativeEngine.MOUSE_PRESS && !vp.inGrid(x, y)) return false
+        val (pw, ph) = reportedCell()
+        val w = vp.cols * pw
+        val hh = vp.rows * ph
+        val px = ((x - vp.x) / vp.cellW * pw).coerceIn(0f, w - 1f)
+        val py = ((y - vp.y) / vp.cellH * ph).coerceIn(0f, hh - 1f)
+        return NativeEngine.sessionMouse(h, action, button, meta, px, py, pressed, w, hh, pw, ph, 0)
     }
 
     /** 像素坐标 → 视口网格 (col, row) */
     fun pixelToCell(x: Float, y: Float): Pair<Int, Int> {
+        if (canvas) return vp.colAt(x) to vp.rowAt(y)
         val col = ((x - paddingPx) / cellW.coerceAtLeast(1)).toInt().coerceIn(0, (gridCols - 1).coerceAtLeast(0))
         val row = ((y - paddingPx) / cellH.coerceAtLeast(1)).toInt().coerceIn(0, (gridRows - 1).coerceAtLeast(0))
         return col to row
@@ -467,26 +509,28 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
                         requestFocus()
                         onTap?.invoke(event)
                         mousePressed = true
-                        NativeEngine.sessionMouse(h, NativeEngine.MOUSE_PRESS, NativeEngine.MOUSE_BTN_LEFT, event.metaState, event.x, event.y, true, contentW, contentH, cellW, cellH, paddingPx)
+                        mouse(h, NativeEngine.MOUSE_PRESS, NativeEngine.MOUSE_BTN_LEFT, event.metaState, event.x, event.y, true)
                     }
                     // 非主键（右键/中键）由 onGenericMotionEvent 的 ACTION_BUTTON_PRESS/RELEASE 处理，不落进 GestureDetector 误发左键
                     return true
                 }
                 MotionEvent.ACTION_MOVE -> {
                     if (mousePressed) {
-                        NativeEngine.sessionMouse(h, NativeEngine.MOUSE_MOTION, NativeEngine.MOUSE_BTN_LEFT, event.metaState, event.x, event.y, true, contentW, contentH, cellW, cellH, paddingPx)
+                        mouse(h, NativeEngine.MOUSE_MOTION, NativeEngine.MOUSE_BTN_LEFT, event.metaState, event.x, event.y, true)
                     }
                     return true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     if (mousePressed) {
                         mousePressed = false
-                        NativeEngine.sessionMouse(h, NativeEngine.MOUSE_RELEASE, NativeEngine.MOUSE_BTN_LEFT, event.metaState, event.x, event.y, false, contentW, contentH, cellW, cellH, paddingPx)
+                        mouse(h, NativeEngine.MOUSE_RELEASE, NativeEngine.MOUSE_BTN_LEFT, event.metaState, event.x, event.y, false)
                     }
                     return true
                 }
             }
         }
+        // 先平移再缩放：缩放以新的两指中点为中心，手指底下的字跟着手指走
+        if (canvas && event.pointerCount > 1) twoFingerPan(event) else twoFingers = 0
         scaleDetector.onTouchEvent(event)
         if (event.pointerCount > 1) pinchActive = true
         if (!scaleDetector.isInProgress && !pinchActive) {
@@ -520,7 +564,7 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
                 if (event.getAxisValue(MotionEvent.AXIS_HSCROLL) != 0f) return true
             }
             MotionEvent.ACTION_HOVER_MOVE -> if (h != 0L && NativeEngine.sessionMouseTracking(h)) {
-                NativeEngine.sessionMouse(h, NativeEngine.MOUSE_MOTION, NativeEngine.MOUSE_BTN_NONE, event.metaState, event.x, event.y, false, contentW, contentH, cellW, cellH, paddingPx)
+                mouse(h, NativeEngine.MOUSE_MOTION, NativeEngine.MOUSE_BTN_NONE, event.metaState, event.x, event.y, false)
                 return true
             }
             MotionEvent.ACTION_BUTTON_PRESS -> {
@@ -528,7 +572,7 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
                 if (btn != 0) {
                     requestFocus()
                     if (h != 0L && NativeEngine.sessionMouseTracking(h)) {
-                        NativeEngine.sessionMouse(h, NativeEngine.MOUSE_PRESS, btn, event.metaState, event.x, event.y, true, contentW, contentH, cellW, cellH, paddingPx)
+                        mouse(h, NativeEngine.MOUSE_PRESS, btn, event.metaState, event.x, event.y, true)
                         return true
                     } else if (event.actionButton == MotionEvent.BUTTON_TERTIARY) {
                         onMiddleClickPaste?.invoke()
@@ -539,7 +583,7 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
             MotionEvent.ACTION_BUTTON_RELEASE -> {
                 val btn = mouseButtonOf(event.actionButton)
                 if (btn != 0 && h != 0L && NativeEngine.sessionMouseTracking(h)) {
-                    NativeEngine.sessionMouse(h, NativeEngine.MOUSE_RELEASE, btn, event.metaState, event.x, event.y, false, contentW, contentH, cellW, cellH, paddingPx)
+                    mouse(h, NativeEngine.MOUSE_RELEASE, btn, event.metaState, event.x, event.y, false)
                     return true
                 }
             }
@@ -606,9 +650,13 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
 
     override fun dispatchHoverEvent(event: MotionEvent): Boolean = a11y.onHover(event) || super.dispatchHoverEvent(event)
 
-    /** 把会话接上来（0 = 断开）。[session] 应为调用方已 retain 的新引用，或直接由本方法独立 retain。 */
-    fun attach(session: Long) {
+    /**
+     * 把会话接上来（0 = 断开）。[session] 应为调用方已 retain 的新引用，或直接由本方法独立 retain。
+     * [view] 是这个会话自己的终端大小和画面。
+     */
+    fun attach(session: Long, view: TermView = TermView()) {
         abortFling()
+        stopZooming()
         imeEditable.clear()
         mousePressed = false
         wheelRemainder = 0f
@@ -621,9 +669,20 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
         if (oldUi != 0L) NativeEngine.sessionRelease(oldUi)
         a11y.contentChanged()
 
+        this.view = view
+        cursor = null
+        var place: (() -> Unit)? = null
+        sender = { place = it }
+        relayout(load = true)
+        sender = ::postToRenderer
+
         val renderRef = if (session != 0L) NativeEngine.sessionRetain(session) else 0L
+        // 先断开、换画面、再接上：不能让上一个会话按这个的大小改一次。一次投递里做完，中间不出空白帧
         handler.post {
+            sentCursor = NO_CURSOR
             if (renderer != 0L) {
+                NativeEngine.rendererAttach(renderer, 0)
+                place?.invoke()
                 NativeEngine.rendererAttach(renderer, renderRef)
                 syncMetricsOnRenderThread()
             } else if (renderRef != 0L) {
@@ -636,6 +695,9 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
     /** 字体或字号变化时热更新光栅器与网格尺寸 */
     fun setRasterizer(raster: GlyphRasterizer) {
         if (released) return
+        base = raster
+        if (canvas) return relayout()
+        shown = raster
         handler.post {
             if (renderer != 0L && hasSurface && NativeEngine.rendererSetRasterizer(renderer, raster)) {
                 syncMetricsOnRenderThread()
@@ -692,9 +754,11 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
         }
     }
 
-    /** 有按键 / 文字提交 / 粘贴：光标常亮、闪烁重新计时。任何线程都能调。 */
+    /** 有按键 / 文字提交 / 粘贴：光标常亮、闪烁重新计时，画面跟到光标处。界面线程调。 */
     fun poke() {
         if (released) return
+        following = true
+        revealCursor()
         handler.post {
             if (renderer != 0L) {
                 NativeEngine.rendererPoke(renderer)
@@ -716,7 +780,9 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
 
     override fun surfaceCreated(holder: SurfaceHolder) {
         val surface = holder.surface
-        val raster = rasterizer()
+        base = rasterizer()
+        relayout()
+        val raster = shown ?: return
         // 同分辨率下屏幕支持的最高刷新率（动画时申请它）
         maxRefreshRate = display?.let { d ->
             val cur = d.mode
@@ -761,6 +827,7 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
             try {
                 if (renderer != 0L && hasSurface) {
                     val next = NativeEngine.rendererFrame(renderer)
+                    reportCursor()
                     when {
                         next == 0L -> schedule()
                         next > 0L -> scheduleAfter(next)
@@ -800,6 +867,7 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
     fun release(after: () -> Unit) {
         released = true
         abortFling()
+        stopZooming()
         val oldUi = uiSession
         uiSession = 0L
         if (oldUi != 0L) NativeEngine.sessionRelease(oldUi)
@@ -815,6 +883,430 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
             wakePending = false
             after()
         }
+    }
+
+    // ---------- 画面：终端大小固定、放大、移动（仅 UI 线程） ----------
+
+    /** 界面上双指捏合、单指拖动做什么（设置里选） */
+    var pinch = Settings.Pinch.ZOOM_FIXED
+    var zoomDrag = Settings.ZoomDrag.PAN
+    /** 画面放多大、大小固不固定变了 */
+    var onViewChanged: (() -> Unit)? = null
+
+    private val vp = Viewport()
+    private var view = TermView()
+    private val fixed: GridSize? get() = view.size
+    /** 上次摆画面时的固定大小 */
+    private var laidOut: GridSize? = null
+    /** 字号对应的光栅器，和画面现在用的光栅器（放大时是另一个字号） */
+    private var base: GlyphRasterizer? = null
+    private var shown: GlyphRasterizer? = null
+    private var shownDirty = false
+
+    /** 网格和画面由这边定（大小固定，或者正在放大）；false 时渲染器按表面大小和字号自己排，和原来一样 */
+    @Volatile private var canvas = false
+
+    /** 第 0 格左上角在内容区里的位置、一格在屏幕上的大小：选区手柄、读屏、开屏动画照它们算 */
+    val originX: Float get() = if (canvas) vp.x else paddingPx.toFloat()
+    val originY: Float get() = if (canvas) vp.y else paddingPx.toFloat()
+    val stepX: Float get() = if (canvas) vp.cellW else cellW.toFloat()
+    val stepY: Float get() = if (canvas) vp.cellH else cellH.toFloat()
+
+    /** 网格外面压暗多少（大小固定时才有，看得出终端到哪为止） */
+    val shade: Float get() = when {
+        fixed == null -> 0f
+        !dev.antty.ui.Palette.DARK -> SHADE_LIGHT
+        dev.antty.ui.Palette.GLASS -> SHADE_GLASS
+        else -> SHADE_DARK
+    }
+
+    val zoomed: Boolean get() = view.zoomed
+    /** 手指正在捏着放大画面 */
+    val pinching: Boolean get() = pinchZooms && pinchActive
+    val fixedSize: GridSize? get() = fixed
+    /** 现在是不放大时的几倍 */
+    val zoomFactor: Float get() = if (canvas) vp.cellW / vp.restCell(baseCell()) else 1f
+    /** 字号从 [now] 改成 [next] 看得出来吗；大小固定又放不下时看不出，要看清楚得放大画面 */
+    fun fontStepShows(now: Int, next: Int): Boolean = fixed == null || vp.fontStepShows(baseCell(), now, next)
+
+    private fun base(): GlyphRasterizer = base ?: rasterizer().also { base = it }
+    private fun baseCell(): Int = base().cellW
+
+    /** 跟随屏幕时该有的行列数（新会话用，当前会话可能是固定大小的） */
+    fun screenGrid(): Pair<Int, Int> {
+        if (contentW <= 0 || contentH <= 0) return gridCols to gridRows
+        val b = base()
+        return ((contentW - 2 * paddingPx) / b.cellW).coerceAtLeast(1) to ((contentH - 2 * paddingPx) / b.cellH).coerceAtLeast(1)
+    }
+
+    /** 告诉程序的格子像素：固定大小时定在固定的那一刻，之后改字号、缩放都不变（图片按它排版） */
+    private fun reportedCell(): Pair<Int, Int> {
+        val b = base()
+        if (fixed == null) return b.cellW to b.cellH
+        return view.cellPx ?: (b.cellW to b.cellH).also { view.cellPx = it }
+    }
+
+    /** 会话的 [TermView.size] 改过之后调 */
+    fun sizeChanged() {
+        if (fixed == laidOut) return
+        stopZooming()
+        following = true
+        relayout()
+        revealCursor(animate = false)
+        onViewChanged?.invoke()
+    }
+
+    /** 按现在的窗口、字号、大小、放大倍数重新摆一次。[load]：换了会话，位置也取它自己的 */
+    private fun relayout(load: Boolean = false) {
+        val b = base()
+        laidOut = fixed
+        // 还没布局时算不出跟随屏幕的行列数，放大先等等
+        if (fixed == null && (!view.zoomed || contentW <= 0 || contentH <= 0)) {
+            if (canvas || shown !== b) {
+                canvas = false
+                shown = b
+                shownDirty = false
+                send(null, b)
+            }
+            return
+        }
+        vp.width = contentW
+        vp.height = contentH
+        val f = fixed
+        if (f != null) {
+            vp.cols = f.cols
+            vp.rows = f.rows
+        } else {
+            // 只是放大：行列数照跟随屏幕时的算法，放大不改它
+            val (c, r) = screenGrid()
+            vp.cols = c
+            vp.rows = r
+        }
+        val entering = !canvas
+        canvas = true
+        val rest = vp.restCell(b.cellW)
+        val target = if (view.zoomed && view.cellW > 0) view.cellW.coerceIn(vp.minCell(b.cellW), vp.maxCell(b.cellW)) else rest
+        use(b.withCellWidth(target))
+        if (entering || load) {
+            vp.x = view.x
+            vp.y = view.y
+        }
+        place(1f)
+    }
+
+    private fun use(r: GlyphRasterizer) {
+        if (r === shown) return
+        shown = r
+        shownDirty = true
+    }
+
+    /** 画面放到 [shown] 的 [k] 倍（位置不变，超出去的收回来） */
+    private fun place(k: Float) {
+        val r = shown ?: return
+        vp.cellW = r.cellW * k
+        vp.cellH = r.cellH * k
+        vp.clamp()
+        push()
+    }
+
+    /** 把画面交给渲染器 */
+    private fun push() {
+        val r = shown ?: return
+        view.x = vp.x
+        view.y = vp.y
+        val (pw, ph) = reportedCell()
+        val k = vp.cellW / r.cellW
+        send(
+            floatArrayOf(vp.cols.toFloat(), vp.rows.toFloat(), pw.toFloat(), ph.toFloat(), vp.x, vp.y, k, shade),
+            if (shownDirty) r else null,
+        )
+        shownDirty = false
+        if (selecting) notifySelectionBounds()
+        a11y.contentChanged()
+    }
+
+    private fun send(spec: FloatArray?, raster: GlyphRasterizer?) {
+        if (released) return
+        sender {
+            if (renderer != 0L) {
+                NativeEngine.rendererSetCanvas(renderer, spec, raster)
+                syncMetricsOnRenderThread()
+                schedule()
+            }
+        }
+    }
+
+    private fun postToRenderer(job: () -> Unit) { handler.post(job) }
+    /** 换画面怎么交给渲染线程；[attach] 时先收着，和接会话一起做 */
+    private var sender: (() -> Unit) -> Unit = ::postToRenderer
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (content == null) contentResized(oldh)
+    }
+
+    /** 内容区变了（键盘弹出、转屏）：固定的终端不改大小，变矮时把光标那几行露出来 */
+    private fun contentResized(oldHeight: Int) {
+        if (!canvas && fixed == null && !view.zoomed) return
+        stopZooming()
+        relayout()
+        if (!canvas || contentH >= oldHeight || !vp.overflowY) return
+        if (cursor != null) {
+            following = true
+            revealCursor(animate = false)
+        } else {
+            // 全屏程序常把光标藏起来：露出最下面几行，和跟随屏幕时变矮的样子一致
+            vp.pan(0f, -1e6f)
+            push()
+        }
+    }
+
+    // 光标：渲染线程画完一帧发现它换了格子就报上来
+
+    /** 只在渲染线程上读写 */
+    private var sentCursor = NO_CURSOR
+    /** 看得见的光标在哪一格；程序藏起了光标、翻到历史里时是 null */
+    private var cursor: Pair<Int, Int>? = null
+    private var following: Boolean
+        get() = view.following
+        set(v) { view.following = v }
+
+    private fun reportCursor() {
+        val c = NativeEngine.rendererCursorCell(renderer)
+        if (c == sentCursor) return
+        sentCursor = c
+        post {
+            cursor = if (c < 0 || c shr 32 == 0L) null else (c and 0xFFFF).toInt() to (c shr 16 and 0xFFFF).toInt()
+            revealCursor()
+        }
+    }
+
+    /** 光标在画面外就移过去。返回有没有动 */
+    private fun revealCursor(animate: Boolean = true): Boolean {
+        val (col, row) = cursor ?: return false
+        return following && reveal(col, row, animate)
+    }
+
+    /** 读屏念到了第 [row] 行 */
+    fun revealRow(row: Int) {
+        following = false
+        reveal(0, row, animate = false)
+    }
+
+    private fun reveal(col: Int, row: Int, animate: Boolean): Boolean {
+        if (!canvas || pinchActive || zooming || !(vp.overflowX || vp.overflowY)) return false
+        val (x, y) = vp.reveal(col, row)
+        if (x == vp.x && y == vp.y) {
+            panX.stop()
+            panY.stop()
+            return false
+        }
+        if (animate) {
+            if (panX.value != vp.x) panX.snapTo(vp.x)
+            if (panY.value != vp.y) panY.snapTo(vp.y)
+            panX.animateTo(x, PAN_OMEGA)
+            panY.animateTo(y, PAN_OMEGA)
+        } else {
+            vp.x = x
+            vp.y = y
+            push()
+        }
+        return true
+    }
+
+    private val panX = dev.antty.ui.UiSpring { if (canvas && vp.x != it) { vp.x = it; push() } }
+    private val panY = dev.antty.ui.UiSpring { if (canvas && vp.y != it) { vp.y = it; push() } }
+
+    // 拖动
+
+    private enum class Drag { UNDECIDED, PAN, SCROLL }
+    /** 这次单指拖动在移画面还是滚内容：第一下就定，中途不换——移到边之后接着滚，会给程序发一串它没料到的滚轮或方向键 */
+    private var drag = Drag.UNDECIDED
+
+    private fun decideDrag(dx: Float, dy: Float): Drag = when {
+        !canvas -> Drag.SCROLL
+        kotlin.math.abs(dx) > kotlin.math.abs(dy) -> if (vp.overflowX) Drag.PAN else Drag.SCROLL
+        zoomDrag == Settings.ZoomDrag.PAN && vp.canPan(0f, dy) -> Drag.PAN
+        else -> Drag.SCROLL
+    }
+
+    private fun panBy(dx: Float, dy: Float) {
+        following = false
+        vp.pan(dx, dy)
+        push()
+    }
+
+    private var panFlingX = 0
+    private var panFlingY = 0
+    private val panFlingTick = object : Runnable {
+        override fun run() {
+            if (!canvas || !scroller.computeScrollOffset()) return
+            val dx = scroller.currX - panFlingX
+            val dy = scroller.currY - panFlingY
+            panFlingX = scroller.currX
+            panFlingY = scroller.currY
+            if (!vp.canPan(dx.toFloat(), dy.toFloat()) && (dx != 0 || dy != 0)) return abortFling()
+            panBy(dx.toFloat(), dy.toFloat())
+            if (!scroller.isFinished) postOnAnimation(this)
+        }
+    }
+
+    /** 选区手柄拖到边上：先移画面，返回移动了没有 */
+    fun panForEdge(dx: Int, dy: Int): Boolean {
+        val sx = -dx * vp.cellW * 2
+        val sy = -dy * vp.cellH
+        if (!canvas || !vp.canPan(sx, sy)) return false
+        panBy(sx, sy)
+        return true
+    }
+
+    /** 上一个事件里的手指数和两指中点 */
+    private var twoFingers = 0
+    private var midX = 0f
+    private var midY = 0f
+
+    private fun twoFingerPan(e: MotionEvent) {
+        val n = e.pointerCount
+        val x = (0 until n).sumOf { e.getX(it).toDouble() }.toFloat() / n
+        val y = (0 until n).sumOf { e.getY(it).toDouble() }.toFloat() / n
+        // 手指数变了中点会跳：这一下只记位置。抬起的那根还算在 pointerCount 里
+        val lifting = e.actionMasked == MotionEvent.ACTION_POINTER_UP
+        if (twoFingers == n && !lifting && (x != midX || y != midY)) panBy(x - midX, y - midY)
+        twoFingers = if (lifting) 0 else n
+        midX = x
+        midY = y
+    }
+
+    // 放大
+
+    private var pinchZooms = false
+    /** 手势或动画的中心，它底下的字不动 */
+    private var anchorX = 0f
+    private var anchorY = 0f
+
+    /** 开关放大：打开时以光标（看不见就以画面中间）为中心放大到看得清的大小，关掉时回到整宽 */
+    fun toggleZoom() {
+        abortFling()
+        if (view.zoomed) return endZoom()
+        view.zoomed = true
+        view.cellW = 0
+        relayout()
+        val b = baseCell()
+        val rest = vp.restCell(b)
+        val target = maxOf(b, (rest * 1.6f).toInt()).coerceAtMost(vp.maxCell(b))
+        anchorX = contentW / 2f
+        anchorY = contentH / 2f
+        following = true
+        animateCell(target, cursor)
+    }
+
+    /** 实体键盘 Ctrl +/-：放大时调倍数 */
+    fun stepZoom(direction: Int) {
+        if (!view.zoomed) return
+        abortFling()
+        anchorX = contentW / 2f
+        anchorY = contentH / 2f
+        val b = baseCell()
+        val now = Math.round(vp.cellW)
+        val step = maxOf(1, now / 5)
+        following = true
+        animateCell((now + if (direction > 0) step else -step).coerceIn(vp.minCell(b), vp.maxCell(b)), cursor)
+    }
+
+    fun endZoom() {
+        if (!view.zoomed) return
+        abortFling()
+        // 状态马上改（切走会话也算关了），画面慢慢回去
+        view.zoomed = false
+        view.cellW = 0
+        animateCell(vp.restCell(baseCell()))
+    }
+
+    private fun beginPinch() {
+        stopZooming()
+        if (view.zoomed && canvas) return
+        view.zoomed = true
+        view.cellW = 0
+        relayout()
+        onViewChanged?.invoke()
+    }
+
+    private fun pinchTo(fx: Float, fy: Float, factor: Float) {
+        following = false
+        anchorX = fx
+        anchorY = fy
+        val b = baseCell()
+        val w = (vp.cellW * factor).coerceIn(vp.minCell(b).toFloat(), vp.maxCell(b).toFloat())
+        val now = shown ?: return
+        // 和现在的字差得多了才重新画一遍，其余时候靠着色器缩放
+        if (w / now.cellW !in RERASTER_BELOW..RERASTER_ABOVE) use(base().withCellWidth(w.toInt().coerceAtLeast(1)))
+        zoomNow(w)
+        onViewChanged?.invoke()
+    }
+
+    private fun zoomNow(w: Float) {
+        val r = shown ?: return
+        vp.zoom(anchorX, anchorY, w, r.cellH * w / r.cellW)
+        push()
+    }
+
+    private fun endPinch() {
+        val b = baseCell()
+        val rest = vp.restCell(b)
+        val target = Math.round(vp.cellW).coerceIn(vp.minCell(b), vp.maxCell(b))
+        if (target == rest) {
+            view.cellW = 0
+            // 捏合就能放大时，捏回原来大小就是关了；从按钮开的留着，免得下一次捏合变成调字号
+            if (pinch == Settings.Pinch.ZOOM || (pinch == Settings.Pinch.ZOOM_FIXED && fixed != null)) view.zoomed = false
+        } else view.cellW = target
+        animateCell(target)
+    }
+
+    /** 动画的起点和终点：一格宽、画布左上角。三样按同一个进度走 */
+    private val zoomFrom = FloatArray(3)
+    private val zoomTo = FloatArray(3)
+    private val zoomSpring = dev.antty.ui.UiSpring { p ->
+        val r = shown
+        if (r != null && canvas) {
+            fun at(i: Int) = if (p >= 1f) zoomTo[i] else zoomFrom[i] + (zoomTo[i] - zoomFrom[i]) * p
+            vp.cellW = at(0)
+            vp.cellH = r.cellH * vp.cellW / r.cellW
+            vp.x = at(1)
+            vp.y = at(2)
+            if (p < 1f) push() else {
+                zooming = false
+                // 停在整像素上，手势里的小数到这里归整
+                vp.x = Math.round(vp.x).toFloat()
+                vp.y = Math.round(vp.y).toFloat()
+                relayout()
+                revealCursor()
+            }
+            onViewChanged?.invoke()
+        }
+    }
+    private var zooming = false
+
+    private fun stopZooming() {
+        zoomSpring.stop()
+        zooming = false
+    }
+
+    /** 一格走到 [target] 像素宽，以手势中心为准；给了光标就停在看得见它的地方。字先按终点的大小画好，途中靠着色器缩放 */
+    private fun animateCell(target: Int, cursor: Pair<Int, Int>? = null) {
+        if (view.zoomed) view.cellW = if (target == vp.restCell(baseCell())) 0 else target
+        val r = base().withCellWidth(target)
+        val (x, y) = vp.zoomTarget(anchorX, anchorY, r.cellW.toFloat(), r.cellH.toFloat(), cursor)
+        zoomFrom[0] = vp.cellW
+        zoomFrom[1] = vp.x
+        zoomFrom[2] = vp.y
+        zoomTo[0] = r.cellW.toFloat()
+        zoomTo[1] = x
+        zoomTo[2] = y
+        use(r)
+        zooming = true
+        if (zoomFrom.contentEquals(zoomTo)) return zoomSpring.snapTo(1f)
+        zoomSpring.snapTo(0f)
+        zoomSpring.animateTo(1f, ZOOM_OMEGA)
     }
 
     // 默认屏蔽系统输入法；用户在设置里关掉「屏蔽系统输入法」后走可编辑 InputConnection 以支持中文预编辑与实体键盘 IME
@@ -880,6 +1372,18 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
         private const val TAG = "antty-engine"
         /** 两帧相隔不到这么久就算在连续出帧（大量输出、飞滑），要高刷新率 */
         private const val BUSY_GAP_NS = 50_000_000L
+        /** 还没有报过光标（渲染器报的 -1 是「看不到光标那一屏」） */
+        private const val NO_CURSOR = -2L
+        private const val ZOOM_OMEGA = 26f
+        private const val PAN_OMEGA = 26f
+        /** 手势途中的缩放超出这个范围就重新画字 */
+        private const val RERASTER_BELOW = 0.6f
+        private const val RERASTER_ABOVE = 1.7f
+        /** 固定的终端比屏幕小时，外面压暗多少 */
+        private const val SHADE_DARK = 0.28f
+        private const val SHADE_LIGHT = 0.05f
+        /** 玻璃底图上硬边太显眼，压得轻一点 */
+        private const val SHADE_GLASS = 0.12f
         /** 停下来多久后撤回高刷新率的申请 */
         private const val RATE_HOLD_MS = 1000L
 

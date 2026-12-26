@@ -35,6 +35,8 @@ pub struct Atlas {
     cache: HashMap<GlyphKey, Option<AtlasGlyph>>,
     /// 这一帧图集被清空过（调用方要重新构建这一帧的字形列表）
     pub reset: bool,
+    /// 采样方式：平时一个像素对一个像素，画面正在缩放时才插值
+    linear: bool,
 }
 
 const START: u32 = 1024;
@@ -52,6 +54,7 @@ impl Atlas {
             alloc: AtlasAllocator::new(size2(1, 1)),
             cache: HashMap::new(),
             reset: false,
+            linear: false,
         };
         a.recreate(gl, START);
         Ok(a)
@@ -61,6 +64,7 @@ impl Atlas {
         self.size = size;
         self.alloc = AtlasAllocator::new(size2(size as i32, size as i32));
         self.cache.clear();
+        self.linear = false;
         // SAFETY: 纹理是我们建的
         unsafe {
             gl.bind_texture(glow::TEXTURE_2D, Some(self.texture));
@@ -95,6 +99,21 @@ impl Atlas {
                 glow::TEXTURE_WRAP_T,
                 glow::CLAMP_TO_EDGE as i32,
             );
+        }
+    }
+
+    /// 换采样方式（见 `linear`），和现在一样就什么也不做
+    pub fn set_linear(&mut self, gl: &glow::Context, linear: bool) {
+        if self.linear == linear {
+            return;
+        }
+        self.linear = linear;
+        let f = if linear { glow::LINEAR } else { glow::NEAREST } as i32;
+        // SAFETY: 纹理是我们建的
+        unsafe {
+            gl.bind_texture(glow::TEXTURE_2D, Some(self.texture));
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, f);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, f);
         }
     }
 

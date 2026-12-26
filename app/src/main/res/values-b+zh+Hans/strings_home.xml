@@ -5,6 +5,7 @@
     <string name="home_sec_session">会话</string>
     <string name="home_sec_system">系统</string>
     <string name="home_row_engine">终端引擎</string>
+    <string name="home_row_size">大小与缩放</string>
     <string name="home_row_scrollback">回滚行数</string>
     <string name="home_row_theme">主题与配色</string>
     <string name="home_row_cursor">光标</string>

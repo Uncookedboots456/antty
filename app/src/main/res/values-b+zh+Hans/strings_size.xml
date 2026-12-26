@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="size_title">终端大小</string>
+    <string name="size_auto">跟随屏幕</string>
+    <string name="size_now">现在 %1$s</string>
+    <string name="size_custom">自定义</string>
+    <string name="size_cols">列</string>
+    <string name="size_rows">行</string>
+    <string name="size_range">%1$d–%2$d 列，%3$d–%4$d 行</string>
+    <string name="size_all">所有会话用同一个大小</string>
+    <string name="size_note_new">新会话生效。已打开的会话，再点一次它的标签来改</string>
+    <string name="size_note_fixed">固定后，弹出键盘、转屏、改字号都不改变行列数</string>
+    <string name="size_note_engine">只对新终端引擎有效</string>
+    <string name="size_section_gestures">手势</string>
+    <string name="size_pinch">双指捏合</string>
+    <string name="size_pinch_font">调字号</string>
+    <string name="size_pinch_fixed">固定大小时放大</string>
+    <string name="size_pinch_fixed_full">固定大小时放大画面，否则调字号</string>
+    <string name="size_pinch_zoom">放大画面</string>
+    <string name="size_drag">放大后单指拖动</string>
+    <string name="size_drag_pan">移动画面</string>
+    <string name="size_drag_pan_full">移动画面，到边后再滚动内容</string>
+    <string name="size_drag_scroll">滚动内容</string>
+    <string name="size_drag_scroll_full">上下总是滚动内容，左右移动画面</string>
+</resources>

@@ -40,6 +40,8 @@ class Icon(
         SLIDERS, CHIP, CURSOR, ALERT, SHIELD_ALERT, TRASH, PHONE, USER, BATTERY, FOLDER, CUBE, IMAGE, INFO,
         // 语言：地球
         GLOBE,
+        // 终端大小：固定 / 跟随屏幕、放大 / 还原、设置项
+        LOCK, UNLOCK, ZOOM_IN, ZOOM_OUT, RESIZE,
         // 会话标签（打磨稿 01）：圆角终端框 + `>` + 光标；光标那一笔可以单独画（见类注释）
         TERMINAL, TERMINAL_NO_CURSOR, TERMINAL_CURSOR,
         // 内置键盘（打磨稿 01b）：工具行的方向键、收起键盘，功能键 ⇧ ⌫ ⇥ ↵
@@ -124,7 +126,8 @@ class Icon(
             Kind.BACK, Kind.SEARCH, Kind.CHECK, Kind.PROMPT, Kind.LAYOUT, Kind.SCROLLBACK,
             Kind.PALETTE, Kind.FONT, Kind.KEYBOARD, Kind.DAEMON, Kind.LAYERS, Kind.CODE,
             Kind.SHIELD, Kind.SHIELD_ALERT, Kind.GLOBE, Kind.PULSE, Kind.ALERT, Kind.TRASH,
-            Kind.USER, Kind.FOLDER, Kind.CUBE, Kind.FILE -> canvas.drawPath(canvasPath, paint)
+            Kind.USER, Kind.FOLDER, Kind.CUBE, Kind.FILE,
+            Kind.LOCK, Kind.UNLOCK, Kind.ZOOM_IN, Kind.ZOOM_OUT, Kind.RESIZE -> canvas.drawPath(canvasPath, paint)
             Kind.MENU -> for (y in listOf(6f, 12f, 18f)) canvas.drawLine(4f, y, 20f, y, paint)
             Kind.PLUS -> {
                 val v = 7f * (1f - 0.65f * kick())
@@ -273,6 +276,11 @@ class Icon(
             Kind.SHIELD to "M12 3l7.5 3v5.5c0 4.6-3.2 8-7.5 9.5-4.3-1.5-7.5-4.9-7.5-9.5V6zM9 12l2 2 4-4",
             Kind.SHIELD_ALERT to "M12 3l7.5 3v5.5c0 4.6-3.2 8-7.5 9.5-4.3-1.5-7.5-4.9-7.5-9.5V6zM12 8.5v4M12 15.5h.01",
             Kind.GLOBE to "M3.5 12a8.5 8.5 0 1 0 17 0a8.5 8.5 0 1 0-17 0M3.5 12h17M12 3.5c2.5 2.3 3.7 5.2 3.7 8.5s-1.2 6.2-3.7 8.5c-2.5-2.3-3.7-5.2-3.7-8.5s1.2-6.2 3.7-8.5z",
+            Kind.LOCK to "M7 10.5h10a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2h-10a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2zM8 10.5V7.5a4 4 0 0 1 8 0v3",
+            Kind.UNLOCK to "M7 10.5h10a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2h-10a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2zM8 10.5V7.5a4 4 0 0 1 7.6-1.7",
+            Kind.ZOOM_IN to "M4.5 11a6.5 6.5 0 1 0 13 0a6.5 6.5 0 1 0 -13 0M20 20l-4.2-4.2M11 8.2v5.6M8.2 11h5.6",
+            Kind.ZOOM_OUT to "M4.5 11a6.5 6.5 0 1 0 13 0a6.5 6.5 0 1 0 -13 0M20 20l-4.2-4.2M8.2 11h5.6",
+            Kind.RESIZE to "M13.5 4.5h6v6M10.5 19.5h-6v-6M19.5 4.5l-6 6M4.5 19.5l6-6",
             Kind.PULSE to "M3 12h4l2.5-6 5 12 2.5-6h4",
             Kind.ALERT to "M10.3 4.2L2.8 17.5A2 2 0 0 0 4.5 20.5h15a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0zM12 9.5v4M12 17h.01",
             Kind.TRASH to "M4 7h16M9 7V4.5h6V7M6.5 7l1 12.5h9l1-12.5M10 11v5M14 11v5",

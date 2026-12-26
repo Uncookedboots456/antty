@@ -24,11 +24,13 @@ impl GlFlavor {
 }
 
 /// 视口像素坐标（左上为原点，y 向下）→ 裁剪坐标
+/// u_xf 是画面缩放：表面坐标 = 排版坐标 × (1 + z) + xy。没设过就是全 0，也就是原样
 const COMMON_VS: &str = r#"
 uniform vec2 u_viewport;
+uniform vec3 u_xf;
 vec2 corner() { return vec2(float(gl_VertexID & 1), float((gl_VertexID >> 1) & 1)); }
 vec4 to_clip(vec2 px) {
-    vec2 ndc = px / u_viewport * 2.0 - 1.0;
+    vec2 ndc = (px * (1.0 + u_xf.z) + u_xf.xy) / u_viewport * 2.0 - 1.0;
     return vec4(ndc.x, -ndc.y, 0.0, 1.0);
 }
 "#;
@@ -36,10 +38,12 @@ vec4 to_clip(vec2 px) {
 /// 圆角凸四边形的有向距离（内部为负，单位像素），光标和「光标下的字反色」共用。
 /// u_corners 是已经往里收了 u_radius 的四边形（cursor::rounded_inset）：先算到它的精确距离
 /// （外面取到四条边线段的最短距离，里面取半平面的最大值），再减去半径，角就是半径为 u_radius 的圆弧，边的位置不变。
+/// 四边形和半径是排版坐标；frag_px 把屏幕像素换回排版坐标，返回的距离换成屏幕像素（抗锯齿按屏幕像素算）。
 const CURSOR_SDF: &str = r#"
 uniform vec2 u_viewport_fs;
 uniform vec2 u_corners[4];
 uniform float u_radius;
+uniform vec3 u_xf_fs;
 float cursor_sd(vec2 p) {
     float inside = -1e9;
     float outside = 1e9;
@@ -53,9 +57,9 @@ float cursor_sd(vec2 p) {
         float h = clamp(dot(pa, e) / max(dot(e, e), 1e-8), 0.0, 1.0);
         outside = min(outside, length(pa - e * h));
     }
-    return (inside > 0.0 ? outside : inside) - u_radius;
+    return ((inside > 0.0 ? outside : inside) - u_radius) * (1.0 + u_xf_fs.z);
 }
-vec2 frag_px() { return vec2(gl_FragCoord.x, u_viewport_fs.y - gl_FragCoord.y); }
+vec2 frag_px() { return (vec2(gl_FragCoord.x, u_viewport_fs.y - gl_FragCoord.y) - u_xf_fs.xy) / (1.0 + u_xf_fs.z); }
 "#;
 
 pub const RECT_VS: &str = r#"

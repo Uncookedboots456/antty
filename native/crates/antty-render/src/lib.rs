@@ -92,6 +92,26 @@ impl RenderOptions {
     }
 }
 
+/// 画面怎么摆：网格画在哪、放多大。只影响画，不改行列数。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct View {
+    /// 网格左上角离内容区左上角多远（像素，移出去就是负的）
+    pub x: f32,
+    pub y: f32,
+    /// 在当前光栅器的格子上再放大几倍。手势途中用它，不必每帧重新画字；停手后换成正好的字号，回到 1
+    pub scale: f32,
+    /// 网格以外的地方压暗多少（0..1），看得出终端的边在哪
+    pub shade: f32,
+}
+
+impl View {
+    /// 排版坐标 → 表面坐标：`px * (1 + z) + (x, y)`，着色器里的 u_xf。放大以网格左上角 `origin` 为中心
+    fn xf(&self, origin: (f32, f32)) -> [f32; 3] {
+        let k = self.scale - 1.0;
+        [-origin.0 * k, -origin.1 * k, k]
+    }
+}
+
 /// 光标最终停在哪、长什么样（不算弹簧途中的形变和闪烁），开屏动画照它落地
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CursorLook {
@@ -161,6 +181,10 @@ pub struct Renderer {
     glass_broken: bool,
     /// 终端背景图；有它就不画玻璃的彩色底图
     wallpaper: Option<Wallpaper>,
+    /// None：网格排在内容区左上角、原大
+    view: Option<View>,
+    /// 光标在视口的哪一格（列、行、程序有没有藏起它），上一帧的
+    cursor_cell: Option<(u16, u16, bool)>,
 }
 
 fn premul(c: Rgb, a: f32) -> [f32; 4] {
@@ -232,6 +256,8 @@ impl Renderer {
             glass_error: None,
             glass_broken: false,
             wallpaper: None,
+            view: None,
+            cursor_cell: None,
         })
     }
 
@@ -239,8 +265,24 @@ impl Renderer {
         self.metrics
     }
 
+    /// 光标在表面里的样子（算上画面缩放）
     pub fn cursor_look(&self) -> Option<CursorLook> {
-        self.cursor_look
+        let [dx, dy, k] = self.xf();
+        self.cursor_look.map(|mut c| {
+            let r = c.rect;
+            c.rect = Rect {
+                x: r.x * (1.0 + k) + dx,
+                y: r.y * (1.0 + k) + dy,
+                w: r.w * (1.0 + k),
+                h: r.h * (1.0 + k),
+            };
+            c
+        })
+    }
+
+    /// 上一帧光标在视口的（列, 行, 看得见），翻到历史里看不到光标时是 None
+    pub fn cursor_cell(&self) -> Option<(u16, u16, bool)> {
+        self.cursor_cell
     }
 
     pub fn options(&self) -> RenderOptions {
@@ -326,20 +368,50 @@ impl Renderer {
         self.options.content = content;
     }
 
+    /// 换画面的摆法，见 [`View`]
+    pub fn set_view(&mut self, view: Option<View>) {
+        let old = self.origin();
+        self.view = view;
+        let new = self.origin();
+        // 画面平移不是光标移动：弹簧跟着挪，不然每次拖动光标都在后面追
+        let d = glam::Vec2::new(new.0 - old.0, new.1 - old.1);
+        if d != glam::Vec2::ZERO {
+            self.spring.translate(d);
+            if let Some(t) = &mut self.last_target {
+                t.x += d.x;
+                t.y += d.y;
+            }
+        }
+    }
+
+    fn xf(&self) -> [f32; 3] {
+        self.view.map_or([0.0; 3], |v| v.xf(self.origin()))
+    }
+
+    /// 内容区（表面里的像素）
+    fn content(&self) -> [u32; 4] {
+        self.options
+            .content
+            .unwrap_or([0, 0, self.width, self.height])
+    }
+
     /// 网格左上角（像素）
     fn origin(&self) -> (f32, f32) {
-        let pad = self.options.padding;
-        let [x, y, _, _] = self.options.content.unwrap_or_default();
-        ((x + pad) as f32, (y + pad) as f32)
+        let pad = self.options.padding as f32;
+        let [x, y, _, _] = self.content();
+        let (x, y) = (x as f32, y as f32);
+        match self.view {
+            None => (x + pad, y + pad),
+            // 停下来时对齐到整像素，字才清楚
+            Some(v) if v.scale == 1.0 => (x + v.x.round(), y + v.y.round()),
+            Some(v) => (x + v.x, y + v.y),
+        }
     }
 
     /// 当前表面能放下的（列, 行）
     pub fn grid_size(&self) -> (u16, u16) {
         let pad = self.options.padding * 2;
-        let [_, _, w, h] = self
-            .options
-            .content
-            .unwrap_or([0, 0, self.width, self.height]);
+        let [_, _, w, h] = self.content();
         let cols = w.saturating_sub(pad) / self.metrics.width.max(1);
         let rows = h.saturating_sub(pad) / self.metrics.height.max(1);
         (
@@ -354,6 +426,25 @@ impl Renderer {
         let now = Instant::now();
         let (bg, fg, cursor_color, _) = rs.colors().map_err(err)?;
         let cursor = rs.cursor().map_err(err)?;
+        self.cursor_cell = cursor.pos.map(|(c, r)| (c, r, cursor.visible));
+        let xf = self.xf();
+        let k = 1.0 + xf[2];
+        self.atlas.set_linear(&self.gl, k != 1.0);
+        // 网格以外的地方（终端大小固定、比屏幕小时）
+        let mut shades = Vec::new();
+        if let Some(v) = self.view.filter(|v| v.shade > 0.0) {
+            let (cols, rows) = rs.size().map_err(err)?;
+            let (ox, oy) = self.origin();
+            let grid = Rect {
+                x: ox,
+                y: oy,
+                w: cols as f32 * self.metrics.width as f32 * k,
+                h: rows as f32 * self.metrics.height as f32 * k,
+            };
+            shades = outside(self.content().map(|v| v as f32), grid)
+                .flat_map(|r| [r.x, r.y, r.w, r.h, 0.0, 0.0, 0.0, v.shade])
+                .collect();
+        }
 
         // 图集满了会清空重来，这时整帧重建一次
         let mut cursor_wide = false;
@@ -552,9 +643,25 @@ impl Renderer {
                 layer.draw_backdrop(gl, w, h);
             }
 
+            // 放大后网格比内容区大：不能画到外面去
+            if self.view.is_some() {
+                let [cx, cy, cw, ch] = self.content().map(|v| v as i32);
+                gl.enable(glow::SCISSOR_TEST);
+                gl.scissor(cx, self.height as i32 - cy - ch, cw, ch);
+                draw_rects(gl, self.progs.rect, self.rect_vbo, &shades, w, h, [0.0; 3]);
+            }
+
             // 1. 背景色块与选区高亮
-            draw_rects(gl, self.progs.rect, self.rect_vbo, &self.rects, w, h);
-            draw_rects(gl, self.progs.rect, self.rect_vbo, &self.selections, w, h);
+            draw_rects(gl, self.progs.rect, self.rect_vbo, &self.rects, w, h, xf);
+            draw_rects(
+                gl,
+                self.progs.rect,
+                self.rect_vbo,
+                &self.selections,
+                w,
+                h,
+                xf,
+            );
 
             // 2. 光标（字之前画，块光标下的字在字形着色器里反色）
             let corner_data: Vec<f32> = inset.iter().flat_map(|c| [c.x, c.y]).collect();
@@ -574,6 +681,7 @@ impl Renderer {
                     &corner_data,
                 );
                 gl.uniform_1_f32(gl.get_uniform_location(p, "u_radius").as_ref(), radius);
+                set_xf(gl, p, xf);
                 let set_bounds = |margin: f32| {
                     gl.uniform_4_f32(
                         gl.get_uniform_location(p, "u_bounds").as_ref(),
@@ -599,7 +707,7 @@ impl Renderer {
                 if look.glow > 0.0 && alpha > 0.0 {
                     set_bounds(glow_radius * 3.0);
                     set_color(premul_f(cursor_rgb, (look.glow * alpha).min(1.0)));
-                    gl.uniform_1_f32(u_glow.as_ref(), glow_radius);
+                    gl.uniform_1_f32(u_glow.as_ref(), glow_radius * k);
                     gl.uniform_1_f32(u_hollow.as_ref(), 0.0);
                     gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
                 }
@@ -614,7 +722,11 @@ impl Renderer {
                     gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
                 } else {
                     set_color(premul_f(cursor_rgb, alpha));
-                    let hollow_w = if hollow { m.stroke.max(1) as f32 } else { 0.0 };
+                    let hollow_w = if hollow {
+                        m.stroke.max(1) as f32 * k
+                    } else {
+                        0.0
+                    };
                     gl.uniform_1_f32(u_hollow.as_ref(), hollow_w);
                     gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
                 }
@@ -631,6 +743,7 @@ impl Renderer {
                     &corner_data,
                 );
                 gl.uniform_1_f32(gl.get_uniform_location(p, "u_radius").as_ref(), radius);
+                set_xf(gl, p, xf);
                 let t = premul(bg, 1.0);
                 gl.uniform_4_f32(
                     gl.get_uniform_location(p, "u_cursor_text").as_ref(),
@@ -671,7 +784,8 @@ impl Renderer {
             }
 
             // 4. 下划线、删除线（字之上）
-            draw_rects(gl, self.progs.rect, self.rect_vbo, &self.lines, w, h);
+            draw_rects(gl, self.progs.rect, self.rect_vbo, &self.lines, w, h, xf);
+            gl.disable(glow::SCISSOR_TEST);
 
             // 5. 玻璃
             if let (Some(layer), Some(s)) = (&self.glass_layer, &self.glass) {
@@ -705,6 +819,10 @@ impl Renderer {
         let mut run: Option<(u16, u16, u16, Rgb)> = None;
         let mut sel_run: Option<(u16, u16, u16)> = None;
         let sel_color = premul(self.options.selection_color, self.options.selection_alpha);
+        // 放大后只有一部分格子看得见，看不见的不画：大字号的字形很占图集
+        let clip = self
+            .view
+            .map(|_| visible(self.content().map(|v| v as f32), self.xf()));
         let rects = &mut self.rects;
         let selections = &mut self.selections;
         let flush = |rects: &mut Vec<f32>, run: Option<(u16, u16, u16, Rgb)>| {
@@ -782,6 +900,13 @@ impl Renderer {
             }
             let x0 = ox + cell.col as f32 * cw;
             let y0 = oy + row as f32 * ch;
+            if let Some(c) = clip {
+                // 斜体、回退字体的字会伸出格子，四周多留一格
+                let right = x0 + (cells + 1) as f32 * cw;
+                if right < c.x || x0 - cw > c.x + c.w || y0 + ch * 2.0 < c.y || y0 - ch > c.y + c.h {
+                    return;
+                }
+            }
             let color = premul(cfg, alpha);
 
             // 装饰线
@@ -859,6 +984,51 @@ fn as_bytes(v: &[f32]) -> &[u8] {
     unsafe { core::slice::from_raw_parts(v.as_ptr().cast(), core::mem::size_of_val(v)) }
 }
 
+/// 内容区换算到排版坐标：在这里面的格子才看得见
+fn visible(content: [f32; 4], xf: [f32; 3]) -> Rect {
+    let k = (1.0 + xf[2]).max(1e-3);
+    Rect {
+        x: (content[0] - xf[0]) / k,
+        y: (content[1] - xf[1]) / k,
+        w: content[2] / k,
+        h: content[3] / k,
+    }
+}
+
+/// `content` 里 `grid` 以外的部分：上、下、左、右四条（没有的不给）
+fn outside(content: [f32; 4], grid: Rect) -> impl Iterator<Item = Rect> {
+    let [x, y, w, h] = content;
+    let (r, b) = (x + w, y + h);
+    let left = grid.x.clamp(x, r);
+    let right = (grid.x + grid.w).clamp(left, r);
+    let top = grid.y.clamp(y, b);
+    let bottom = (grid.y + grid.h).clamp(top, b);
+    let rect = |x0: f32, y0: f32, x1: f32, y1: f32| Rect {
+        x: x0,
+        y: y0,
+        w: x1 - x0,
+        h: y1 - y0,
+    };
+    [
+        rect(x, y, r, top),
+        rect(x, bottom, r, b),
+        rect(x, top, left, bottom),
+        rect(right, top, r, bottom),
+    ]
+    .into_iter()
+    .filter(|r| r.w > 0.0 && r.h > 0.0)
+}
+
+/// 设画面缩放（顶点和片段着色器各一份，见 [`shaders`]）
+unsafe fn set_xf(gl: &glow::Context, p: glow::Program, xf: [f32; 3]) {
+    for n in ["u_xf", "u_xf_fs"] {
+        // SAFETY: 调用方保证上下文 current、程序在用
+        unsafe {
+            gl.uniform_3_f32(gl.get_uniform_location(p, n).as_ref(), xf[0], xf[1], xf[2]);
+        }
+    }
+}
+
 /// 画一组矩形实例（x, y, w, h, 预乘颜色）
 unsafe fn draw_rects(
     gl: &glow::Context,
@@ -867,6 +1037,7 @@ unsafe fn draw_rects(
     data: &[f32],
     w: f32,
     h: f32,
+    xf: [f32; 3],
 ) {
     if data.is_empty() {
         return;
@@ -875,6 +1046,7 @@ unsafe fn draw_rects(
     unsafe {
         gl.use_program(Some(prog));
         gl.uniform_2_f32(gl.get_uniform_location(prog, "u_viewport").as_ref(), w, h);
+        set_xf(gl, prog, xf);
         gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
         gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, as_bytes(data), glow::STREAM_DRAW);
         let stride = (RECT_FLOATS * 4) as i32;
@@ -891,5 +1063,73 @@ unsafe fn draw_rects(
         );
         gl.disable_vertex_attrib_array(0);
         gl.disable_vertex_attrib_array(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CONTENT: [f32; 4] = [100.0, 50.0, 400.0, 300.0];
+
+    #[test]
+    fn view_scales_around_the_grid_corner() {
+        let v = View {
+            x: 0.0,
+            y: 0.0,
+            scale: 2.0,
+            shade: 0.0,
+        };
+        let [dx, dy, z] = v.xf((30.0, 40.0));
+        let at = |x: f32, y: f32| (x * (1.0 + z) + dx, y * (1.0 + z) + dy);
+        // 左上角不动，离它 10 像素的点放大后离 20 像素
+        assert_eq!(at(30.0, 40.0), (30.0, 40.0));
+        assert_eq!(at(40.0, 50.0), (50.0, 60.0));
+    }
+
+    #[test]
+    fn visible_is_the_inverse_of_the_view() {
+        let v = View {
+            x: 0.0,
+            y: 0.0,
+            scale: 2.0,
+            shade: 0.0,
+        };
+        // 网格从内容区左上角开始、放大两倍：看得见的是排版坐标里的一半
+        let r = visible(CONTENT, v.xf((100.0, 50.0)));
+        assert_eq!((r.x, r.y, r.w, r.h), (100.0, 50.0, 200.0, 150.0));
+        let r = visible(CONTENT, [0.0; 3]);
+        assert_eq!((r.x, r.y, r.w, r.h), (100.0, 50.0, 400.0, 300.0));
+    }
+
+    #[test]
+    fn outside_covers_what_the_grid_does_not() {
+        let area = |g: Rect| -> f32 { outside(CONTENT, g).map(|r| r.w * r.h).sum() };
+        let total = 400.0 * 300.0;
+        // 比内容区大：没有露出来的
+        let big = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 1000.0,
+            h: 1000.0,
+        };
+        assert_eq!(area(big), 0.0);
+        // 四周都露出来，不重叠
+        let small = Rect {
+            x: 150.0,
+            y: 100.0,
+            w: 200.0,
+            h: 100.0,
+        };
+        assert_eq!(area(small), total - 200.0 * 100.0);
+        assert_eq!(outside(CONTENT, small).count(), 4);
+        // 整个移到外面：全露出来
+        let gone = Rect {
+            x: 900.0,
+            y: 900.0,
+            w: 10.0,
+            h: 10.0,
+        };
+        assert_eq!(area(gone), total);
     }
 }

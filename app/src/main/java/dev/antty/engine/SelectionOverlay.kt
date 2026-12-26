@@ -42,12 +42,14 @@ class SelectionOverlay(
     private var dragging = 0
     private var lastDragX = 0f
     private var lastDragY = 0f
+    /** 拖到了哪边（-1 / 0 / 1）：画面移得动就移画面，移不动才滚屏 */
     private var autoScrollDir = 0
+    private var autoPanDir = 0
 
     private val autoScroll = object : Runnable {
         override fun run() {
-            if (dragging == 0 || autoScrollDir == 0) return
-            engineView.scrollRows(autoScrollDir, lastDragX, lastDragY)
+            if (dragging == 0 || (autoScrollDir == 0 && autoPanDir == 0)) return
+            if (!engineView.panForEdge(autoPanDir, autoScrollDir) && autoScrollDir != 0) engineView.scrollRows(autoScrollDir, lastDragX, lastDragY)
             applyDragPoint(lastDragX, lastDragY)
             postDelayed(this, AUTO_SCROLL_MS)
         }
@@ -109,23 +111,25 @@ class SelectionOverlay(
             if (hadFocus) engineView.requestFocus()
             return
         }
-        val cw = engineView.cellW.coerceAtLeast(1)
-        val ch = engineView.cellH.coerceAtLeast(1)
-        val pad = engineView.paddingPx
-        startPt = if (bounds[0] >= 0 && bounds[1] >= 0) {
-            (pad + bounds[0] * cw).toFloat() to (pad + (bounds[1] + 1) * ch).toFloat()
-        } else null
-        endPt = if (bounds[2] >= 0 && bounds[3] >= 0) {
-            (pad + (bounds[2] + 1) * cw).toFloat() to (pad + (bounds[3] + 1) * ch).toFloat()
-        } else null
+        val cw = engineView.stepX
+        val ch = engineView.stepY
+        // 画面放大后端点可能移出了屏幕，和滚出视口一样不画
+        fun point(col: Int, row: Int, right: Int): Pair<Float, Float>? {
+            if (col < 0 || row < 0) return null
+            val x = engineView.originX + (col + right) * cw
+            val y = engineView.originY + (row + 1) * ch
+            return if (width > 0 && (x < -cw || x > width + cw || y < 0 || y > height + ch)) null else x to y
+        }
+        startPt = point(bounds[0], bounds[1], 0)
+        endPt = point(bounds[2], bounds[3], 1)
         visibility = VISIBLE
         handleLayer.invalidate()
         positionActionBar(ch)
     }
 
-    private fun positionActionBar(cellH: Int) {
+    private fun positionActionBar(cellH: Float) {
         if (width <= 0 || height <= 0) {
-            post { if (visibility == VISIBLE) positionActionBar(engineView.cellH.coerceAtLeast(1)) }
+            post { if (visibility == VISIBLE) positionActionBar(engineView.stepY) }
             return
         }
         if (actionBar.width == 0) {
@@ -161,12 +165,13 @@ class SelectionOverlay(
 
     private fun stopAutoScroll() {
         autoScrollDir = 0
+        autoPanDir = 0
         removeCallbacks(autoScroll)
     }
 
     private fun applyDragPoint(x: Float, y: Float) {
         // 手指在手柄上时，目标格子稍微往手柄上方偏移半个手柄高，避免手指挡住正在选的字
-        val targetY = (y - dp(HANDLE_RADIUS_DP) - engineView.cellH * 0.4f).coerceIn(0f, height.toFloat())
+        val targetY = (y - dp(HANDLE_RADIUS_DP) - engineView.stepY * 0.4f).coerceIn(0f, height.toFloat())
         val (col, row) = engineView.pixelToCell(x, targetY)
         val isStart = dragging == 1
         val swapped = engineView.updateSelectionHandle(isStart, col, row)
@@ -256,16 +261,22 @@ class SelectionOverlay(
                     lastDragX = event.x
                     lastDragY = event.y
                     applyDragPoint(event.x, event.y)
-                    val edge = engineView.cellH.coerceAtLeast(dp(18))
+                    val edge = engineView.stepY.coerceIn(dp(18).toFloat(), dp(40).toFloat())
+                    val side = when {
+                        event.x < dp(18) -> -1
+                        event.x > width - dp(18) -> 1
+                        else -> 0
+                    }
                     val dir = when {
                         event.y < edge -> -1
                         event.y > height - edge -> 1
                         else -> 0
                     }
-                    if (dir != autoScrollDir) {
+                    if (dir != autoScrollDir || side != autoPanDir) {
                         autoScrollDir = dir
+                        autoPanDir = side
                         removeCallbacks(autoScroll)
-                        if (dir != 0) postDelayed(autoScroll, AUTO_SCROLL_MS)
+                        if (dir != 0 || side != 0) postDelayed(autoScroll, AUTO_SCROLL_MS)
                     }
                     return true
                 }
