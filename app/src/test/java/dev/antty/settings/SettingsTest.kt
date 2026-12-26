@@ -70,6 +70,9 @@ class SettingsTest {
         assertEquals(Settings.Pinch.FONT, u.pinch)
         assertEquals(Settings.ZoomDrag.SCROLL, u.zoomDrag)
         assertEquals(Settings.SizeScope.ALL, u.sizeScope)
+        assertEquals(50, t.fullscreenCols)
+        for ((given, want) in listOf(0 to 0, -5 to 0, 10 to 30, 64 to 64, 900 to 100))
+            assertEquals(want, parseOk("""{"terminal":{"fullscreenCols":$given}}""").terminal.fullscreenCols)
         assertEquals(Settings.Pinch.ZOOM_FIXED, parseOk("""{"terminal":{"pinch":"dance"}}""").terminal.pinch)
     }
 

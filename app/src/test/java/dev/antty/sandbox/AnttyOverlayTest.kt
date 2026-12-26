@@ -135,9 +135,9 @@ class AnttyOverlayTest {
         assertFalse("▀" in run("-c", ". ${f.path}"))
         assertFalse("▀" in run("-ic", ". ${f.path}", quiet = true))
         assertFalse("▀" in AnttyOverlay.profile(apt))
-        // 每行一样宽（问候那行除外）
+        // 每行一样宽（最后一行是问候）
         val widths = Reindeer.lines().map { it.replace(Regex("""\\033\[[0-9;]*m"""), "").length }
-        assertEquals(1, widths.filterIndexed { i, _ -> i != 5 }.distinct().size)
+        assertEquals(1, widths.dropLast(1).distinct().size)
     }
 
     /** 在一个假的 HOME 里开交互式 bash（没有 bash 的机器上跳过）：先读 [bashrc] 之前的 profile，和登录 shell 一样 */

@@ -105,6 +105,8 @@ object NativeEngine {
         screenW: Int, screenH: Int, cellW: Int, cellH: Int, padding: Int,
     ): Boolean
     external fun sessionMouseTracking(h: Long): Boolean
+    /** 现在是不是全屏程序（备用屏：vim、yazi、less 这类） */
+    external fun sessionAltScreen(h: Long): Boolean
     /** 高 32 位列，低 32 位行 */
     external fun sessionGridSize(h: Long): Long
 
@@ -158,6 +160,8 @@ object NativeEngine {
     external fun rendererSetCanvas(r: Long, canvas: FloatArray?, rasterizer: GlyphRasterizer?): Boolean
     /** 上一帧光标在视口的哪一格：`列 | 行 << 16 | 看得见 << 32`，看不到光标那一屏时 -1 */
     external fun rendererCursorCell(r: Long): Long
+    /** 接着的会话现在是不是全屏程序，渲染线程上调，不等终端的锁 */
+    external fun rendererAltScreen(r: Long): Boolean
     /** 换玻璃场景（格式见 [dev.antty.ui.GlassScene]），null = 不要玻璃 */
     external fun rendererSetGlass(r: Long, scene: FloatArray?)
     /** 玻璃画不了（画过一帧之后才知道），界面要退回实底 */

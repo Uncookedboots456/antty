@@ -473,8 +473,12 @@ impl RenderCtx {
         })
     }
 
-    /// 渲染几何参数 `[cellW, cellH, cols, rows, padding]`，还没有 Surface 时为 None
-    pub fn metrics(&self) -> Option<[i32; 5]> {
+    pub fn alt_screen(&self) -> bool {
+        self.session.as_ref().is_some_and(|s| s.alt_screen())
+    }
+
+    /// 渲染几何参数 `[cellW, cellH, cols, rows, padding, left]`，还没有 Surface 时为 None
+    pub fn metrics(&self) -> Option<[i32; 6]> {
         self.gl.as_ref().map(|g| {
             let m = g.renderer.metrics();
             let (cols, rows) = self
@@ -486,6 +490,7 @@ impl RenderCtx {
                 cols as i32,
                 rows as i32,
                 self.options.padding as i32,
+                g.renderer.left() as i32,
             ]
         })
     }

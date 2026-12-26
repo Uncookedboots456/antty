@@ -64,6 +64,8 @@ data class Settings(
         val size: String = SIZE_AUTO,
         /** [size] 管谁：只当新会话的默认值，还是所有会话都用它。主屏上改大小时，前者只改当前会话。 */
         val sizeScope: SizeScope = SizeScope.SESSION,
+        /** 跟随屏幕时，全屏程序（vim、yazi 这类）至少要有几列：字号太大放不下就自动用小一点的字，0 是不管。只对新引擎有效。 */
+        val fullscreenCols: Int = FULLSCREEN_COLS_DEFAULT,
         /** 双指捏合做什么（新引擎）。已经点开放大时，捏合总是调放大倍数。 */
         val pinch: Pinch = Pinch.ZOOM_FIXED,
         /** 画面比屏幕大时，单指拖动做什么（新引擎）。双指拖动总是移动画面。 */
@@ -320,6 +322,7 @@ data class Settings(
             cursorTrailLength = terminal.cursorTrailLength.coerceIn(0, 100),
             cursorGlow = terminal.cursorGlow.coerceIn(0, 100),
             size = terminal.gridSize?.toString() ?: SIZE_AUTO,
+            fullscreenCols = terminal.fullscreenCols.let { if (it <= 0) 0 else it.coerceIn(FULLSCREEN_COLS_MIN, FULLSCREEN_COLS_MAX) },
         ),
         appearance = appearance.copy(
             accentColor = normalizeHexColor(appearance.accentColor) ?: DEFAULT_ACCENT_COLOR,
@@ -342,6 +345,10 @@ data class Settings(
         private val ENV_ID = Regex("[a-z0-9][a-z0-9-]{0,31}")
         const val LANGUAGE_SYSTEM = "system"
         const val SIZE_AUTO = "auto"
+        /** 默认字号在手机竖屏上差不多就是这么多列：大字号时不会比它放得更少 */
+        const val FULLSCREEN_COLS_DEFAULT = 50
+        const val FULLSCREEN_COLS_MIN = 30
+        const val FULLSCREEN_COLS_MAX = 100
         val LANGUAGES = setOf(LANGUAGE_SYSTEM, "en", "zh-Hans", "zh-Hant")
         /** 内置字体（2026-12-21 加 Maple Mono、OpenMono）：`builtin` 是 JetBrains Mono，沿用旧值，老配置不用改 */
         const val FONT_BUILTIN = "builtin"

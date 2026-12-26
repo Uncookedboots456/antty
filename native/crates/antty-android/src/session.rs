@@ -35,6 +35,8 @@ pub struct Shared {
     writer: Mutex<Option<Sender<Vec<u8>>>>,
     /// 有新输出、渲染线程还没画：避免大量输出时每次 read 都通知 Kotlin
     pub pending: AtomicBool,
+    /// 程序切到了备用屏（vim、yazi 这类全屏程序）。画面每帧都要看，不为它抢终端的锁
+    alt_screen: AtomicBool,
     listener: GlobalRef,
     on_output: jmethodID,
     on_exit: jmethodID,
@@ -72,6 +74,23 @@ impl Shared {
     /// SSH 会话失败的原因；PTY 会话和正常结束都是 None
     pub fn exit_reason(&self) -> Option<String> {
         self.exit_reason.lock().unwrap().clone()
+    }
+
+    /// 程序的输出：喂给终端，把查询的回应写回去，通知界面
+    fn feed(&self, data: &[u8]) {
+        let responses = {
+            let mut t = self.term.lock().unwrap();
+            t.write(data);
+            self.alt_screen
+                .store(t.is_alternate_screen().unwrap_or(false), Ordering::Release);
+            t.take_responses()
+        };
+        self.send(responses);
+        self.notify_output();
+    }
+
+    pub fn alt_screen(&self) -> bool {
+        self.alt_screen.load(Ordering::Acquire)
     }
 
     fn notify_output(&self) {
@@ -234,6 +253,7 @@ pub unsafe fn start(
         mouse_encoder: Mutex::new(MouseEncoder::new().map_err(|e| e.to_string())?),
         writer: Mutex::new(Some(tx)),
         pending: AtomicBool::new(false),
+        alt_screen: AtomicBool::new(false),
         // SAFETY: env 是当前线程的
         listener: unsafe { GlobalRef::new(env, listener) },
         on_output,
@@ -488,13 +508,7 @@ fn read_loop(s: Arc<Shared>) {
                 break;
             }
         };
-        let responses = {
-            let mut t = s.term.lock().unwrap();
-            t.write(&buf[..n]);
-            t.take_responses()
-        };
-        s.send(responses);
-        s.notify_output();
+        s.feed(&buf[..n]);
     }
     let code = pty.wait().unwrap_or(-1);
     log::info!("会话结束，退出码 {code}");
@@ -627,13 +641,7 @@ impl antty_ssh::Events for SshEvents {
     fn output(&mut self, data: &[u8]) {
         let s = self.shared();
         self.env();
-        let responses = {
-            let mut t = s.term.lock().unwrap();
-            t.write(data);
-            t.take_responses()
-        };
-        s.send(responses);
-        s.notify_output();
+        s.feed(data);
     }
 
     fn closed(&mut self, end: antty_ssh::End) {
@@ -693,6 +701,7 @@ pub unsafe fn start_ssh(
         mouse_encoder: Mutex::new(MouseEncoder::new().map_err(|e| e.to_string())?),
         writer: Mutex::new(None),
         pending: AtomicBool::new(false),
+        alt_screen: AtomicBool::new(false),
         // SAFETY: env 是当前线程的
         listener: unsafe { GlobalRef::new(env, listener) },
         on_output,

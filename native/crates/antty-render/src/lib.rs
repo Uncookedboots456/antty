@@ -440,11 +440,19 @@ impl Renderer {
         let [x, y, _, _] = self.content();
         let (x, y) = (x as f32, y as f32);
         match self.view {
-            None => (x + pad, y + pad),
+            None => (x + self.left() as f32, y + pad),
             // 停下来时对齐到整像素，字才清楚
             Some(v) if v.scale == 1.0 => (x + v.x.round(), y + v.y.round()),
             Some(v) => (x + v.x, y + v.y),
         }
+    }
+
+    /// 跟随屏幕时第 0 列离内容区左边多远：不够一列的零头分到两边，大字号时右边才不会空一条
+    pub fn left(&self) -> u32 {
+        let pad = self.options.padding;
+        let [_, _, w, _] = self.content();
+        let used = self.grid_size().0 as u32 * self.metrics.width;
+        pad + w.saturating_sub(pad * 2).saturating_sub(used) / 2
     }
 
     /// 当前表面能放下的（列, 行）

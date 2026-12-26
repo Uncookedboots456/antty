@@ -11,6 +11,10 @@
     <string name="size_note_new">新的工作階段才會生效。已開啟的請再點一次它的分頁來變更</string>
     <string name="size_note_fixed">固定後，彈出鍵盤、旋轉螢幕、變更字型大小都不會改變欄列數</string>
     <string name="size_note_engine">僅適用於新的終端機引擎</string>
+    <string name="size_section_fullscreen">全螢幕程式</string>
+    <string name="size_min_cols">最少欄數</string>
+    <string name="size_min_cols_off">關</string>
+    <string name="size_note_min_cols">字級太大、放不下這麼多欄時，vim、yazi 這類程式會自動用小一點的字。</string>
     <string name="size_section_gestures">手勢</string>
     <string name="size_pinch">雙指縮放</string>
     <string name="size_pinch_font">調整字型大小</string>

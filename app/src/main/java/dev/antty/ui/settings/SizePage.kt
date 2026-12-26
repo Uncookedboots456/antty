@@ -24,6 +24,15 @@ internal fun SettingsActivity.buildSize(body: LinearLayout) {
     note(body, getString(R.string.size_note_fixed), top = if (shared) 8 else 4)
     if (t.engine == Settings.Engine.CLASSIC) note(body, getString(R.string.size_note_engine), top = 4)
 
+    section(body, getString(R.string.size_section_fullscreen))
+    // 滑到最左边是关
+    val off = Settings.FULLSCREEN_COLS_MIN - 1
+    group(body).let { g ->
+        addRow(g, sliderRow(getString(R.string.size_min_cols), "fullscreenCols", off, Settings.FULLSCREEN_COLS_MAX, maxOf(t.fullscreenCols, off),
+            { if (it == off) getString(R.string.size_min_cols_off) else "$it" }) { p -> edit { it.copy(fullscreenCols = if (p == off) 0 else p) } })
+    }
+    note(body, getString(R.string.size_note_min_cols))
+
     section(body, getString(R.string.size_section_gestures))
     group(body).let { g ->
         val pinches = listOf(

@@ -59,7 +59,7 @@ class Viewport(private val pad: Int = 8) {
         return max(most, rest * 2)
     }
 
-    /** 摆回允许的范围：放得下就靠上，左右明显有空就居中；放不下时两边都不露空 */
+    /** 摆回允许的范围：放得下就靠上、左右居中（和跟随屏幕时渲染器排的一样）；放不下时两边都不露空 */
     fun clamp() {
         x = axis(x, gridW, width, center = true)
         y = axis(y, gridH, height, center = false)
@@ -69,8 +69,7 @@ class Viewport(private val pad: Int = 8) {
         val free = room - 2 * pad - size
         return when {
             free < -SLACK -> pos.coerceIn(room - pad - size, pad.toFloat())
-            // 不到两格的零头不居中：和跟随屏幕时的位置一样，开关放大时画面不横着跳
-            center && free > cellW * 2 -> pad + free / 2
+            center -> pad + floor(max(free, 0f) / 2)
             else -> pad.toFloat()
         }
     }
@@ -145,6 +144,13 @@ class Viewport(private val pad: Int = 8) {
     }
 
     companion object {
+        /**
+         * 全屏程序里一格最多多宽（像素）：再宽就放不下 [minCols] 列或 [minRows] 行了，程序会排不下。
+         * [roomW]×[roomH] 是网格能用的地方，[aspect] 是格子的高比宽；[least] 是看得清的下限，窗口太窄时宁可少几列。
+         */
+        fun fullscreenCell(roomW: Int, roomH: Int, minCols: Int, minRows: Int, aspect: Float, least: Int): Int =
+            min(roomW / minCols, floor(roomH / minRows / aspect).toInt()).coerceAtLeast(least)
+
         private const val SLACK = 0.5f
         private const val MAX_ZOOM = 4
         private const val MIN_COLS = 8

@@ -11,6 +11,10 @@
     <string name="size_note_new">Applies to new sessions. For an open one, tap its tab again.</string>
     <string name="size_note_fixed">A fixed size stays the same when the keyboard opens, the screen rotates or the font size changes.</string>
     <string name="size_note_engine">Only works with the new terminal engine</string>
+    <string name="size_section_fullscreen">Full-screen apps</string>
+    <string name="size_min_cols">Minimum columns</string>
+    <string name="size_min_cols_off">Off</string>
+    <string name="size_note_min_cols">If your font size is too large to fit this many columns, apps like vim and yazi use a smaller one.</string>
     <string name="size_section_gestures">Gestures</string>
     <string name="size_pinch">Pinch</string>
     <string name="size_pinch_font">Change font size</string>

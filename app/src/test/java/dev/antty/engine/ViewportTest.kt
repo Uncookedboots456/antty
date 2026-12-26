@@ -32,9 +32,9 @@ class ViewportTest {
         assertEquals(26, phone(54, 50).restCell(26))
     }
 
-    @Test fun smallLeftoverStaysAtTheLeftBigOneIsCentered() {
-        val left = phone(54, 40).rest()
-        assertEquals(8f, left.x, 0f)
+    @Test fun leftoverIsSplitBetweenBothSides() {
+        // (1440 - 16 - 54 × 26) / 2 = 10
+        assertEquals(18f, phone(54, 40).rest().x, 0f)
         val centered = phone(30, 10).rest()
         assertEquals((1440 - 30 * 26) / 2f, centered.x, 0.01f)
         assertEquals(8f, centered.y, 0f)
@@ -132,6 +132,22 @@ class ViewportTest {
         assertFalse(wide.fontStepShows(24, 10, 9))
         // 两边有空
         assertTrue(phone(20, 24).fontStepShows(24, 10, 11))
+    }
+
+    @Test fun fullscreenProgramsGetEnoughColumns() {
+        // 一加 12 竖屏，能用的宽 1376、收起键盘高 2450，格子高宽比 2.08
+        fun cell(w: Int, h: Int, cols: Int = 50) = Viewport.fullscreenCell(w, h, cols, 12, 50f / 24, 14)
+        val cap = cell(1376, 2450)
+        assertEquals(27, cap)
+        assertTrue(1376 / cap >= 50)
+        // 默认字号 11 一格 26 像素，不受影响
+        assertTrue(cap >= 26)
+        // 横屏：列够了，由行数管
+        val land = cell(3000, 780)
+        assertEquals(31, land)
+        assertTrue(780 / (land * 50 / 24) >= 12)
+        // 窗口太窄、要的列太多：不小于看得清的下限
+        assertEquals(14, cell(600, 2450, cols = 100))
     }
 
     @Test fun limits() {

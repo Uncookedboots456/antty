@@ -11,6 +11,10 @@
     <string name="size_note_new">新会话生效。已打开的会话，再点一次它的标签来改</string>
     <string name="size_note_fixed">固定后，弹出键盘、转屏、改字号都不改变行列数</string>
     <string name="size_note_engine">只对新终端引擎有效</string>
+    <string name="size_section_fullscreen">全屏程序</string>
+    <string name="size_min_cols">最少列数</string>
+    <string name="size_min_cols_off">关</string>
+    <string name="size_note_min_cols">字号太大、放不下这么多列时，vim、yazi 这类程序会自动用小一点的字。</string>
     <string name="size_section_gestures">手势</string>
     <string name="size_pinch">双指捏合</string>
     <string name="size_pinch_font">调字号</string>

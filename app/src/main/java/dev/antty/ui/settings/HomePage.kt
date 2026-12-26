@@ -156,6 +156,7 @@ private fun go(screen: Screen, anchorRes: Int? = null): SettingsActivity.() -> U
 private val ENTRIES = listOf(
     Entry(R.string.home_row_engine, intArrayOf(R.string.home_sec_terminal), "engine ghostty libghostty termux 渲染 经典 新") { pickEngine() },
     Entry(R.string.home_row_size, intArrayOf(R.string.home_sec_terminal), "size zoom 大小 尺寸 固定 放大 缩放 放大 縮放 列数 行数 80x24 cols rows columns fixed lock sigwinch", action = go(Screen.SIZE)),
+    Entry(R.string.size_min_cols, intArrayOf(R.string.home_sec_terminal, R.string.home_row_size), "fullscreen full-screen columns vim yazi top 全屏 全螢幕 最少 列数 欄數 大字号 大字級", action = go(Screen.SIZE, R.string.size_section_fullscreen)),
     Entry(R.string.size_pinch, intArrayOf(R.string.home_sec_terminal, R.string.home_row_size), "pinch gesture 手势 手勢 捏合 双指 雙指 缩放 縮放 放大 zoom", action = go(Screen.SIZE, R.string.size_section_gestures)),
     Entry(R.string.size_drag, intArrayOf(R.string.home_sec_terminal, R.string.home_row_size), "drag pan scroll gesture 手势 手勢 拖动 拖動 平移 滚动 捲動", action = go(Screen.SIZE, R.string.size_section_gestures)),
     Entry(R.string.home_row_scrollback, intArrayOf(R.string.home_sec_terminal), "scrollback 历史 行数") { pickScrollback() },

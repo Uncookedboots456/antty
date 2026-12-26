@@ -330,6 +330,19 @@ pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_rendererCursorC
         })
 }
 
+/// `rendererAltScreen(r): Boolean`：接着的会话现在是不是全屏程序（备用屏）
+///
+/// # Safety
+/// 只由 JVM 在渲染线程上调用；r 有效。
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_rendererAltScreen(
+    _env: *mut JNIEnv,
+    _this: jobject,
+    r: jlong,
+) -> jboolean {
+    unsafe { renderer(r) }.is_some_and(|ctx| ctx.alt_screen())
+}
+
 /// `rendererSetGlass(r, scene: FloatArray?)`：换玻璃场景，格式见 [`GlassScene::from_floats`]；
 /// null 或格式不对就关掉
 ///
@@ -424,7 +437,7 @@ pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_rendererGlassFa
     unsafe { renderer(r) }.is_some_and(|ctx| ctx.glass_failed()) as jboolean
 }
 
-/// `rendererMetrics(r): IntArray?`：返回 `[cellW, cellH, cols, rows, padding]`，没有 Surface 时返回 null
+/// `rendererMetrics(r): IntArray?`：返回 `[cellW, cellH, cols, rows, padding, left]`（left 是第 0 列离内容区左边多远），没有 Surface 时返回 null
 ///
 /// # Safety
 /// 只由 JVM 在渲染线程上调用；r 有效。
@@ -438,9 +451,9 @@ pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_rendererMetrics
         return std::ptr::null_mut();
     };
     unsafe {
-        let arr = ((**env).v1_1.NewIntArray)(env, 5);
+        let arr = ((**env).v1_1.NewIntArray)(env, vals.len() as i32);
         if !arr.is_null() {
-            ((**env).v1_1.SetIntArrayRegion)(env, arr, 0, 5, vals.as_ptr());
+            ((**env).v1_1.SetIntArrayRegion)(env, arr, 0, vals.len() as i32, vals.as_ptr());
         }
         arr
     }

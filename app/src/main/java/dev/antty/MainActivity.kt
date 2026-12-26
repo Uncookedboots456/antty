@@ -696,10 +696,17 @@ class MainActivity : Activity() {
         val root = rootLayout.rootView
         if (glassOn) return out.set(0f, 0f, root.width.toFloat(), root.height.toFloat())
         contentSlot.getLocationInWindow(imageLoc)
-        val bar = if (bottomBar.height > 0) bottomBar.height else dp(64)
         out.set(imageLoc[0].toFloat(), imageLoc[1].toFloat(), (imageLoc[0] + contentSlot.width).toFloat(),
-            maxOf(root.height - navInset() - bar, imageLoc[1] + 1).toFloat())
+            imageLoc[1] + maxOf(restingSlotHeight(), 1).toFloat())
     }
+
+    /** 键盘收起时输出区有多高 */
+    private fun restingSlotHeight(): Int {
+        contentSlot.getLocationInWindow(slotLoc)
+        val bar = if (bottomBar.height > 0) bottomBar.height else dp(64)
+        return rootLayout.rootView.height - navInset() - bar - slotLoc[1]
+    }
+    private val slotLoc = IntArray(2)
 
     private fun navInset(): Int {
         val i = rootLayout.rootWindowInsets ?: return 0
@@ -894,7 +901,8 @@ class MainActivity : Activity() {
             terminalFrame = this
             setBackgroundColor(Palette.TERMINAL_BG)
             glassGrounds += this to Palette.TERMINAL_BG
-            setPadding(dp(12), dp(8), dp(12), dp(8))
+            // 左右只留一点：大字号时一格就有十几 dp，边距多一点就少一列
+            setPadding(dp(6), dp(8), dp(6), dp(8))
         }
         // 终端字号用 dp，不跟系统字体缩放走（否则一行只剩三十几列）；双指缩放可调，会写回设置
         terminal = TerminalView(context, null).apply {
@@ -920,6 +928,7 @@ class MainActivity : Activity() {
                 showSystemIme()
             }
             onScale = { scale -> handlePinchScale(scale) }
+            restingHeight = { restingSlotHeight() - terminalFrame.paddingTop - terminalFrame.paddingBottom }
             onGridChanged = { _, _ -> sizeBar.update(sizeState()) }
             onViewChanged = {
                 if (engineView.pinching) showSize()
@@ -1925,7 +1934,7 @@ class MainActivity : Activity() {
     }
 
     private fun startSsh(host: dev.antty.ssh.SshHost, password: String?) {
-        val (cols, rows) = engineView.screenGrid()
+        val (cols, rows) = engineView.shellGrid()
         val entry = manager.openSsh(host, password, cols, rows)
         if (entry == null) {
             Toast.makeText(this, getString(R.string.ssh_start_failed), Toast.LENGTH_SHORT).show()
@@ -2234,6 +2243,7 @@ class MainActivity : Activity() {
         }
         engineView.pinch = t.pinch
         engineView.zoomDrag = t.zoomDrag
+        engineView.fullscreenCols = t.fullscreenCols
         manager.syncSizes()
         engineView.sizeChanged()
         // 经典引擎：自绘光标；新引擎：GPU 弹簧光标（形状与 DECSCUSR 同步）

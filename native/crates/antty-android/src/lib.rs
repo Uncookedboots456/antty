@@ -527,6 +527,19 @@ pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_sessionMouseTra
     unsafe { session::borrow(h) }.is_some_and(|s| s.mouse_tracking())
 }
 
+/// `sessionAltScreen(h): Boolean`：现在是不是全屏程序（备用屏）
+///
+/// # Safety
+/// 只由 JVM 调用；调用方持有 h 的一份引用。
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_dev_antty_engine_NativeEngine_sessionAltScreen(
+    _env: *mut JNIEnv,
+    _this: jobject,
+    h: jlong,
+) -> jboolean {
+    unsafe { session::borrow(h) }.is_some_and(|s| s.alt_screen())
+}
+
 /// `sessionGridSize(h): Long`：高 32 位是列、低 32 位是行
 ///
 /// # Safety

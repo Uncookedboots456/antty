@@ -48,7 +48,7 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
     private var frameScheduled = false
     private val frame = Choreographer.FrameCallback {
         frameScheduled = false
-        if (renderer != 0L && hasSurface) {
+        if (renderer != 0L && hasSurface && !altSwitched()) {
             // 返回 <0：不用再画；0：下一个 vsync；>0：过这么多毫秒再画（闪烁平台期、低帧率特效）
             val next = NativeEngine.rendererFrame(renderer)
             reportCursor()
@@ -131,6 +131,8 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
         private set
     @Volatile var paddingPx = 8
         private set
+    /** 跟随屏幕时第 0 列离左边多远：边距加上不够一列的零头的一半 */
+    @Volatile private var gridLeft = 8
 
     // ---------- 玻璃模式：视图铺满窗口，终端只占其中一块（仅 UI 线程） ----------
 
@@ -288,7 +290,7 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
             pinchActive = true
             scaleAccum = 1f
             abortFling()
-            pinchZooms = view.zoomed || pinch == Settings.Pinch.ZOOM || (pinch == Settings.Pinch.ZOOM_FIXED && fixed != null)
+            pinchZooms = view.zoomed || pinchAutoZooms
             if (pinchZooms) beginPinch() else onScale?.invoke(1f)
             return true
         }
@@ -414,13 +416,13 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
         if (canvas) {
             val (pw, ph) = reportedCell()
             NativeEngine.sessionScroll(h, rows, vp.colAt(x) * pw + pw / 2f, vp.rowAt(y) * ph + ph / 2f, vp.cols * pw, vp.rows * ph, pw, ph, 0)
-        } else NativeEngine.sessionScroll(h, rows, x, y, contentW, contentH, cellW, cellH, paddingPx)
+        } else NativeEngine.sessionScroll(h, rows, x - gridLeft + paddingPx, y, contentW, contentH, cellW, cellH, paddingPx)
         if (selecting) notifySelectionBounds()
     }
 
     /** 鼠标上报。画面缩放、移动过时先换回程序眼里的坐标（按告诉它的格子像素算）；按在网格外面不报 */
     private fun mouse(h: Long, action: Int, button: Int, meta: Int, x: Float, y: Float, pressed: Boolean): Boolean {
-        if (!canvas) return NativeEngine.sessionMouse(h, action, button, meta, x, y, pressed, contentW, contentH, cellW, cellH, paddingPx)
+        if (!canvas) return NativeEngine.sessionMouse(h, action, button, meta, x - gridLeft + paddingPx, y, pressed, contentW, contentH, cellW, cellH, paddingPx)
         if (action == NativeEngine.MOUSE_PRESS && !vp.inGrid(x, y)) return false
         val (pw, ph) = reportedCell()
         val w = vp.cols * pw
@@ -433,7 +435,7 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
     /** 像素坐标 → 视口网格 (col, row) */
     fun pixelToCell(x: Float, y: Float): Pair<Int, Int> {
         if (canvas) return vp.colAt(x) to vp.rowAt(y)
-        val col = ((x - paddingPx) / cellW.coerceAtLeast(1)).toInt().coerceIn(0, (gridCols - 1).coerceAtLeast(0))
+        val col = ((x - gridLeft) / cellW.coerceAtLeast(1)).toInt().coerceIn(0, (gridCols - 1).coerceAtLeast(0))
         val row = ((y - paddingPx) / cellH.coerceAtLeast(1)).toInt().coerceIn(0, (gridRows - 1).coerceAtLeast(0))
         return col to row
     }
@@ -603,7 +605,7 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
     private fun syncMetricsOnRenderThread() {
         if (renderer == 0L || !hasSurface) return
         val m = NativeEngine.rendererMetrics(renderer) ?: return
-        if (m.size < 5) return
+        if (m.size < 6) return
         cellW = m[0].coerceAtLeast(1)
         cellH = m[1].coerceAtLeast(1)
         val prevCols = gridCols
@@ -611,6 +613,7 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
         gridCols = m[2].coerceAtLeast(1)
         gridRows = m[3].coerceAtLeast(1)
         paddingPx = m[4].coerceAtLeast(0)
+        gridLeft = m[5].coerceAtLeast(0)
         if (gridCols != prevCols || gridRows != prevRows) {
             val c = gridCols
             val r = gridRows
@@ -671,6 +674,8 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
 
         this.view = view
         cursor = null
+        val full = session != 0L && NativeEngine.sessionAltScreen(session)
+        alt = full
         var place: (() -> Unit)? = null
         sender = { place = it }
         relayout(load = true)
@@ -680,6 +685,7 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
         // 先断开、换画面、再接上：不能让上一个会话按这个的大小改一次。一次投递里做完，中间不出空白帧
         handler.post {
             sentCursor = NO_CURSOR
+            sentAlt = full
             if (renderer != 0L) {
                 NativeEngine.rendererAttach(renderer, 0)
                 place?.invoke()
@@ -696,7 +702,7 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
     fun setRasterizer(raster: GlyphRasterizer) {
         if (released) return
         base = raster
-        if (canvas) return relayout()
+        if (canvas || base() !== raster) return relayout()
         shown = raster
         handler.post {
             if (renderer != 0L && hasSurface && NativeEngine.rendererSetRasterizer(renderer, raster)) {
@@ -903,11 +909,11 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
     private var shown: GlyphRasterizer? = null
     private var shownDirty = false
 
-    /** 网格和画面由这边定（大小固定，或者正在放大）；false 时渲染器按表面大小和字号自己排，和原来一样 */
+    /** 网格和画面由这边定（大小固定、正在放大、全屏程序里缩小了字）；false 时渲染器按表面大小和字号自己排，和原来一样 */
     @Volatile private var canvas = false
 
     /** 第 0 格左上角在内容区里的位置、一格在屏幕上的大小：选区手柄、读屏、开屏动画照它们算 */
-    val originX: Float get() = if (canvas) vp.x else paddingPx.toFloat()
+    val originX: Float get() = if (canvas) vp.x else gridLeft.toFloat()
     val originY: Float get() = if (canvas) vp.y else paddingPx.toFloat()
     val stepX: Float get() = if (canvas) vp.cellW else cellW.toFloat()
     val stepY: Float get() = if (canvas) vp.cellH else cellH.toFloat()
@@ -926,24 +932,115 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
     val fixedSize: GridSize? get() = fixed
     /** 现在是不放大时的几倍 */
     val zoomFactor: Float get() = if (canvas) vp.cellW / vp.restCell(baseCell()) else 1f
-    /** 字号从 [now] 改成 [next] 看得出来吗；大小固定又放不下时看不出，要看清楚得放大画面 */
-    fun fontStepShows(now: Int, next: Int): Boolean = fixed == null || vp.fontStepShows(baseCell(), now, next)
+    /** 字号从 [now] 改成 [next] 看得出来吗；大小固定、全屏程序里字已经缩过时看不出，要看清楚得放大画面 */
+    fun fontStepShows(now: Int, next: Int): Boolean {
+        if (fixed != null) return vp.fontStepShows(baseCell(), now, next)
+        val f = font().cellW
+        val cap = fullscreenCell()
+        return f < cap || Math.round(f.toFloat() * next / now) < cap
+    }
 
-    private fun base(): GlyphRasterizer = base ?: rasterizer().also { base = it }
+    /** 设置里的字号对应的光栅器 */
+    private fun font(): GlyphRasterizer = base ?: rasterizer().also { base = it }
+
+    /** 不放大时用的光栅器：字号的，或者全屏程序里缩小过的 */
+    private fun base(): GlyphRasterizer {
+        val f = font()
+        val w = fullscreenCell()
+        if (w >= f.cellW) return f
+        if (shrunkFrom !== f || shrunkTo != w) {
+            shrunk = f.withCellWidth(w)
+            shrunkFrom = f
+            shrunkTo = w
+        }
+        return shrunk ?: f
+    }
     private fun baseCell(): Int = base().cellW
 
-    /** 跟随屏幕时该有的行列数（新会话用，当前会话可能是固定大小的） */
-    fun screenGrid(): Pair<Int, Int> {
+    // 全屏程序：大字号放不下它要的列数时，自动用小一点的字，仍然铺满
+
+    /** 全屏程序至少要有几列，0 是不管 */
+    var fullscreenCols = 0
+        set(v) {
+            if (field == v) return
+            if (base == null) {
+                field = v
+                return
+            }
+            val was = base()
+            field = v
+            if (base() !== was) refit()
+        }
+    /** 键盘收起时终端有多高。按它算字号，弹出键盘时字才不会跟着变 */
+    var restingHeight: () -> Int = { contentH }
+
+    /** 现在是全屏程序（备用屏） */
+    private var alt = false
+    private var shrunk: GlyphRasterizer? = null
+    private var shrunkFrom: GlyphRasterizer? = null
+    private var shrunkTo = 0
+
+    /** 全屏程序里一格最多多宽；不用管的时候是 Int.MAX_VALUE */
+    private fun fullscreenCell(): Int {
+        if (!alt || fullscreenCols <= 0 || fixed != null || contentW <= 0) return Int.MAX_VALUE
+        val f = font()
+        return Viewport.fullscreenCell(contentW - 2 * paddingPx, maxOf(restingHeight(), contentH) - 2 * paddingPx,
+            fullscreenCols, FULLSCREEN_ROWS, f.cellH.toFloat() / f.cellW, (LEAST_CELL_DP * resources.displayMetrics.density).toInt())
+    }
+
+    /** 捏合时直接放大画面：调字号看不出变化的时候 */
+    private val pinchAutoZooms: Boolean
+        get() = pinch == Settings.Pinch.ZOOM || (pinch == Settings.Pinch.ZOOM_FIXED && (fixed != null || fullscreenCell() <= font().cellW))
+
+    /** 只在渲染线程上读写 */
+    private var sentAlt = false
+
+    /** 画之前看一眼：刚进出全屏程序的话先不画，等界面线程换好字号再画，不然会闪一帧不对的字 */
+    private fun altSwitched(): Boolean {
+        val now = NativeEngine.rendererAltScreen(renderer)
+        if (now == sentAlt) return false
+        sentAlt = now
+        return post { altChanged() }
+    }
+
+    private fun altChanged() {
+        val h = uiSession
+        val was = base()
+        alt = h != 0L && NativeEngine.sessionAltScreen(h)
+        if (base() !== was) refit()
+        requestFrame()
+    }
+
+    /** 不放大时的字变大变小了：重新排，放大也收回去（倍数是按原来的字算的） */
+    private fun refit() {
+        abortFling()
+        stopZooming()
+        pinchZooms = false
+        view.zoomed = false
+        view.cellW = 0
+        relayout()
+        onViewChanged?.invoke()
+    }
+
+    /** 跟随屏幕时该有的行列数（当前会话可能是固定大小的） */
+    fun screenGrid(): Pair<Int, Int> = gridFor(base())
+
+    /** 新开的会话该有的行列数：先是命令行，用设置里的字号 */
+    fun shellGrid(): Pair<Int, Int> = gridFor(font())
+
+    private fun gridFor(b: GlyphRasterizer): Pair<Int, Int> {
         if (contentW <= 0 || contentH <= 0) return gridCols to gridRows
-        val b = base()
         return ((contentW - 2 * paddingPx) / b.cellW).coerceAtLeast(1) to ((contentH - 2 * paddingPx) / b.cellH).coerceAtLeast(1)
     }
 
-    /** 告诉程序的格子像素：固定大小时定在固定的那一刻，之后改字号、缩放都不变（图片按它排版） */
+    /**
+     * 告诉程序的格子像素，图片按它排版。总是设置里字号的，全屏程序里缩小的字、放大的画面都不算进来：
+     * 有的程序（yazi）只在启动时问一次，之后变了图就排错。固定大小时定在固定的那一刻，改字号也不变。
+     */
     private fun reportedCell(): Pair<Int, Int> {
-        val b = base()
-        if (fixed == null) return b.cellW to b.cellH
-        return view.cellPx ?: (b.cellW to b.cellH).also { view.cellPx = it }
+        val f = font()
+        if (fixed == null) return f.cellW to f.cellH
+        return view.cellPx ?: (f.cellW to f.cellH).also { view.cellPx = it }
     }
 
     /** 会话的 [TermView.size] 改过之后调 */
@@ -961,7 +1058,7 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
         val b = base()
         laidOut = fixed
         // 还没布局时算不出跟随屏幕的行列数，放大先等等
-        if (fixed == null && (!view.zoomed || contentW <= 0 || contentH <= 0)) {
+        if (fixed == null && b === font() && (!view.zoomed || contentW <= 0 || contentH <= 0)) {
             if (canvas || shown !== b) {
                 canvas = false
                 shown = b
@@ -977,7 +1074,7 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
             vp.cols = f.cols
             vp.rows = f.rows
         } else {
-            // 只是放大：行列数照跟随屏幕时的算法，放大不改它
+            // 只是放大，或者全屏程序里缩小了字：行列数照跟随屏幕时的算法，放大不改它
             val (c, r) = screenGrid()
             vp.cols = c
             vp.rows = r
@@ -1047,7 +1144,7 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
 
     /** 内容区变了（键盘弹出、转屏）：固定的终端不改大小，变矮时把光标那几行露出来 */
     private fun contentResized(oldHeight: Int) {
-        if (!canvas && fixed == null && !view.zoomed) return
+        if (!canvas && fixed == null && !view.zoomed && !alt) return
         stopZooming()
         relayout()
         if (!canvas || contentH >= oldHeight || !vp.overflowY) return
@@ -1257,7 +1354,7 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
         if (target == rest) {
             view.cellW = 0
             // 捏合就能放大时，捏回原来大小就是关了；从按钮开的留着，免得下一次捏合变成调字号
-            if (pinch == Settings.Pinch.ZOOM || (pinch == Settings.Pinch.ZOOM_FIXED && fixed != null)) view.zoomed = false
+            if (pinchAutoZooms) view.zoomed = false
         } else view.cellW = target
         animateCell(target)
     }
@@ -1379,6 +1476,10 @@ class EngineView(context: Context, private val rasterizer: () -> GlyphRasterizer
         /** 手势途中的缩放超出这个范围就重新画字 */
         private const val RERASTER_BELOW = 0.6f
         private const val RERASTER_ABOVE = 1.7f
+        /** 全屏程序至少要有几行：横屏时大字号只剩几行，和列数一样靠缩小字来补 */
+        private const val FULLSCREEN_ROWS = 12
+        /** 字号 6 的一格大约这么宽，再小就看不清了 */
+        private const val LEAST_CELL_DP = 3.6f
         /** 固定的终端比屏幕小时，外面压暗多少 */
         private const val SHADE_DARK = 0.28f
         private const val SHADE_LIGHT = 0.05f
