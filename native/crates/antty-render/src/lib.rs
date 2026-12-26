@@ -1,5 +1,6 @@
 //! antty 新终端引擎的渲染器：每帧从 [`antty_term::RenderState`] 读快照，用三次实例化绘制画出来：
 //! 背景色块（含下划线、删除线）→ 光标（四顶点弹簧，SDF 抗锯齿；特效的光晕先画）→ 字形（图集采样，块光标盖住的部分反色）。
+//! 程序画的图（Kitty 图片协议）按层插在背景色块前、后和字形之后，见 [`images`]。
 //! 光标的闪烁节奏、拖尾参数、特效颜色在 [`cursor_fx`]（纯函数）。
 //!
 //! 平台无关：调用方给一个已经 current 的 glow 上下文和一个 [`Rasterizer`]。Android 和桌面沙盒共用这份代码。
@@ -8,6 +9,7 @@ pub mod atlas;
 pub mod cursor;
 pub mod cursor_fx;
 pub mod glass;
+mod images;
 pub mod raster;
 pub mod sprite;
 mod shaders;
@@ -15,12 +17,13 @@ mod wallpaper;
 
 use std::time::{Duration, Instant};
 
-use antty_term::{CursorShape, RenderState, Rgb, Wide};
+use antty_term::{CursorShape, ImageLayer, PLACEHOLDER, RenderState, Rgb, Terminal, Wide};
 use glow::HasContext;
 
 use atlas::{Atlas, GlyphKey};
 use cursor::{CursorSpring, Rect, SpringParams};
 use glass::GlassLayer;
+use images::Images;
 use wallpaper::Wallpaper;
 pub use cursor_fx::{CursorEffect, NextFrame};
 pub use raster::{CellMetrics, FontStyle, GlyphPixels, RasterGlyph, Rasterizer};
@@ -181,6 +184,11 @@ pub struct Renderer {
     glass_broken: bool,
     /// 终端背景图；有它就不画玻璃的彩色底图
     wallpaper: Option<Wallpaper>,
+    /// 程序画的图。第一次有图时才建
+    images: Option<Images>,
+    /// 着色器建不出来：以后都不画图，终端照常
+    images_error: Option<String>,
+    images_error_told: bool,
     /// None：网格排在内容区左上角、原大
     view: Option<View>,
     /// 光标在视口的哪一格（列、行、程序有没有藏起它），上一帧的
@@ -256,6 +264,9 @@ impl Renderer {
             glass_error: None,
             glass_broken: false,
             wallpaper: None,
+            images: None,
+            images_error: None,
+            images_error_told: false,
             view: None,
             cursor_cell: None,
         })
@@ -323,6 +334,34 @@ impl Renderer {
             p.place = place;
             p.opacity = opacity.clamp(0.0, 1.0);
         }
+    }
+
+    /// 取完渲染快照、还拿着终端的锁时调：把屏幕上新出现的图的像素拷出来，下一次 [`Self::frame`] 画。
+    /// 不调也能画，只是没有图
+    pub fn collect_images(&mut self, rs: &RenderState, term: &Terminal) {
+        if rs.images().is_empty() || self.images_error.is_some() {
+            return;
+        }
+        if self.images.is_none() {
+            match Images::new(&self.gl, self.flavor) {
+                Ok(i) => self.images = Some(i),
+                Err(e) => self.images_error = Some(e),
+            }
+        }
+        if let Some(i) = &mut self.images {
+            i.collect(rs, term);
+        }
+    }
+
+    /// 图片画不了的原因，取一次就清空
+    pub fn take_image_error(&mut self) -> Option<String> {
+        // 着色器建不出来的原因留着当「别再试」的标记，只报一次
+        let broken = self
+            .images_error
+            .as_ref()
+            .filter(|_| !std::mem::replace(&mut self.images_error_told, true))
+            .cloned();
+        broken.or_else(|| self.images.as_mut().and_then(Images::take_error))
     }
 
     /// 玻璃画不了、已经自动关掉时的原因，取一次就清空
@@ -430,17 +469,20 @@ impl Renderer {
         let xf = self.xf();
         let k = 1.0 + xf[2];
         self.atlas.set_linear(&self.gl, k != 1.0);
-        // 网格以外的地方（终端大小固定、比屏幕小时）
-        let mut shades = Vec::new();
-        if let Some(v) = self.view.filter(|v| v.shade > 0.0) {
+        // 网格在表面里占的地方
+        let grid = {
             let (cols, rows) = rs.size().map_err(err)?;
             let (ox, oy) = self.origin();
-            let grid = Rect {
+            Rect {
                 x: ox,
                 y: oy,
                 w: cols as f32 * self.metrics.width as f32 * k,
                 h: rows as f32 * self.metrics.height as f32 * k,
-            };
+            }
+        };
+        // 网格以外的地方（终端大小固定、比屏幕小时）
+        let mut shades = Vec::new();
+        if let Some(v) = self.view.filter(|v| v.shade > 0.0) {
             shades = outside(self.content().map(|v| v as f32), grid)
                 .flat_map(|r| [r.x, r.y, r.w, r.h, 0.0, 0.0, 0.0, v.shade])
                 .collect();
@@ -588,6 +630,16 @@ impl Renderer {
             blink_next.earliest(cursor_fx::effect_next(effect, since, period))
         };
 
+        // ---- 图片 ----
+        if let Some(i) = &mut self.images {
+            let geo = images::Geometry {
+                origin: (ox, oy),
+                cell: (cw, ch),
+                told: rs.cell_px(),
+            };
+            i.prepare(&self.gl, rs.images(), geo);
+        }
+
         // ---- 画 ----
         let gl = &self.gl;
         // 有玻璃片：先画进离屏纹理，最后再贴到屏幕
@@ -651,8 +703,27 @@ impl Renderer {
                 draw_rects(gl, self.progs.rect, self.rect_vbo, &shades, w, h, [0.0; 3]);
             }
 
+            // 图可以伸出网格，只画网格里的；画完换回原来的裁剪
+            let surface_h = self.height as i32;
+            let clip = scissor(self.content(), grid);
+            let restore = self.view.map(|_| self.content().map(|v| v as i32));
+            let draw_images = |layer: ImageLayer| {
+                let Some(i) = self.images.as_ref().filter(|i| !i.is_empty()) else {
+                    return;
+                };
+                gl.enable(glow::SCISSOR_TEST);
+                gl.scissor(clip[0], surface_h - clip[1] - clip[3], clip[2], clip[3]);
+                i.draw(gl, layer, w, h, xf);
+                match restore {
+                    Some([x, y, w, h]) => gl.scissor(x, surface_h - y - h, w, h),
+                    None => gl.disable(glow::SCISSOR_TEST),
+                }
+            };
+            draw_images(ImageLayer::BelowBackground);
+
             // 1. 背景色块与选区高亮
             draw_rects(gl, self.progs.rect, self.rect_vbo, &self.rects, w, h, xf);
+            draw_images(ImageLayer::BelowText);
             draw_rects(
                 gl,
                 self.progs.rect,
@@ -785,6 +856,7 @@ impl Renderer {
 
             // 4. 下划线、删除线（字之上）
             draw_rects(gl, self.progs.rect, self.rect_vbo, &self.lines, w, h, xf);
+            draw_images(ImageLayer::AboveText);
             gl.disable(glow::SCISSOR_TEST);
 
             // 5. 玻璃
@@ -898,6 +970,10 @@ impl Renderer {
             if matches!(cell.wide, Wide::SpacerTail | Wide::SpacerHead) {
                 return;
             }
+            if cell.codepoints.first() == Some(&PLACEHOLDER) {
+                // 图片的占位格子：图由 images 画，前景色、下划线色是图片的编号，不是样子
+                return;
+            }
             let x0 = ox + cell.col as f32 * cw;
             let y0 = oy + row as f32 * ch;
             if let Some(c) = clip {
@@ -966,6 +1042,9 @@ impl Drop for Renderer {
         if let Some(p) = self.wallpaper.take() {
             p.destroy(&self.gl);
         }
+        if let Some(i) = self.images.take() {
+            i.destroy(&self.gl);
+        }
         // SAFETY: 都是我们建的对象，调用方保证此时上下文仍然 current
         unsafe {
             self.gl.delete_program(self.progs.rect);
@@ -993,6 +1072,19 @@ fn visible(content: [f32; 4], xf: [f32; 3]) -> Rect {
         w: content[2] / k,
         h: content[3] / k,
     }
+}
+
+/// `content` 和 `grid` 重叠的部分，取整到整像素（x、y、宽、高）
+fn scissor(content: [u32; 4], grid: Rect) -> [i32; 4] {
+    let [x, y, w, h] = content.map(|v| v as f32);
+    let axis = |a: f32, len: f32, g: f32, glen: f32| {
+        let start = g.floor().clamp(a, a + len);
+        let end = (g + glen).ceil().clamp(start, a + len);
+        (start as i32, (end - start) as i32)
+    };
+    let (sx, sw) = axis(x, w, grid.x, grid.w);
+    let (sy, sh) = axis(y, h, grid.y, grid.h);
+    [sx, sy, sw, sh]
 }
 
 /// `content` 里 `grid` 以外的部分：上、下、左、右四条（没有的不给）
@@ -1100,6 +1192,22 @@ mod tests {
         assert_eq!((r.x, r.y, r.w, r.h), (100.0, 50.0, 200.0, 150.0));
         let r = visible(CONTENT, [0.0; 3]);
         assert_eq!((r.x, r.y, r.w, r.h), (100.0, 50.0, 400.0, 300.0));
+    }
+
+    #[test]
+    fn scissor_is_the_grid_inside_the_content() {
+        let grid = |x, y, w, h| Rect { x, y, w, h };
+        let c = CONTENT.map(|v| v as u32);
+        assert_eq!(
+            scissor(c, grid(110.0, 60.0, 100.0, 100.0)),
+            [110, 60, 100, 100]
+        );
+        // 放大后网格比内容区大
+        assert_eq!(
+            scissor(c, grid(-50.5, 60.5, 1000.0, 100.2)),
+            [100, 60, 400, 101]
+        );
+        assert_eq!(scissor(c, grid(900.0, 0.0, 10.0, 10.0))[2..], [0, 0]);
     }
 
     #[test]

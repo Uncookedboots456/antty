@@ -530,15 +530,20 @@ impl RenderCtx {
             (now - t).min(Duration::from_millis(33))
         });
         self.last_frame = Some(now);
-        {
-            let t = s.term.lock().unwrap();
+        // 正在播的动画下次什么时候换帧；图都不在屏幕上就不用为它醒来
+        let animation = {
+            let mut t = s.term.lock().unwrap();
+            let next = t.tick_images();
             if let Err(e) = self.rs.update(&t) {
                 log::warn!("渲染快照失败：{e}");
                 return -1;
             }
-        }
+            gl.renderer.collect_images(&self.rs, &t);
+            next.filter(|_| !self.rs.images().is_empty())
+                .map_or(NextFrame::Idle, NextFrame::After)
+        };
         let next = match gl.renderer.frame(&mut self.rs, dt) {
-            Ok(info) => info.next,
+            Ok(info) => info.next.earliest(animation),
             Err(e) => {
                 // 没画完的帧不交换：后缓冲里是未定义的内容
                 log::warn!("画帧失败：{e}");
@@ -549,6 +554,9 @@ impl RenderCtx {
             log::warn!("玻璃画不了，已关掉：{e}");
             self.glass = None;
             self.glass_failed = true;
+        }
+        if let Some(e) = gl.renderer.take_image_error() {
+            log::warn!("图片画不了：{e}");
         }
         if let Some(t) = &mut self.timer {
             gl.renderer.wait_gpu();

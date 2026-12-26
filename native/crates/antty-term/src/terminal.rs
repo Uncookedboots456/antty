@@ -166,6 +166,7 @@ impl Terminal {
                 &name as *const sys::GhosttyString as *const c_void,
             ))?;
         }
+        t.enable_images()?;
         Ok(t)
     }
 
@@ -198,6 +199,11 @@ impl Terminal {
         };
         // SAFETY: 句柄有效
         check(unsafe { sys::ghostty_terminal_resize(self.raw, cols, rows, cell_w_px, cell_h_px) })
+    }
+
+    /// 上次 [`Self::resize`] 给的格子像素
+    pub(crate) fn cell_px(&self) -> (u32, u32) {
+        (self.effects.size.cell_width, self.effects.size.cell_height)
     }
 
     /// 设回滚最大行数（对应设置的 terminal.scrollbackRows）
@@ -630,6 +636,10 @@ impl Terminal {
             // 太长的字素（超过 32 个码点）不念，当空格
             return Ok(Some(String::new()));
         }
+        if buf[0] == crate::PLACEHOLDER {
+            // 图片的占位格子：没有字
+            return Ok(Some(String::new()));
+        }
         Ok(Some(buf[..n.min(buf.len())].iter().filter_map(|&cp| char::from_u32(cp)).collect()))
     }
 
@@ -761,7 +771,7 @@ impl Terminal {
                 String::from_utf8_lossy(core::slice::from_raw_parts(buf, len)).into_owned()
             };
             sys::ghostty_free(ptr::null(), buf, len);
-            Ok(Some(text))
+            Ok(Some(crate::image::strip_placeholders(text)))
         }
     }
 

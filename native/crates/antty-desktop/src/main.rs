@@ -307,6 +307,12 @@ impl App {
         let (cols, rows) = self.grid;
         let mut term = Terminal::new(cols, rows).map_err(|e| e.to_string())?;
         term.set_theme(&tokyo_night()).map_err(|e| e.to_string())?;
+        if let Some(g) = &self.gfx {
+            // 图片按格子像素排版：行列没变时 regrid 不会再告诉它
+            let m = g.renderer.metrics();
+            term.resize(cols, rows, m.width, m.height)
+                .map_err(|e| e.to_string())?;
+        }
         let pty =
             Pty::spawn(&shell_spec(), cols, rows).map_err(|e| format!("起 shell 失败：{e}"))?;
         let shared = Arc::new(Shared {
@@ -405,13 +411,16 @@ impl App {
         // 闲了很久之后的第一帧按一帧算，免得动画一步跳完
         let dt = (now - self.last_frame).min(Duration::from_millis(33));
         self.last_frame = now;
-        {
-            let t = s.term.lock().unwrap();
+        let animation = {
+            let mut t = s.term.lock().unwrap();
+            let next = t.tick_images();
             if let Err(e) = self.rs.update(&t) {
                 eprintln!("更新渲染快照失败：{e}");
                 return;
             }
-        }
+            g.renderer.collect_images(&self.rs, &t);
+            next.filter(|_| !self.rs.images().is_empty())
+        };
         self.wake_at = None;
         if self.glass {
             let size = g.window.inner_size();
@@ -435,7 +444,11 @@ impl App {
                 if let Err(e) = g.surface.swap_buffers(&g.context) {
                     eprintln!("交换缓冲失败：{e}");
                 }
-                match info.next {
+                if let Some(e) = g.renderer.take_image_error() {
+                    eprintln!("图片画不了：{e}");
+                }
+                let animation = animation.map_or(NextFrame::Idle, NextFrame::After);
+                match info.next.earliest(animation) {
                     NextFrame::Vsync => g.window.request_redraw(),
                     NextFrame::After(d) => self.wake_at = Some(now + d),
                     NextFrame::Idle => {}

@@ -12,6 +12,7 @@ use core::fmt;
 
 pub use ghostty_vt_sys as sys;
 
+mod image;
 mod keys;
 mod link;
 mod mouse;
@@ -21,6 +22,7 @@ mod render;
 mod terminal;
 
 pub use antty_proc::{Child, Credentials};
+pub use image::{ImageFormat, ImageLayer, ImagePixels, ImagePlacement, PLACEHOLDER};
 pub use keys::{Key, KeyAction, KeyEncoder, Mods};
 pub use mouse::{MouseAction, MouseButton, MouseEncoder, MouseSize};
 pub use palette::xterm_palette;

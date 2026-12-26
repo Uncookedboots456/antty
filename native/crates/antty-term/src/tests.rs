@@ -808,3 +808,246 @@ fn select_word_takes_whole_url() {
     assert!(t.select_word_at(5, 1).unwrap());
     assert_eq!(t.selected_text().unwrap().as_deref(), Some("ok"));
 }
+
+// ---- Kitty 图片 ----
+
+fn b64(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for c in data.chunks(3) {
+        let n = (c[0] as u32) << 16
+            | (*c.get(1).unwrap_or(&0) as u32) << 8
+            | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            out.push(if i <= c.len() {
+                T[(n >> (18 - 6 * i)) as usize & 63] as char
+            } else {
+                '='
+            });
+        }
+    }
+    out
+}
+
+/// 发一条图片命令，返回终端的回应
+fn apc(t: &mut Terminal, control: &str, payload: &[u8]) -> String {
+    t.write(format!("\x1b_G{control};{}\x1b\\", b64(payload)).as_bytes());
+    String::from_utf8(t.take_responses()).unwrap()
+}
+
+fn image_terminal() -> Terminal {
+    let mut t = Terminal::new(20, 10).unwrap();
+    t.resize(20, 10, 10, 20).unwrap();
+    t
+}
+
+fn placements(t: &Terminal) -> Vec<ImagePlacement> {
+    let mut rs = RenderState::new().unwrap();
+    rs.update(t).unwrap();
+    rs.images().to_vec()
+}
+
+fn encode_png(w: u32, h: u32, color: png::ColorType, depth: png::BitDepth, data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut e = png::Encoder::new(&mut out, w, h);
+    e.set_color(color);
+    e.set_depth(depth);
+    if color == png::ColorType::Indexed {
+        e.set_palette(vec![255, 0, 0, 0, 255, 0]);
+        e.set_trns(vec![255, 0]);
+    }
+    e.write_header().unwrap().write_image_data(data).unwrap();
+    out
+}
+
+#[test]
+fn image_query_is_answered() {
+    let mut t = image_terminal();
+    let r = apc(&mut t, "i=31,s=1,v=1,a=q,t=d,f=24", &[1, 2, 3]);
+    assert_eq!(r, "\x1b_Gi=31;OK\x1b\\");
+    assert!(placements(&t).is_empty());
+}
+
+#[test]
+fn image_from_file_is_refused() {
+    let path = std::env::temp_dir().join(format!("tty-graphics-protocol-antty-{}", std::process::id()));
+    std::fs::write(&path, [1u8, 2, 3]).unwrap();
+    let mut t = image_terminal();
+    for medium in ["f", "t", "s"] {
+        for action in ["q", "T"] {
+            let r = apc(
+                &mut t,
+                &format!("i=7,s=1,v=1,a={action},t={medium},f=24"),
+                path.to_str().unwrap().as_bytes(),
+            );
+            assert!(!r.is_empty() && !r.contains("OK"), "{medium} {action}: {r:?}");
+        }
+    }
+    assert!(placements(&t).is_empty());
+    // t=t 读完会删文件：没有读过就还在
+    assert!(path.exists());
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn image_is_placed_and_scrolls_with_text() {
+    let mut t = image_terminal();
+    t.write(b"\x1b[3;5H");
+    let px = [9u8, 8, 7, 255].repeat(30 * 40);
+    assert!(apc(&mut t, "i=5,s=30,v=40,a=T,f=32,z=-1", &px).contains("OK"));
+    let p = placements(&t);
+    assert_eq!(p.len(), 1);
+    assert_eq!((p[0].image_id, p[0].col, p[0].row), (5, 4, 2));
+    assert_eq!(p[0].layer, ImageLayer::BelowText);
+    assert_eq!((p[0].size, p[0].source), ((30, 40), [0, 0, 30, 40]));
+    let (generation, img) = t.image_pixels(5).unwrap();
+    assert_eq!(generation, p[0].generation);
+    assert_eq!((img.width, img.height, img.format), (30, 40, ImageFormat::Rgba));
+    assert_eq!(img.bytes, px);
+
+    // 往上滚 3 行：图跟着走，上面一截在视口外
+    t.write(b"\x1b[10;1H\r\n\r\n\r\n");
+    assert_eq!(placements(&t)[0].row, -1);
+    t.write(b"\r\n\r\n");
+    assert!(placements(&t).is_empty());
+    t.scroll_viewport_delta(-5).unwrap();
+    assert_eq!(placements(&t)[0].row, 2);
+
+    assert_eq!(apc(&mut t, "a=d,d=I,i=5", &[]), "");
+    assert!(placements(&t).is_empty());
+    assert!(t.image_pixels(5).is_none());
+}
+
+#[test]
+fn image_png_in_chunks() {
+    let mut t = image_terminal();
+    // 噪声，压不小，才会分成好几块
+    let mut x = 1u32;
+    let rgb: Vec<u8> = (0..64 * 64 * 3)
+        .map(|_| {
+            x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+            (x >> 24) as u8
+        })
+        .collect();
+    let png = encode_png(64, 64, png::ColorType::Rgb, png::BitDepth::Eight, &rgb);
+    let data = b64(&png);
+    let chunks: Vec<&[u8]> = data.as_bytes().chunks(1024).collect();
+    assert!(chunks.len() > 2);
+    for (i, c) in chunks.iter().enumerate() {
+        let more = (i + 1 < chunks.len()) as u8;
+        let head = if i == 0 { "a=T,f=100,i=9,c=4,r=2," } else { "" };
+        t.write(format!("\x1b_G{head}m={more};").as_bytes());
+        t.write(c);
+        t.write(b"\x1b\\");
+    }
+    assert!(String::from_utf8(t.take_responses()).unwrap().contains("OK"));
+    let p = placements(&t);
+    // 指定占 4×2 格：缩放到 40×40
+    assert_eq!((p[0].size, p[0].source), ((40, 40), [0, 0, 64, 64]));
+    let (_, img) = t.image_pixels(9).unwrap();
+    assert_eq!((img.width, img.format), (64, ImageFormat::Rgba));
+    assert_eq!(&img.bytes[..4], &[rgb[0], rgb[1], rgb[2], 255]);
+    // 放完图光标在图的最后一行右边
+    let mut rs = RenderState::new().unwrap();
+    rs.update(&t).unwrap();
+    assert_eq!(rs.cursor().unwrap().pos, Some((4, 1)));
+}
+
+#[test]
+fn image_layers_are_sorted() {
+    let mut t = image_terminal();
+    for (id, z) in [(1, 5), (2, -1), (3, i32::MIN / 2 - 1), (4, 0)] {
+        t.write(b"\x1b[H");
+        apc(&mut t, &format!("i={id},s=1,v=1,a=T,f=24,z={z}"), &[1, 2, 3]);
+    }
+    let order: Vec<_> = placements(&t).iter().map(|p| (p.image_id, p.layer)).collect();
+    assert_eq!(
+        order,
+        [
+            (3, ImageLayer::BelowBackground),
+            (2, ImageLayer::BelowText),
+            (4, ImageLayer::AboveText),
+            (1, ImageLayer::AboveText),
+        ]
+    );
+}
+
+#[test]
+fn image_placeholders_are_drawn_and_not_copied() {
+    let mut t = image_terminal();
+    let px = [1u8, 2, 3].repeat(20 * 20);
+    // 虚拟摆放：2 列 1 行，格子前景色是图片编号
+    apc(&mut t, "i=42,s=20,v=20,a=T,U=1,c=2,r=1,f=24", &px);
+    t.write("ab\x1b[38;5;42m\u{10EEEE}\u{305}\u{305}\u{10EEEE}\u{305}\u{30D}\x1b[mcd".as_bytes());
+    let p = placements(&t);
+    assert!(!p.is_empty());
+    assert_eq!((p[0].image_id, p[0].col, p[0].row), (42, 2, 0));
+    assert_eq!(p[0].layer, ImageLayer::BelowText);
+    assert_eq!(t.viewport_lines().unwrap()[0], "ab  cd");
+    assert_eq!(
+        crate::image::strip_placeholders("ab\u{10EEEE}\u{305}\u{30D}\u{10EEEE}e\u{301}".into()),
+        "abe\u{301}"
+    );
+}
+
+#[test]
+fn image_animation_advances() {
+    let mut t = image_terminal();
+    apc(&mut t, "i=3,s=1,v=1,a=T,f=24", &[10, 0, 0]);
+    assert_eq!(t.tick_images(), None);
+    apc(&mut t, "i=3,s=1,v=1,a=f,f=24,z=40", &[20, 0, 0]);
+    apc(&mut t, "i=3,a=a,r=1,z=40", &[]);
+    apc(&mut t, "i=3,a=a,s=3,v=1", &[]);
+    let first = t.tick_images().unwrap();
+    assert!(first <= std::time::Duration::from_millis(40), "{first:?}");
+    let before = t.image_pixels(3).unwrap().0;
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    t.tick_images().unwrap();
+    let (after, img) = t.image_pixels(3).unwrap();
+    assert_ne!(before, after);
+    assert_eq!(img.bytes[0], 20);
+    assert_eq!(placements(&t)[0].generation, after);
+}
+
+#[test]
+fn image_storage_is_bounded() {
+    let mut t = image_terminal();
+    t.set_image_storage_limit(1000).unwrap();
+    for id in 1..=4 {
+        apc(&mut t, &format!("i={id},s=10,v=10,a=T,f=32"), &[0; 400]);
+    }
+    let kept = (1..=4).filter(|&id| t.image_pixels(id).is_some()).count();
+    assert!(kept <= 2, "{kept}");
+}
+
+#[test]
+fn png_formats_decode_to_rgba() {
+    use png::{BitDepth as B, ColorType as C};
+    let decode = |p: &[u8], limit| {
+        let mut out = Vec::new();
+        crate::image::decode_png(p, limit, |n| {
+            out.resize(n, 0);
+            Some(&mut out[..])
+        })
+        .map(|size| (size, out.clone()))
+    };
+    let cases: [(C, B, &[u8], [u8; 8]); 6] = [
+        (C::Rgb, B::Eight, &[1, 2, 3, 4, 5, 6], [1, 2, 3, 255, 4, 5, 6, 255]),
+        (C::Rgba, B::Eight, &[1, 2, 3, 4, 5, 6, 7, 8], [1, 2, 3, 4, 5, 6, 7, 8]),
+        (C::Grayscale, B::Eight, &[9, 200], [9, 9, 9, 255, 200, 200, 200, 255]),
+        (C::GrayscaleAlpha, B::Eight, &[9, 10, 11, 12], [9, 9, 9, 10, 11, 11, 11, 12]),
+        (C::Grayscale, B::One, &[0b0100_0000], [0, 0, 0, 255, 255, 255, 255, 255]),
+        (C::Indexed, B::Eight, &[0, 1], [255, 0, 0, 255, 0, 255, 0, 0]),
+    ];
+    for (color, depth, data, want) in cases {
+        let p = encode_png(2, 1, color, depth, data);
+        assert_eq!(decode(&p, 1000), Some(((2, 1), want.to_vec())), "{color:?} {depth:?}");
+    }
+    let deep = encode_png(1, 1, C::Rgb, B::Sixteen, &[1, 99, 2, 99, 3, 99]);
+    assert_eq!(decode(&deep, 1000).unwrap().1, [1, 2, 3, 255]);
+    // 声称的尺寸超过上限、坏数据
+    let big = encode_png(100, 100, C::Grayscale, B::Eight, &[0; 10000]);
+    assert!(decode(&big, 39_999).is_none());
+    assert!(decode(&big[..big.len() / 2], 100_000).is_none());
+    assert!(decode(b"nope", 1000).is_none());
+}

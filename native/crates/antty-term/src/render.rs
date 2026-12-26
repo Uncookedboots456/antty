@@ -2,7 +2,7 @@ use core::ffi::c_void;
 use core::mem::MaybeUninit;
 use core::ptr;
 
-use crate::{Error, Rgb, Terminal, check, sized, sys};
+use crate::{Error, ImagePlacement, Rgb, Terminal, check, sized, sys};
 
 /// 光标的形状（DECSCUSR 设的；渲染时还要看用户设置）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,6 +135,11 @@ pub struct RenderState {
     raw: sys::GhosttyRenderState,
     rows: sys::GhosttyRenderStateRowIterator,
     cells: sys::GhosttyRenderStateRowCells,
+    image_iter: sys::GhosttyRenderStateImageIterator,
+    images: Vec<ImagePlacement>,
+    /// `images` 对应的版本号，没变就不用重读
+    images_generation: u64,
+    cell_px: (u32, u32),
 }
 
 // SAFETY: 同 Terminal
@@ -146,6 +151,10 @@ impl RenderState {
             raw: ptr::null_mut(),
             rows: ptr::null_mut(),
             cells: ptr::null_mut(),
+            image_iter: ptr::null_mut(),
+            images: Vec::new(),
+            images_generation: 0,
+            cell_px: (0, 0),
         };
         // SAFETY: 输出指针有效；中途失败时 Drop 会释放已经建好的部分（释放函数接受 NULL）
         unsafe {
@@ -158,13 +167,52 @@ impl RenderState {
                 ptr::null(),
                 &mut s.cells,
             ))?;
+            check(sys::ghostty_render_state_image_iterator_new(
+                ptr::null(),
+                &mut s.image_iter,
+            ))?;
         }
         Ok(s)
     }
 
     pub fn update(&mut self, term: &Terminal) -> Result<(), Error> {
         // SAFETY: 两个句柄都有效；&Terminal 保证这期间没有别人在写终端
-        check(unsafe { sys::ghostty_render_state_update(self.raw, term.raw()) })
+        check(unsafe { sys::ghostty_render_state_update(self.raw, term.raw()) })?;
+        self.cell_px = term.cell_px();
+        self.update_images()
+    }
+
+    fn update_images(&mut self) -> Result<(), Error> {
+        let mut generation = 0u64;
+        self.get(
+            sys::GhosttyRenderStateData::GHOSTTY_RENDER_STATE_DATA_IMAGE_PLACEMENTS_GENERATION,
+            &mut generation,
+        )?;
+        if generation == self.images_generation {
+            return Ok(());
+        }
+        self.images.clear();
+        // SAFETY: 句柄有效；迭代器由本对象持有并复用
+        unsafe {
+            check(sys::ghostty_render_state_get(
+                self.raw,
+                sys::GhosttyRenderStateData::GHOSTTY_RENDER_STATE_DATA_IMAGE_ITERATOR,
+                &mut self.image_iter as *mut _ as *mut c_void,
+            ))?;
+            crate::image::read_placements(self.image_iter, &mut self.images)?;
+        }
+        self.images_generation = generation;
+        Ok(())
+    }
+
+    /// 屏幕上的图，已经按该画的先后排好
+    pub fn images(&self) -> &[ImagePlacement] {
+        &self.images
+    }
+
+    /// 取快照时终端认为的格子像素，[`ImagePlacement`] 的尺寸按它算；还没告诉过终端时是 0
+    pub fn cell_px(&self) -> (u32, u32) {
+        self.cell_px
     }
 
     fn get<T>(&self, data: sys::GhosttyRenderStateData, out: &mut T) -> Result<(), Error> {
@@ -355,6 +403,7 @@ impl Drop for RenderState {
     fn drop(&mut self) {
         // SAFETY: 每个句柄只在这里释放一次；释放函数接受 NULL
         unsafe {
+            sys::ghostty_render_state_image_iterator_free(self.image_iter);
             sys::ghostty_render_state_row_cells_free(self.cells);
             sys::ghostty_render_state_row_iterator_free(self.rows);
             sys::ghostty_render_state_free(self.raw);
